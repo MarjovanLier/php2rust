@@ -723,6 +723,24 @@ no input reached:
 PHP2RUST_RECORD=1 cargo test --test differential golden
 ```
 
+### WordPress corpus
+
+php2rust measures its progress on a WordPress release that is never committed (ADR 0011,
+P2R-620 to P2R-624). `scripts/corpus.sh` downloads the release, checks it against the
+SHA-1 that wordpress.org publishes, clones `wordpress-develop` at the same tag and writes a
+manifest. `scripts/corpus-report.sh` runs php2rust on each core file once per target and
+writes a dated report of the stops to `corpus/reports/`. With PHP binaries as arguments,
+the report also lists the harness fixtures that pass under each one:
+
+```sh
+scripts/corpus.sh
+scripts/corpus-report.sh /opt/homebrew/opt/php@8.3/bin/php /opt/homebrew/opt/php@8.5/bin/php
+```
+
+Both read the corpus from `corpus/`, or from the directory that `PHP2RUST_CORPUS` names,
+and WordPress 7.1.5, or the version that `PHP2RUST_WORDPRESS` names. A pull request
+quotes the report's counts; the report stays in the corpus.
+
 ### Proofs
 
 Kani and Verus prove two checks that decide what converts. CI runs neither tool, so run

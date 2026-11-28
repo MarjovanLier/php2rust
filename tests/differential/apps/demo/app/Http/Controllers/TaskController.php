@@ -26,7 +26,11 @@ final class TaskController
 
     public function update(Request $request, Task $task): JsonResponse
     {
-        $change = TaskChange::from($request->all());
+        // Typed reads; a key the request leaves out stays Optional (ADR 0015).
+        $change = new TaskChange(
+            title: $request->has('title') ? $request->string('title')->toString() : Optional::create(),
+            done: $request->has('done') ? $request->boolean('done') : Optional::create(),
+        );
         if (!$change->title instanceof Optional) {
             $task->title = $change->title;
         }

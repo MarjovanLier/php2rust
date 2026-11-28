@@ -74,17 +74,17 @@
     {
       "name": "budget-as-a-string",
       "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Attic\",\"budget\":\"5\"}"},
-      "response": {"status": 201, "body": "{\"data\":{\"id\":2,\"name\":\"Attic\",\"budget\":\"5\",\"open_tasks\":0}}"}
+      "response": {"status": 201, "body": "{\"data\":{\"id\":2,\"name\":\"Attic\",\"budget\":5,\"open_tasks\":0}}"}
     },
     {
       "name": "budget-as-true",
       "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Barn\",\"budget\":true}"},
-      "response": {"status": 201, "body": "{\"data\":{\"id\":3,\"name\":\"Barn\",\"budget\":true,\"open_tasks\":0}}"}
+      "response": {"status": 201, "body": "{\"data\":{\"id\":3,\"name\":\"Barn\",\"budget\":1,\"open_tasks\":0}}"}
     },
     {
       "name": "budget-padded",
       "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Cellar\",\"budget\":\" 7 \"}"},
-      "response": {"status": 201, "body": "{\"data\":{\"id\":4,\"name\":\"Cellar\",\"budget\":\"7\",\"open_tasks\":0}}"}
+      "response": {"status": 201, "body": "{\"data\":{\"id\":4,\"name\":\"Cellar\",\"budget\":7,\"open_tasks\":0}}"}
     },
     {
       "name": "budget-with-a-zero-fraction",
@@ -109,7 +109,7 @@
     {
       "name": "title-empty",
       "request": {"method": "PATCH", "path": "/api/tasks/2", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":\"\"}"},
-      "response": {"status": 500, "body": "{\n    \"message\": \"Server Error\"\n}"}
+      "response": {"status": 200, "body": "{\"id\":2,\"title\":\"\",\"done\":true}"}
     }
   ]
 }

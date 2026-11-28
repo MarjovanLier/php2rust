@@ -70,6 +70,46 @@
       "name": "wrong-method",
       "request": {"method": "DELETE", "path": "/api/projects"},
       "response": {"status": 405, "headers": {"Allow": "GET, HEAD, POST", "X-Demo-App": null}, "body": "{\n    \"message\": \"The DELETE method is not supported for route api/projects. Supported methods: GET, HEAD, POST.\"\n}"}
+    },
+    {
+      "name": "budget-as-a-string",
+      "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Attic\",\"budget\":\"5\"}"},
+      "response": {"status": 201, "body": "{\"data\":{\"id\":2,\"name\":\"Attic\",\"budget\":\"5\",\"open_tasks\":0}}"}
+    },
+    {
+      "name": "budget-as-true",
+      "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Barn\",\"budget\":true}"},
+      "response": {"status": 201, "body": "{\"data\":{\"id\":3,\"name\":\"Barn\",\"budget\":true,\"open_tasks\":0}}"}
+    },
+    {
+      "name": "budget-padded",
+      "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Cellar\",\"budget\":\" 7 \"}"},
+      "response": {"status": 201, "body": "{\"data\":{\"id\":4,\"name\":\"Cellar\",\"budget\":\"7\",\"open_tasks\":0}}"}
+    },
+    {
+      "name": "budget-with-a-zero-fraction",
+      "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Deck\",\"budget\":5.0}"},
+      "response": {"status": 201, "body": "{\"data\":{\"id\":5,\"name\":\"Deck\",\"budget\":5,\"open_tasks\":0}}"}
+    },
+    {
+      "name": "list-reads-the-stored-types",
+      "request": {"method": "GET", "path": "/api/projects"},
+      "response": {"status": 200, "body": "{\"data\":[{\"id\":1,\"name\":\"Roof\",\"budget\":500,\"open_tasks\":1},{\"id\":2,\"name\":\"Attic\",\"budget\":5,\"open_tasks\":0},{\"id\":3,\"name\":\"Barn\",\"budget\":1,\"open_tasks\":0},{\"id\":4,\"name\":\"Cellar\",\"budget\":7,\"open_tasks\":0},{\"id\":5,\"name\":\"Deck\",\"budget\":5,\"open_tasks\":0}]}"}
+    },
+    {
+      "name": "done-as-yes",
+      "request": {"method": "PATCH", "path": "/api/tasks/2", "headers": {"Content-Type": "application/json"}, "body": "{\"done\":\"yes\"}"},
+      "response": {"status": 200, "body": "{\"id\":2,\"title\":\"Gutters\",\"done\":true}"}
+    },
+    {
+      "name": "title-as-a-number",
+      "request": {"method": "PATCH", "path": "/api/tasks/2", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":5}"},
+      "response": {"status": 200, "body": "{\"id\":2,\"title\":\"5\",\"done\":true}"}
+    },
+    {
+      "name": "title-empty",
+      "request": {"method": "PATCH", "path": "/api/tasks/2", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":\"\"}"},
+      "response": {"status": 500, "body": "{\n    \"message\": \"Server Error\"\n}"}
     }
   ]
 }

@@ -673,6 +673,8 @@ requirement IDs.
 ## 9. Repository
 
 - **P2R-80** The licence MUST be MIT OR Apache-2.0, with both licence files.
+  The WordPress corpus (section 54), whose code is GPL, is not part of the
+  repository, and no committed file is copied from it (P2R-624).
 - **P2R-81** Every Mago crate, direct and transitive, MUST resolve to one
   exact version: direct dependencies as `=x.y.z`, `Cargo.lock` committed,
   and CI checks every `mago-*` entry in `Cargo.lock`. The pinned version's
@@ -687,8 +689,9 @@ requirement IDs.
   the folders under another PHP binary (`PHP2RUST_PHP`), the refusal
   rules in short, the known differences (P2R-60), the
   `indexmap` dependency of output with a map (P2R-243), the options
-  `--include` (P2R-340) and `--migrations` (P2R-400) and the command of
-  P2R-76.
+  `--include` (P2R-340) and `--migrations` (P2R-400), the command of
+  P2R-76, and the two corpus scripts with `PHP2RUST_CORPUS` (P2R-620,
+  P2R-621).
 - **P2R-83** The Rust toolchain MUST be pinned in `rust-toolchain.toml`. The
   `rust-version` in `Cargo.toml` MUST equal the `rust-version` of the pinned
   Mago crates (1.100.0 for Mago 1.61.0), and the pinned toolchain MUST be at
@@ -5111,6 +5114,60 @@ own tests check them (P2R-609).
   fixture with an unknown key or a name without a requirement ID fails
   (P2R-600, P2R-601).
 
+## 54. The WordPress corpus (ADR 0011)
+
+php2rust measures its progress on a stable WordPress release that is read
+from a local corpus and never committed. Both scripts read the corpus from
+the directory that `PHP2RUST_CORPUS` names, or from `corpus/` at the
+repository root when it is not set, and the WordPress version from
+`PHP2RUST_WORDPRESS`, or 7.1.5 when it is not set.
+
+- **P2R-620** `scripts/corpus.sh` MUST download
+  `https://wordpress.org/wordpress-<version>.tar.gz`, compare its SHA-1 with
+  the one wordpress.org publishes at the same URL with `.sha1` added, and,
+  when they differ, exit 1 and leave nothing new in the corpus. Otherwise
+  it unpacks the release to `<corpus>/wordpress-<version>/`, clones
+  `https://github.com/WordPress/wordpress-develop` at the tag `<version>`
+  to `<corpus>/wordpress-develop-<version>/`, and writes
+  `<corpus>/wordpress-<version>.manifest`: one `key: value` line each for
+  `version`, `release` (the URL), `sha1`, `develop` (the URL), `tag`,
+  `commit` (the commit the tag names) and `fetched` (the UTC date). A
+  release that is already in the corpus is not fetched again.
+- **P2R-621** `scripts/corpus-report.sh` MUST run php2rust once per PHP file
+  of the release's `wp-includes/` and `wp-admin/` and per `*.php` file at
+  its root, never a file of `wp-content/`, from inside the release
+  directory, so a stop names the file by its path in the release, with
+  `--include` naming the release directory and `--php` naming one target,
+  once for each of 8.3, 8.4, 8.5 and 8.6. It uses the binary that
+  `PHP2RUST_BIN` names, or builds a release binary when it is not set. It
+  writes the report `<corpus>/reports/<date>-wordpress-<version>-<commit>.md`,
+  where `<commit>` is php2rust's `git describe --always --dirty`, and
+  beside it a `.tsv` of the same counts, and prints the report's path. The
+  report MUST hold: the WordPress version, the manifest's lines when the
+  manifest exists, and the php2rust commit; per target, the number of
+  files, of files that convert (exit 0), stop (exit 1) and fail (any
+  other exit: 2 for an error, or a crash), and of stop lines; per target, a table of requirement IDs ranked by the
+  files they block, with the counts of files and lines; and per target the
+  first 40 rows of a table of stop reasons, each the message without its
+  location, ranked by the files it blocks, then by its lines, with its
+  requirement ID (`none` when the message names none), the counts of files
+  and lines and up to three example locations, while the `.tsv` holds
+  every row.
+- **P2R-622** For each PHP binary given to `scripts/corpus-report.sh` as an
+  argument, the report MUST list per tier of the differential harness
+  (P2R-600) each fixture as `pass`, `fail` or `skipped` (a Laravel fixture
+  that P2R-606 skips) under that binary's PHP version, from one run of
+  `cargo test --test differential <tier>` with `PHP2RUST_PHP` naming the
+  binary. With no argument it MUST say that no fixture ran.
+- **P2R-623** The report MUST end with the change against the newest
+  earlier `.tsv` of the same WordPress version in `<corpus>/reports/`: per
+  target, the counts that changed, then each requirement ID whose count of
+  files changed, with the old and the new count; or the line `no earlier
+  report` when there is none. It never compares two WordPress versions.
+- **P2R-624** `.gitignore` MUST list `/corpus/`, and a test MUST fail when
+  `.gitignore` does not, or when any file that git tracks lies under
+  `corpus/`.
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems
@@ -5152,7 +5209,10 @@ own tests check them (P2R-609).
   `Model::resolveRelationUsing(..)` registers under one of these names,
   which `Model::__call` tries before it forwards to the query, and a schema
   dump or package migrations that
-  create tables the tool does not see, and in P2R-413 that the included
+  create tables the tool does not see, in P2R-620 the download, the
+  checksum check and the clone, which no test runs because CI fetches no
+  corpus, and in P2R-621 a run on the real release, which only a machine
+  with the corpus makes, and in P2R-413 that the included
   `Model::query()` gives back Eloquent's builder itself, as Laravel's
   does, whose `where` a subclass could declare again) are the only
   parts not checked mechanically.

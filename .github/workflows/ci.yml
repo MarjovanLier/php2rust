@@ -13,13 +13,13 @@ concurrency:
 
 jobs:
   # The folders run their PHP side under every target version (P2R-77, ADR 0009), each in
-  # the CI image of .github/ci for that version. The repository is public, so a pull
-  # request from a fork runs on a hosted runner and never on server-140, whose runners take
-  # the owner's pushes and branches; Actions also asks the owner to approve every outside
-  # contributor's run.
+  # the CI image of .github/ci for that version. The repository is public, so a job goes
+  # to server-140 only for a push or a pull request whose head is this repository, and to a
+  # hosted runner otherwise, also when the head repository is gone; Actions also asks the
+  # owner to approve every outside contributor's run (ADR 0016).
   php:
     name: php ${{ matrix.php }}
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","php2rust"]') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -48,7 +48,7 @@ jobs:
   test:
     needs: php
     if: always()
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","php2rust"]') }}
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Every PHP version passed

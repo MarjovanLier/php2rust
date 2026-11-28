@@ -8,9 +8,10 @@ paths:
 
 Rationale: `docs/adr/0014-the-database-of-a-converted-app.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
-Not implemented yet, and the database waits for the owner: these checks apply to the work that replaces the store of P2R-410 for an app.
+Not implemented yet; the owner chose rusqlite and the schema from `php artisan migrate` on 28 Nov 2026. These checks apply to the work that replaces the store of P2R-410 for an app.
 
 - A converted app reads and writes SQLite through `rusqlite` with its bundled SQLite, at an exact version. Do not add sqlx or a MySQL driver.
+- The app opens a database that `php artisan migrate` created; php2rust writes no `create table`.
 - Issue the SQL that Eloquent issues for each converted form, so ids, row order, `NULL` and stored booleans are SQLite's on both sides.
 - A single program keeps the in-memory store of P2R-410; only an app gets the database.
 - Transactions, locks and model events stop until a slice converts them.

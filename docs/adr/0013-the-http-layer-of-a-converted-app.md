@@ -1,8 +1,8 @@
 # Serve a converted app with hyper, and convert routing, validation and responses as php2rust's own code
 
-Status: proposed on 28 Nov 2026; it waits for the owner's decision on the runtime dependencies below.
+Status: accepted on 28 Nov 2026. The owner chose `hyper` and `hyper-util` on `tokio`, at exact versions, as recommended below.
 
-A converted Laravel app must answer each request as the PHP app does (ADR 0012), so the Rust needs an HTTP server, and the parts of Laravel that turn a request into a response (routes, controllers, form requests, validation errors, JSON resources, middleware) need a Rust form. The recommendation is to serve with `hyper` 1.x and `hyper-util` on `tokio`, pinned to exact versions as the output's other crates are (P2R-243, P2R-263), and to have php2rust write the routing, the validation and the response building as plain Rust in the output, matching Laravel's bytes, instead of mapping them onto a web framework's own forms. Adding a runtime dependency to every converted app is the owner's decision; this record states the options and the measurements.
+A converted Laravel app must answer each request as the PHP app does (ADR 0012), so the Rust needs an HTTP server, and the parts of Laravel that turn a request into a response (routes, controllers, form requests, validation errors, JSON resources, middleware) need a Rust form. The recommendation is to serve with `hyper` 1.x and `hyper-util` on `tokio`, pinned to exact versions as the output's other crates are (P2R-243, P2R-263), and to have php2rust write the routing, the validation and the response building as plain Rust in the output, matching Laravel's bytes, instead of mapping them onto a web framework's own forms. Adding a runtime dependency to every converted app is the owner's decision, which the owner took on 28 Nov 2026; this record states the options and the measurements.
 
 Recommended forms, for the spec to fix one slice at a time:
 

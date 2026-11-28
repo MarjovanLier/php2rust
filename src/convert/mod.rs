@@ -64,6 +64,7 @@ mod optionals;
 mod parameters;
 mod patterns;
 mod recursion;
+mod responses;
 mod shapes;
 mod statements;
 mod strings;
@@ -349,6 +350,7 @@ fn analyse_for(
     converter.built_in_functions = built_in_functions;
     converter.library = library;
     converter.app = app;
+    converter.type_names.app = app;
     converter.php = version;
     let written = converter.program(&units);
     let mut problems: Vec<Problem> = found

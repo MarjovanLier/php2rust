@@ -466,21 +466,180 @@ fn an_app_model_keeps_its_rows_in_sqlite() {
     );
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/store.rs"), STORE_TEST).expect("write");
-    // The output compiles without warnings (P2R-50); cargo caps the lints of dependencies.
-    let test = Command::new("cargo")
-        .env("RUSTFLAGS", "-D warnings")
-        .args(["test", "--quiet", "--manifest-path"])
-        .arg(dir.join("out/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(root.join("target/app-crates"))
-        .output()
-        .expect("cargo runs");
-    assert!(
-        test.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&test.stdout),
-        String::from_utf8_lossy(&test.stderr)
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// Runs the tests of the converted crate `<dir>/out`, which must compile without warnings
+/// (P2R-50); cargo caps the lints of dependencies.
+fn cargo_test(dir: &Path) {
+    // Every converted app is a package `app`, which cargo gives one fingerprint in the
+    // shared target directory: without the clean it can link another test's library.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for command in [["clean", "--package=app"], ["test", "--quiet"]] {
+        let run = Command::new("cargo")
+            .env("RUSTFLAGS", "-D warnings")
+            .args(command)
+            .arg("--manifest-path")
+            .arg(dir.join("out/Cargo.toml"))
+            .arg("--target-dir")
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/app-crates"))
+            .output()
+            .expect("cargo runs");
+        assert!(
+            run.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
+
+const LITERAL: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Http\\Controllers;
+
+use Illuminate\\Http\\JsonResponse;
+
+final class LiteralController
+{
+    public function map(int $id, string $title, ?int $hours): JsonResponse
+    {
+        return new JsonResponse(['id' => $id, 'title' => $title, 'done' => false, 'hours' => $hours]);
+    }
+
+    public function created(): JsonResponse
+    {
+        return new JsonResponse(['id' => 7], 201);
+    }
+}
+";
+
+/// The bytes PHP 8.3 to 8.6 gave for these answers on a copy of the demo app (P2R-710).
+const LITERAL_TEST: &str = r##"use app::LiteralController;
+
+#[test]
+fn a_json_response_gives_the_bytes_of_laravel() {
+    let controller = LiteralController::new();
+    let map = controller.map(7, "a/é\"", None);
+    assert_eq!(map.status, 200);
+    let escape = format!("{}u00e9", '\\');
+    let body = format!(r#"{{"id":7,"title":"a\/{escape}\"","done":false,"hours":null}}"#);
+    assert_eq!(map.body, body);
+    // The CORS headers come from the path, as P2R-707 adds them.
+    assert_eq!(
+        map.headers,
+        [
+            ("Cache-Control", "no-cache, private".to_owned()),
+            ("Content-Type", "application/json".to_owned()),
+        ]
     );
+    assert!(controller.map(7, "a", Some(3)).body.ends_with(r#""hours":3}"#));
+    let created = controller.created();
+    assert_eq!((created.status, created.body.as_str()), (201, r#"{"id":7}"#));
+}
+"##;
+
+/// The demo app's `vendor/`, or `None` with a note when it is not installed.
+fn demo_vendor(test: &str) -> Option<PathBuf> {
+    let vendor =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/demo/vendor");
+    if vendor.join("autoload.php").is_file() {
+        return Some(vendor);
+    }
+    let note = format!(
+        "skipped the {test} test: run composer install in tests/differential/apps/demo (P2R-710)\n"
+    );
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), note.as_bytes());
+    None
+}
+
+/// An app named `app` that holds `controller` as its one code file.
+fn literal_app(test: &str, controller: &str) -> PathBuf {
+    app(test, |app| {
+        let file = app.join("app/Http/Controllers/LiteralController.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, controller).expect("write");
+        fs::remove_file(app.join("app/Support/Sums.php")).expect("rm");
+    })
+}
+
+/// P2R-710: `new JsonResponse` gives the answer PHP gives.
+#[test]
+fn a_json_response_converts() {
+    let Some(vendor) = demo_vendor("JsonResponse") else {
+        return;
+    };
+    let dir = literal_app("literal", LITERAL);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/literal.rs"), LITERAL_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-710: each form whose JSON or status differs from the closed form stops.
+#[test]
+fn a_json_response_outside_its_form_stops() {
+    let Some(vendor) = demo_vendor("JsonResponse stop") else {
+        return;
+    };
+    let include = vendor.to_str().expect("UTF-8");
+    let forms = [
+        "new JsonResponse([])",
+        "new JsonResponse([7])",
+        "new JsonResponse(['0' => 7])",
+        "new JsonResponse(['-1' => 7])",
+        "new JsonResponse(['id' => 7, 'id' => 8])",
+        "new JsonResponse(['id' => 1.5])",
+        "new JsonResponse(['id' => [7]])",
+        "new JsonResponse(['id' => 7], 204)",
+        "new JsonResponse(['id' => 7], 304)",
+        "new JsonResponse(['id' => 7], 99)",
+        "new JsonResponse(['id' => 7], 201, [])",
+        "new JsonResponse(data: ['id' => 7])",
+        "new JsonResponse()",
+        "new JsonResponse",
+    ];
+    // One method per form, so one conversion reads vendor/ once.
+    let methods: String = forms
+        .iter()
+        .enumerate()
+        .map(|(index, form)| {
+            format!(
+                "    public function stop{index}(): JsonResponse\n    {{\n        return {form};\n    }}\n"
+            )
+        })
+        .collect();
+    let text = format!("{}{methods}}}\n", LITERAL.trim_end().trim_end_matches('}'));
+    let dir = literal_app("literal-stop", &text);
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    for form in forms {
+        assert!(
+            stderr.contains(&format!(
+                "app/app/Http/Controllers/LiteralController.php:{}: new JsonResponse converts only with an array of string keys and int, bool or string values, and the status 200 or 201 (P2R-710)\n",
+                at(&text, &format!("{form};"))
+            )),
+            "{form}: {stderr}"
+        );
+    }
+    // The two methods in the closed form give no line.
+    assert_eq!(stderr.lines().count(), forms.len(), "{stderr}");
+    assert!(!dir.join("out").exists(), "a crate was written");
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

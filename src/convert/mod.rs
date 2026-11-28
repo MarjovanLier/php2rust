@@ -32,6 +32,7 @@ use crate::types::{RustType, TypeNames};
 pub use models::Migration;
 use variables::Variables;
 
+pub mod app;
 mod booleans;
 mod changes;
 mod classes;

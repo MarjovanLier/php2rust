@@ -1,0 +1,75 @@
+{
+  "app": "demo",
+  "cases": [
+    {
+      "name": "list-empty",
+      "request": {"method": "GET", "path": "/api/projects"},
+      "response": {"status": 200, "headers": {"Content-Type": "application/json", "X-Demo-App": "demo"}, "body": "{\"data\":[]}"}
+    },
+    {
+      "name": "create-project",
+      "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"name\":\"Roof\",\"budget\":500}"},
+      "response": {"status": 201, "headers": {"X-Demo-App": "demo"}, "body": "{\"data\":{\"id\":1,\"name\":\"Roof\",\"budget\":500,\"open_tasks\":0}}"}
+    },
+    {
+      "name": "invalid-project",
+      "request": {"method": "POST", "path": "/api/projects", "headers": {"Content-Type": "application/json"}, "body": "{\"budget\":-1}"},
+      "response": {"status": 422, "headers": {"X-Demo-App": "demo"}, "body": "{\"message\":\"The name field is required. (and 1 more error)\",\"errors\":{\"name\":[\"The name field is required.\"],\"budget\":[\"The budget field must be at least 0.\"]}}"}
+    },
+    {
+      "name": "show-project",
+      "request": {"method": "GET", "path": "/api/projects/1"},
+      "response": {"status": 200, "headers": {"X-Demo-App": "demo"}, "body": "{\"data\":{\"id\":1,\"name\":\"Roof\",\"budget\":500,\"open_tasks\":0}}"}
+    },
+    {
+      "name": "missing-project",
+      "request": {"method": "GET", "path": "/api/projects/9"},
+      "response": {"status": 404, "headers": {"Content-Type": "application/json", "X-Demo-App": null}, "body": "{\n    \"message\": \"No query results for model [App\\\\Models\\\\Project] 9\"\n}"}
+    },
+    {
+      "name": "create-task",
+      "request": {"method": "POST", "path": "/api/projects/1/tasks", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":\"Tiles\",\"hours\":3}"},
+      "response": {"status": 201, "headers": {"X-Demo-App": "demo"}, "body": "{\"id\":1,\"title\":\"Tiles\",\"done\":false}"}
+    },
+    {
+      "name": "create-task-without-hours",
+      "request": {"method": "POST", "path": "/api/projects/1/tasks", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":\"Gutter\"}"},
+      "response": {"status": 201, "headers": {"X-Demo-App": "demo"}, "body": "{\"id\":2,\"title\":\"Gutter\",\"done\":false}"}
+    },
+    {
+      "name": "invalid-task",
+      "request": {"method": "POST", "path": "/api/projects/1/tasks", "headers": {"Content-Type": "application/json"}, "body": "{\"hours\":0}"},
+      "response": {"status": 422, "headers": {"X-Demo-App": "demo"}, "body": "{\"message\":\"The title field is required. (and 1 more error)\",\"errors\":{\"title\":[\"The title field is required.\"],\"hours\":[\"The hours field must be at least 1.\"]}}"}
+    },
+    {
+      "name": "finish-task",
+      "request": {"method": "PATCH", "path": "/api/tasks/1", "headers": {"Content-Type": "application/json"}, "body": "{\"done\":true}"},
+      "response": {"status": 200, "headers": {"X-Demo-App": "demo"}, "body": "{\"id\":1,\"title\":\"Tiles\",\"done\":true}"}
+    },
+    {
+      "name": "rename-task",
+      "request": {"method": "PATCH", "path": "/api/tasks/2", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":\"Gutters\"}"},
+      "response": {"status": 200, "headers": {"X-Demo-App": "demo"}, "body": "{\"id\":2,\"title\":\"Gutters\",\"done\":false}"}
+    },
+    {
+      "name": "missing-task",
+      "request": {"method": "PATCH", "path": "/api/tasks/9", "headers": {"Content-Type": "application/json"}, "body": "{}"},
+      "response": {"status": 404, "headers": {"X-Demo-App": null}, "body": "{\n    \"message\": \"No query results for model [App\\\\Models\\\\Task] 9\"\n}"}
+    },
+    {
+      "name": "list-after-work",
+      "request": {"method": "GET", "path": "/api/projects"},
+      "response": {"status": 200, "headers": {"X-Demo-App": "demo"}, "body": "{\"data\":[{\"id\":1,\"name\":\"Roof\",\"budget\":500,\"open_tasks\":1}]}"}
+    },
+    {
+      "name": "unknown-path",
+      "request": {"method": "GET", "path": "/api/nothing"},
+      "response": {"status": 404, "headers": {"X-Demo-App": null}, "body": "{\n    \"message\": \"The route api/nothing could not be found.\"\n}"}
+    },
+    {
+      "name": "wrong-method",
+      "request": {"method": "DELETE", "path": "/api/projects"},
+      "response": {"status": 405, "headers": {"Allow": "GET, HEAD, POST", "X-Demo-App": null}, "body": "{\n    \"message\": \"The DELETE method is not supported for route api/projects. Supported methods: GET, HEAD, POST.\"\n}"}
+    }
+  ]
+}

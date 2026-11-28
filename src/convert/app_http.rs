@@ -1,5 +1,6 @@
-//! Laravel's routing over the table of `routes`, and the answers its router gives itself,
-//! as measured on Laravel 13 under `php -S` (P2R-707).
+//! Laravel's routing over the table of `routes`, the answers its router gives itself, and
+//! the JSON of the answers an app's code builds, as measured on Laravel 13 under `php -S`
+//! (P2R-707, P2R-709).
 
 /// An answer: its status code, its headers in order, and its body.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,11 +203,93 @@ pub fn message(status: u16, text: &str) -> Response {
 /// character that is not ASCII as `\u` and four lower-case hex digits, a pair of them past
 /// `U+FFFF`.
 pub fn json_string(text: &str) -> String {
+    escaped(text, false)
+}
+
+/// A JSON value of an answer that an app's code builds (P2R-709).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl From<i64> for Json {
+    fn from(value: i64) -> Json {
+        Json::Int(value)
+    }
+}
+
+impl From<bool> for Json {
+    fn from(value: bool) -> Json {
+        Json::Bool(value)
+    }
+}
+
+impl From<String> for Json {
+    fn from(value: String) -> Json {
+        Json::Text(value)
+    }
+}
+
+impl<T: Into<Json>> From<Option<T>> for Json {
+    fn from(value: Option<T>) -> Json {
+        value.map_or(Json::Null, Into::into)
+    }
+}
+
+/// `new JsonResponse([..], <status>)` with the array's `entries` in order (P2R-710).
+pub fn json_object<const N: usize>(status: u16, entries: [(&str, Json); N]) -> Response {
+    let entries = entries.map(|(key, value)| (key.to_owned(), value));
+    json_response(status, &Json::Object(entries.into()))
+}
+
+/// `value` as PHP's `json_encode` writes it with no flags, as Laravel's `JsonResponse`
+/// and its JSON resources do: `/` as `\/`, every character that is not ASCII as `\u`.
+pub fn encode(value: &Json) -> String {
+    match value {
+        Json::Null => "null".to_owned(),
+        Json::Bool(value) => value.to_string(),
+        Json::Int(value) => value.to_string(),
+        Json::Text(text) => escaped(text, true),
+        Json::List(items) => {
+            let items: Vec<String> = items.iter().map(encode).collect();
+            format!("[{}]", items.join(","))
+        }
+        Json::Object(items) => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|(key, value)| format!("{}:{}", escaped(key, true), encode(value)))
+                .collect();
+            format!("{{{}}}", items.join(","))
+        }
+    }
+}
+
+/// An answer of `status` with `value` as its body, as Laravel's `JsonResponse` sends it,
+/// before the CORS headers of P2R-707.
+pub fn json_response(status: u16, value: &Json) -> Response {
+    Response {
+        status,
+        headers: vec![
+            ("Cache-Control", "no-cache, private".to_owned()),
+            ("Content-Type", "application/json".to_owned()),
+        ],
+        body: encode(value),
+    }
+}
+
+/// A JSON string of `text`, with `/` as `\/` when `slashes` is set.
+fn escaped(text: &str, slashes: bool) -> String {
     let mut out = String::from("\"");
     for character in text.chars() {
         match character {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '/' if slashes => out.push_str("\\/"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),

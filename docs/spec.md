@@ -5346,6 +5346,33 @@ and whitespace do not matter and anything else is a stop.
   Measured on PHP 8.3 to 8.6 on 28 Nov 2026. On a file system that ignores
   letter case `php -S` also takes `/INDEX.PHP` for the front controller,
   which is the server's lookup and not Laravel's; the module does not.
+- **P2R-709** The module `php2rust::http` MUST write the JSON body of an
+  answer that an app's code builds as PHP's `json_encode` writes it with no
+  flags, as Laravel's `JsonResponse` and its JSON resources do, measured
+  on the demo app under `php -S` on 28 Nov 2026: an object for a map with
+  string keys in their order, a list in brackets, `null`, `true`, `false`,
+  an int in decimal, and a string with `"`, `\` and the control
+  characters escaped as PHP writes them, `/` as `\/` and every character
+  that is not ASCII as `\u` and four lower-case hex digits (a pair for one
+  beyond `U+FFFF`). Such an answer carries `Cache-Control: no-cache,
+  private` and `Content-Type: application/json`, with the status code it
+  is given, and the CORS headers of P2R-707 for its path.
+- **P2R-710** In an app, the type `Illuminate\Http\JsonResponse` converts to
+  `php2rust::http::Response`. `new JsonResponse(<array>)` and `new
+  JsonResponse(<array>, <status>)` convert to the answer of P2R-709 when
+  `<status>` is the literal `200` or `201` (200 when left out) and
+  `<array>` is an array literal with at least one entry, each `'<key>' =>
+  <value>` with a quoted string literal as the key that is not digits
+  alone or after a `-`, which PHP may read as an int key, no key twice,
+  and a value whose type converts to `i64`, `bool`, `String` or an
+  `Option` of one of them. Measured on a copy of the demo app under `php
+  -S` on PHP 8.3 to 8.6 on 28 Nov 2026: keys `0` and `1` give a list, a
+  repeated key keeps its first place with its last value, 204 and 304 drop
+  the body and the `Content-Type`, and 99 answers 500, so each form outside
+  this requirement MUST stop with `new JsonResponse converts only with an
+  array of string keys and int, bool or string values, and the status 200
+  or 201 (P2R-710)`. A comparison of an answer stops with `an answer
+  cannot be compared (P2R-710)`. Outside an app the class stops as before.
 
 ## Spec checklist
 

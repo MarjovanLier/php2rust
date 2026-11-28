@@ -150,7 +150,7 @@ fn convert_directory(
     written_crate(
         output,
         &shown,
-        convert::convert_crate(inputs, included, migrations, targets),
+        convert::convert_crate(inputs, included, migrations, targets, false),
     )
 }
 
@@ -196,10 +196,17 @@ fn written_crate(
     converted: Result<Vec<(String, String)>, Failure>,
 ) -> ExitCode {
     match converted.and_then(|files| laid_out(shown, files, "lib.rs")) {
-        Ok(files) => match write_crate(output, &files) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => invalid(format!("{}: cannot write output: {err}", output.display())),
-        },
+        Ok(mut files) => {
+            // An app's crate holds the database module, so it builds with cargo (P2R-705).
+            if files.iter().any(|(path, _)| path == "php2rust/database.rs") {
+                let cargo = convert::app::cargo_toml(&files);
+                files.push(("Cargo.toml".to_owned(), cargo));
+            }
+            match write_crate(output, &files) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => invalid(format!("{}: cannot write output: {err}", output.display())),
+            }
+        }
         Err(Failure::Refused(lines)) => {
             eprint!("{lines}");
             ExitCode::from(1)
@@ -299,7 +306,14 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
-    let crate_files = convert::convert_crate(inputs, included, migrations, targets);
+    let crate_files =
+        convert::convert_crate(inputs, included, migrations, targets, true).and_then(|files| {
+            convert::app::with_database(files).ok_or_else(|| {
+                Failure::Refused(format!(
+                    "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"
+                ))
+            })
+        });
     if problems.is_empty() {
         return written_crate(&output, &shown, crate_files);
     }

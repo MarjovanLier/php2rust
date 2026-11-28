@@ -287,6 +287,141 @@ fn migrations_given_with_an_app_is_a_wrong_argument() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+const PROJECT: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Models;
+
+use Illuminate\\Database\\Eloquent\\Model;
+
+final class Project extends Model
+{
+    protected $fillable = ['name', 'budget'];
+
+    public $timestamps = false;
+}
+";
+
+const PROJECTS: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Support;
+
+use App\\Models\\Project;
+
+function make(string $name, int $budget): int
+{
+    return Project::create(['name' => $name, 'budget' => $budget])->id;
+}
+
+function nameOf(int $id): string
+{
+    $project = Project::find($id);
+    return $project === null ? 'none' : $project->name;
+}
+";
+
+/// A test inside the converted crate: a database as `artisan migrate` makes it for the
+/// demo's projects table (ADR 0014), then the converted functions against it.
+const STORE_TEST: &str = r##"#[test]
+fn the_store_reads_and_writes_sqlite() {
+    let path = std::env::temp_dir().join(format!("php2rust-store-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let made = rusqlite::Connection::open(&path).unwrap();
+    made.execute_batch(r#"create table "projects" ("id" integer primary key autoincrement not null, "name" varchar not null, "budget" integer not null)"#).unwrap();
+    drop(made);
+    app::php2rust::database::open(path.to_str().unwrap()).unwrap();
+    assert_eq!(app::support::make("Roof", 500), 1);
+    assert_eq!(app::support::make("Door", 80), 2);
+    assert_eq!(app::support::name_of(2), "Door");
+    assert_eq!(app::support::name_of(9), "none");
+    assert_eq!(app::http::twice(4), 8);
+    let read = rusqlite::Connection::open(&path).unwrap();
+    let budget: i64 = read.query_row(r#"select "budget" from "projects" where "id" = 1"#, [], |row| row.get(0)).unwrap();
+    assert_eq!(budget, 500);
+}
+"##;
+
+/// P2R-704, P2R-705: an app's model keeps its rows in the SQLite database, and the crate
+/// builds with the `Cargo.toml` the tool writes.
+#[test]
+fn an_app_model_keeps_its_rows_in_sqlite() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let vendor = root.join("tests/differential/apps/demo/vendor");
+    if !vendor.join("autoload.php").is_file() {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"skipped the app store test: run composer install in tests/differential/apps/demo (P2R-704)\n",
+        );
+        return;
+    }
+    let migration = fs::read_to_string(root.join(
+        "tests/differential/apps/demo/database/migrations/2025_01_01_000001_create_projects_table.php",
+    ))
+    .expect("the demo's migration");
+    let dir = app("store", |app| {
+        for (path, text) in [
+            ("app/Models/Project.php", PROJECT),
+            ("app/Support/Projects.php", PROJECTS),
+            // A namespace module `http` beside the tool's own modules (P2R-705).
+            (
+                "app/Http/Twice.php",
+                "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Http;\n\nfunction twice(int $n): int\n{\n    return $n * 2;\n}\n",
+            ),
+            (
+                "database/migrations/2025_01_01_000001_create_projects_table.php",
+                migration.as_str(),
+            ),
+        ] {
+            let file = app.join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            fs::write(file, text).expect("write");
+        }
+        fs::remove_file(app.join("app/Support/Sums.php")).expect("rm");
+    });
+    let out = php2rust(
+        &dir,
+        &[
+            "app",
+            "-o",
+            "out",
+            "--include",
+            vendor.to_str().expect("UTF-8"),
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let cargo = fs::read_to_string(dir.join("out/Cargo.toml")).expect("a Cargo.toml");
+    assert!(
+        cargo.contains("rusqlite = { version = \"=0.43.0\", features = [\"bundled\"] }"),
+        "{cargo}"
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/store.rs"), STORE_TEST).expect("write");
+    // The output compiles without warnings (P2R-50); cargo caps the lints of dependencies.
+    let test = Command::new("cargo")
+        .env("RUSTFLAGS", "-D warnings")
+        .args(["test", "--quiet", "--manifest-path"])
+        .arg(dir.join("out/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(root.join("target/app-crates"))
+        .output()
+        .expect("cargo runs");
+    assert!(
+        test.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&test.stdout),
+        String::from_utf8_lossy(&test.stderr)
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// The demo app's five read files give no stop line (ADR 0015); its code files may.
 #[test]
 fn the_demo_app_reads_its_five_files_without_a_stop() {

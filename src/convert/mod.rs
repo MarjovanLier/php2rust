@@ -120,19 +120,21 @@ pub fn convert(
         name: path.to_owned(),
         source,
     };
-    let mut written = analyse(vec![input], false, &included, migrations, targets)?;
+    let mut written = analyse(vec![input], (false, false), &included, migrations, targets)?;
     Ok(written.remove(0).1)
 }
 
 /// Converts the PHP files of a directory into the module files of one library crate, each
-/// with its path inside the crate (P2R-170 to P2R-175).
+/// with its path inside the crate (P2R-170 to P2R-175). The files of a Laravel `app` keep
+/// their models' rows in SQLite (P2R-704).
 pub fn convert_crate(
     inputs: Vec<Input>,
     included: Vec<Included>,
     migrations: Option<Vec<Migration>>,
     targets: &[PHPVersion],
+    app: bool,
 ) -> Result<Vec<(String, String)>, Failure> {
-    analyse(inputs, true, &included, migrations, targets)
+    analyse(inputs, (true, app), &included, migrations, targets)
 }
 
 /// `8.3` for PHP 8.3, as `--php` names it (P2R-01).
@@ -146,7 +148,7 @@ pub fn label(version: PHPVersion) -> String {
 /// files of a crate. The Rust is written only when every target gives the same Rust.
 fn analyse(
     inputs: Vec<Input>,
-    library: bool,
+    (library, app): (bool, bool),
     included: &[Included],
     migrations: Option<Vec<Migration>>,
     targets: &[PHPVersion],
@@ -186,7 +188,7 @@ fn analyse(
         let outcome = analyse_for(
             version,
             (&arena, &files, &programs, &resolved, &flats, &shown),
-            (library, &prelude),
+            (library, app, &prelude),
             included,
             migrations.as_deref(),
         )?;
@@ -213,7 +215,7 @@ type Parsed<'p, 'a> = (
 fn analyse_for(
     version: PHPVersion,
     (arena, files, programs, resolved, flats, shown): Parsed<'_, '_>,
-    (library, prelude): (bool, &CodebaseMetadata),
+    (library, app, prelude): (bool, bool, &CodebaseMetadata),
     included: &[Included],
     migrations: Option<&[Migration]>,
 ) -> Result<Outcome, Failure> {
@@ -346,6 +348,7 @@ fn analyse_for(
     converter.built_in_classes = built_in_classes;
     converter.built_in_functions = built_in_functions;
     converter.library = library;
+    converter.app = app;
     converter.php = version;
     let written = converter.program(&units);
     let mut problems: Vec<Problem> = found
@@ -931,6 +934,8 @@ struct Converter<'c> {
     helpers: BTreeSet<(usize, helpers::Helper)>,
     /// True for a directory input, which converts to a library crate (P2R-175).
     library: bool,
+    /// True for a Laravel app, whose models keep their rows in SQLite (P2R-704).
+    app: bool,
     /// The module whose items are converting (P2R-172).
     current_module: usize,
     /// The path of each module below the crate root, in Rust names; the root's is empty
@@ -1008,6 +1013,7 @@ impl<'c> Converter<'c> {
             variables: Variables::default(),
             helpers: BTreeSet::new(),
             library: false,
+            app: false,
             current_module: 0,
             module_paths: vec![Vec::new()],
             // Statements outside functions are `fn main()` (P2R-213).

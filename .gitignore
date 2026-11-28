@@ -2,3 +2,5 @@
 /graphify-out
 # The Laravel packages of the differential harness, from composer install (P2R-606).
 /tests/differential/laravel/vendor/
+# The WordPress corpus and its reports, from scripts/corpus.sh (ADR 0011, P2R-624).
+/corpus/

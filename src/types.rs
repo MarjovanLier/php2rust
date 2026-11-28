@@ -42,6 +42,8 @@ pub struct TypeNames {
     /// The Rust names of the traits of the input's interfaces, which no shape or union may
     /// take (P2R-370).
     pub traits: HashSet<String>,
+    /// True for a Laravel app, where an answer has a Rust type (P2R-710).
+    pub app: bool,
 }
 
 impl TypeNames {
@@ -150,6 +152,9 @@ pub enum RustType {
     /// Laravel's collection of `T`, as `Vec<T>`, apart from a list because only the uses of
     /// section 45 convert (P2R-440).
     Collection(Box<RustType>),
+    /// An app's answer, `Illuminate\Http\JsonResponse`, as the `Response` of the module
+    /// `php2rust::http` (P2R-710).
+    Response,
 }
 
 impl RustType {
@@ -168,6 +173,7 @@ impl RustType {
             Self::Map(key, value) => format!("IndexMap<{}, {}>", key.owned(), value.owned()),
             Self::DateTime => DATE_TIME.into(),
             Self::Optional(inner) => format!("{OPTIONAL}<{}>", inner.owned()),
+            Self::Response => "crate::php2rust::http::Response".into(),
         }
     }
 
@@ -220,6 +226,7 @@ impl RustType {
             Self::I64 | Self::F64 | Self::Bool | Self::Enum(_) | Self::DateTime => true,
             Self::String | Self::Vec(_) | Self::Class(_) | Self::Shape(_) | Self::Union(_) => false,
             Self::Map(..) | Self::Optional(_) | Self::Collection(_) => false,
+            Self::Response => false,
             Self::Option(inner) => inner.is_copy(),
         }
     }
@@ -245,7 +252,7 @@ pub fn built(ty: &RustType) -> bool {
     match ty {
         RustType::I64 | RustType::F64 | RustType::Bool | RustType::String => true,
         RustType::Enum(_) | RustType::Class(_) | RustType::Shape(_) | RustType::Union(_) => true,
-        RustType::DateTime => true,
+        RustType::DateTime | RustType::Response => true,
         RustType::Optional(inner) => built(inner),
         // A list or map of `PhpOptional` waits for a later slice (P2R-360).
         RustType::Vec(element) | RustType::Map(_, element) | RustType::Collection(element) => {
@@ -486,6 +493,7 @@ pub fn variant(ty: &RustType) -> String {
         RustType::Optional(_) => "Optional".to_owned(),
         // No union holds a collection (P2R-440).
         RustType::Collection(_) => "Collection".to_owned(),
+        RustType::Response => "Response".to_owned(),
     }
 }
 
@@ -891,6 +899,10 @@ fn atomic_type(atomic: &TAtomic, enums: &TypeNames, declared: bool) -> Option<Ru
             match enums.get(&key) {
                 Some(ty) => Some(ty.clone()),
                 None if key == b"datetime" => Some(RustType::DateTime),
+                // An app's answer (P2R-710).
+                None if enums.app && key == b"illuminate\\http\\jsonresponse" => {
+                    Some(RustType::Response)
+                }
                 None if enums.collections.contains(&key.as_slice()) => {
                     collection_type(found, enums, declared)
                 }

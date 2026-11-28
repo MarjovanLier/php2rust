@@ -2112,9 +2112,14 @@ impl Converter<'_> {
         instantiation: &Instantiation<'_>,
         node: &Expression<'_>,
     ) -> Option<(RExpr, RustType)> {
-        let index = self
-            .class_key(instantiation.class)
-            .and_then(|key| self.classes.iter().position(|c| c.key == key));
+        let key = self.class_key(instantiation.class);
+        let index = key
+            .as_ref()
+            .and_then(|key| self.classes.iter().position(|c| c.key == *key));
+        if self.app && index.is_none() && key.as_deref() == Some(b"illuminate\\http\\jsonresponse")
+        {
+            return self.json_response(instantiation, node);
+        }
         let Some(index) = index.filter(|&index| !self.classes[index].is_enum) else {
             let message = if matches!(instantiation.class, Expression::Parent(_)) {
                 "parent is not supported (P2R-135)"

@@ -5509,7 +5509,20 @@ repository root when it is not set, and the WordPress version from
   `<corpus>/wordpress-<version>.manifest`: one `key: value` line each for
   `version`, `release` (the URL), `sha1`, `develop` (the URL), `tag`,
   `commit` (the commit the tag names) and `fetched` (the UTC date). A
-  release that is already in the corpus is not fetched again.
+  release that is already in the corpus is not fetched again. It then
+  MUST download the SQLite Database Integration plugin at the version
+  that `PHP2RUST_SQLITE` names, or 3.1.3, from
+  `https://downloads.wordpress.org/plugin/sqlite-database-integration.<v>.zip`,
+  compare the SHA-256 of each of its files with the list that wordpress.org
+  publishes at
+  `https://downloads.wordpress.org/plugin-checksums/sqlite-database-integration/<v>.json`,
+  and, when a file differs or the two lists name other files, exit 1 and
+  leave nothing new in the corpus. Otherwise it writes the plugin to
+  `<corpus>/sqlite-database-integration-<v>/` and
+  `<corpus>/sqlite-database-integration-<v>.manifest`, with one line each
+  for `plugin`, `version`, `zip`, `zip-sha256`, `checksums`, `files` (the
+  count) and `fetched`. A plugin that is already in the corpus is not
+  fetched again.
 - **P2R-621** `scripts/corpus-report.sh` MUST run php2rust once per PHP file
   of the release's `wp-includes/` and `wp-admin/` and per `*.php` file at
   its root, never a file of `wp-content/`, from inside the release

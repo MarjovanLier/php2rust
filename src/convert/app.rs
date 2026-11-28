@@ -834,4 +834,51 @@ mod tests {
         assert_eq!(json_string("\u{1f600}"), "\"\\ud83d\\ude00\"");
         assert_eq!(json_string("\"\n\t\u{1}"), "\"\\\"\\n\\t\\u0001\"");
     }
+
+    /// The answers of the demo app's `JsonResponse` and resources, as measured (P2R-709).
+    #[test]
+    fn answers_are_encoded_as_json_encode_writes_them() {
+        use super::http::{Json, encode, json_object, json_response};
+        let text = |text: &str| Json::Text(text.to_owned());
+        let task = Json::Object(vec![
+            ("id".to_owned(), Json::Int(1)),
+            ("title".to_owned(), text("a/b \u{e9} <&>'\" \u{1f600}")),
+            ("done".to_owned(), Json::Bool(false)),
+        ]);
+        assert_eq!(
+            encode(&task),
+            "{\"id\":1,\"title\":\"a\\/b \\u00e9 <&>'\\\" \\ud83d\\ude00\",\"done\":false}"
+        );
+        let wrapped = Json::Object(vec![(
+            "data".to_owned(),
+            Json::List(vec![Json::Null, Json::Int(-3)]),
+        )]);
+        assert_eq!(encode(&wrapped), "{\"data\":[null,-3]}");
+        let answer = json_response(201, &wrapped);
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (201, "{\"data\":[null,-3]}")
+        );
+        assert_eq!(
+            answer.headers,
+            [
+                ("Cache-Control", "no-cache, private".to_owned()),
+                ("Content-Type", "application/json".to_owned()),
+            ]
+        );
+        let entries = [
+            ("id", Json::from(7)),
+            ("title", Json::from("a".to_owned())),
+            ("done", Json::from(true)),
+            ("hours", Json::from(None::<i64>)),
+        ];
+        let answer = json_object(200, entries);
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (
+                200,
+                "{\"id\":7,\"title\":\"a\",\"done\":true,\"hours\":null}"
+            )
+        );
+    }
 }

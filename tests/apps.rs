@@ -61,6 +61,21 @@ $app = require_once __DIR__ . '/../bootstrap/app.php';
 $app->handleRequest(Request::capture());
 ";
 
+const ROUTES: &str = "<?php
+
+declare(strict_types=1);
+
+use App\\Http\\Controllers\\ProjectController;
+use App\\Http\\Controllers\\TaskController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::get('/projects', [ProjectController::class, 'index']);
+Route::post('/projects', [ProjectController::class, 'store']);
+Route::get('/projects/{project}', [ProjectController::class, 'show']);
+Route::post('/projects/{project}/tasks', [TaskController::class, 'store']);
+Route::patch('/tasks/{task}', [TaskController::class, 'update'],);
+";
+
 const SUMS: &str = "<?php
 
 declare(strict_types=1);
@@ -84,7 +99,7 @@ fn app(test: &str, change: impl Fn(&Path)) -> PathBuf {
         ("bootstrap/app.php", BOOTSTRAP),
         ("config/demo.php", CONFIG),
         ("public/index.php", INDEX),
-        ("routes/api.php", "<?php\n\ndeclare(strict_types=1);\n"),
+        ("routes/api.php", ROUTES),
         ("app/Support/Sums.php", SUMS),
         ("database/migrations/.keep", ""),
         (
@@ -148,7 +163,54 @@ fn an_app_in_the_closed_forms_converts() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(dir.join("out/lib.rs").is_file());
+    // The route table of P2R-706, in the order of the statements, under `api`.
+    let routes = fs::read_to_string(dir.join("out/php2rust/routes.rs")).expect("routes.rs");
+    assert!(
+        routes.contains("pub const ROUTES: [(&str, &str, &str, &str); 5] = ["),
+        "{routes}"
+    );
+    assert!(
+        routes.contains("(\n        \"PATCH\",\n        \"api/tasks/{task}\",\n        \"app\\\\http\\\\controllers\\\\taskcontroller\",\n        \"update\",\n    ),"),
+        "{routes}"
+    );
+    assert!(dir.join("out/php2rust/http.rs").is_file());
     fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn routes_outside_their_form_stop() {
+    for (from, to, needle) in [
+        ("Route::get('/projects',", "Route::any('/projects',", "any"),
+        ("'/tasks/{task}'", "'/tasks/{9task}'", "'/tasks/{9task}'"),
+        (
+            "Route::post('/projects', [ProjectController::class, 'store']);",
+            "Route::get('/projects', [ProjectController::class, 'store']);",
+            "'/projects', [ProjectController::class, 'store']",
+        ),
+    ] {
+        let dir = app("routes", |root| replace(root, "routes/api.php", from, to));
+        let text = ROUTES.replacen(from, to, 1);
+        // The repeated route's path is the second `'/projects'` of the file.
+        let at = if needle.starts_with("'/projects'") {
+            let second = text
+                .match_indices("'/projects',")
+                .nth(1)
+                .expect("a second path")
+                .0;
+            let line = text[..second].matches('\n').count() + 1;
+            let column = second - text[..second].rfind('\n').expect("a newline");
+            format!("{line}:{column}")
+        } else {
+            at(&text, needle)
+        };
+        stops(
+            &dir,
+            &format!(
+                "app/routes/api.php:{at}: this is outside the form of routes/api.php that the tool reads (P2R-706)\n"
+            ),
+        );
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
 }
 
 #[test]
@@ -447,6 +509,7 @@ fn the_demo_app_reads_its_five_files_without_a_stop() {
         "demo/bootstrap/app.php:",
         "demo/config/demo.php:",
         "demo/public/index.php:",
+        "demo/routes/api.php:",
         "demo/database/",
     ] {
         assert!(!stderr.contains(read), "{read} stops:\n{stderr}");

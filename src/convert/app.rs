@@ -11,6 +11,7 @@ use mago_syntax::lexer::Lexer;
 use mago_syntax::settings::LexerSettings;
 use mago_syntax_core::input::Input;
 
+use crate::printer;
 use crate::problem::{self, Origin, Problem};
 
 /// The module `database` of an app's crate: one SQLite connection for the process, which
@@ -66,11 +67,19 @@ pub fn rows<T>(
 }
 "#;
 
+/// The module `php2rust::http` of an app's crate: Laravel's routing over the table of
+/// `php2rust::routes`, and the answers the router gives itself (P2R-707).
+const HTTP: &str = include_str!("app_http.rs");
+
 /// The converted modules of an app with the module `php2rust` added and declared in
-/// `lib.rs`, which holds `database` (P2R-705); `None` when a namespace of the app already
-/// gives a module `php2rust`. One reserved name keeps the tool's modules apart from those
-/// of the app's namespaces, such as `http` for `App\Http`.
-pub fn with_database(mut files: Vec<(String, String)>) -> Option<Vec<(String, String)>> {
+/// `lib.rs`, which holds `database`, `http` and `routes` with `table` (P2R-705 to
+/// P2R-707); `None` when a namespace of the app already gives a module `php2rust`. One
+/// reserved name keeps the tool's modules apart from those of the app's namespaces, such
+/// as `http` for `App\Http`.
+pub fn with_modules(
+    mut files: Vec<(String, String)>,
+    table: &str,
+) -> Option<Vec<(String, String)>> {
     if files
         .iter()
         .any(|(path, _)| path == "php2rust.rs" || path.starts_with("php2rust/"))
@@ -85,13 +94,124 @@ pub fn with_database(mut files: Vec<(String, String)>) -> Option<Vec<(String, St
     let header = super::HEADER;
     files.push((
         "php2rust.rs".to_owned(),
-        format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod database;\n"),
+        format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod database;\npub mod http;\npub mod routes;\n"),
     ));
     files.push((
         "php2rust/database.rs".to_owned(),
         format!("{header}\n\n{DATABASE}"),
     ));
+    files.push(("php2rust/http.rs".to_owned(), format!("{header}\n\n{HTTP}")));
+    files.push((
+        "php2rust/routes.rs".to_owned(),
+        format!("{header}\n\n{table}"),
+    ));
     Some(files)
+}
+
+/// `routes/api.php` in the form of P2R-706, as the text of the module `routes`; or its
+/// problem lines.
+pub fn route_table(file: ReadFile) -> Result<String, String> {
+    let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
+    let tokens = tokens(&parsed);
+    let mut cursor = Cursor {
+        tokens: &tokens,
+        at: 0,
+    };
+    match routes(&mut cursor) {
+        Ok(routes) => {
+            let entries: Vec<String> = routes
+                .iter()
+                .map(|(verb, path, class, method)| {
+                    format!(
+                        "    ({}, {}, {}, {}),",
+                        printer::quote(verb),
+                        printer::quote(path),
+                        printer::quote(class),
+                        printer::quote(method)
+                    )
+                })
+                .collect();
+            Ok(format!(
+                "//! The routes of routes/api.php under the prefix api, in their order (P2R-706).\n\n/// Each route's method, path, controller class and controller method.\npub const ROUTES: [(&str, &str, &str, &str); {}] = [\n{}\n];\n",
+                routes.len(),
+                entries.join("\n")
+            ))
+        }
+        Err(at) => {
+            let (start, end) = tokens
+                .get(at)
+                .map_or((parsed.size, parsed.size), |token| (token.start, token.end));
+            let problem = Problem {
+                file: parsed.id,
+                start,
+                end,
+                origin: Origin::Tool,
+                message: "this is outside the form of routes/api.php that the tool reads (P2R-706)"
+                    .to_owned(),
+            };
+            Err(problem::render_files(
+                &[(file.shown.as_str(), &parsed)],
+                vec![problem],
+            ))
+        }
+    }
+}
+
+/// The statements of `routes/api.php`: each route's method in upper case, its path under
+/// `api`, its controller class resolved and in lower case, as PHP compares class names, and
+/// its method.
+fn routes(cursor: &mut Cursor<'_>) -> Result<Vec<(String, String, String, String)>, usize> {
+    let uses = cursor.preamble(true)?;
+    let mut found: Vec<(String, String, String, String)> = Vec::new();
+    while cursor.peek().is_some() {
+        let at = cursor.at;
+        if cursor.class(&uses)? != "illuminate\\support\\facades\\route" {
+            return Err(at);
+        }
+        cursor.expect("::")?;
+        let verb = match cursor.peek().map(str::to_ascii_lowercase).as_deref() {
+            Some(verb @ ("get" | "post" | "put" | "patch" | "delete")) => verb.to_ascii_uppercase(),
+            _ => return Err(cursor.at),
+        };
+        cursor.at += 1;
+        cursor.expect("(")?;
+        let path_at = cursor.at;
+        let path = single_quoted(cursor)?;
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        let segment =
+            |segment: &str| match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                Some(name) => {
+                    !name.is_empty()
+                        && !name.starts_with(|c: char| c.is_ascii_digit())
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                }
+                None => {
+                    !segment.is_empty()
+                        && segment
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                }
+            };
+        if !segments.iter().all(|part| segment(part)) {
+            return Err(path_at);
+        }
+        let full = format!("api/{}", segments.join("/"));
+        if found.iter().any(|(v, p, _, _)| *v == verb && *p == full) {
+            return Err(path_at);
+        }
+        cursor.expect_all(", [")?;
+        let class = cursor.class(&uses)?;
+        cursor.expect_all(":: class ,")?;
+        let method = single_quoted(cursor)?;
+        cursor.close("]")?;
+        cursor.close(")")?;
+        cursor.expect(";")?;
+        found.push((verb, full, class, method));
+    }
+    if found.is_empty() {
+        return Err(cursor.at);
+    }
+    Ok(found)
 }
 
 /// The `Cargo.toml` of an app's crate, naming each crate its Rust files use at the
@@ -441,5 +561,147 @@ fn literal(cursor: &mut Cursor<'_>) -> Result<(), usize> {
             Ok(())
         }
         _ => Err(cursor.at),
+    }
+}
+
+/// The `http` module of an app's crate is plain Rust, so its rules run here as well.
+#[cfg(test)]
+#[path = "app_http.rs"]
+mod http;
+
+#[cfg(test)]
+mod tests {
+    use super::http::{Response, Routed, json_string, route};
+
+    const ROUTES: [(&str, &str, &str, &str); 5] = [
+        ("GET", "api/projects", "", "index"),
+        ("POST", "api/projects", "", "store"),
+        ("GET", "api/projects/{project}", "", "show"),
+        ("POST", "api/projects/{project}/tasks", "", "store"),
+        ("PATCH", "api/tasks/{task}", "", "update"),
+    ];
+
+    fn found(method: &str, target: &str) -> (usize, Vec<String>) {
+        match route(&ROUTES, method, target) {
+            Routed::Found { route, parameters } => (route, parameters),
+            Routed::Answer(answer) => panic!("{method} {target}: {answer:?}"),
+        }
+    }
+
+    fn answer(method: &str, target: &str) -> Response {
+        match route(&ROUTES, method, target) {
+            Routed::Answer(answer) => answer,
+            found => panic!("{method} {target}: {found:?}"),
+        }
+    }
+
+    fn header(answer: &Response, name: &str) -> Option<String> {
+        answer
+            .headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Each row was measured on the demo app under PHP 8.5.13 on 28 Nov 2026 (P2R-707).
+    #[test]
+    fn routes_match_as_laravel_matched_them() {
+        assert_eq!(found("GET", "/api/projects"), (0, vec![]));
+        assert_eq!(found("GET", "/api/projects/"), (0, vec![]));
+        assert_eq!(found("HEAD", "/api/projects"), (0, vec![]));
+        assert_eq!(found("POST", "/api/projects"), (1, vec![]));
+        assert_eq!(found("GET", "/api/projects/1/"), (2, vec!["1".to_owned()]));
+        assert_eq!(found("GET", "/api/projects/%31"), (2, vec!["1".to_owned()]));
+        assert_eq!(
+            found("GET", "/api/projects/1?x=2"),
+            (2, vec!["1".to_owned()])
+        );
+        assert_eq!(found("GET", "/api/projects/%20"), (2, vec![" ".to_owned()]));
+        assert_eq!(
+            found("GET", "/api/projects/1%3F"),
+            (2, vec!["1?".to_owned()])
+        );
+        assert_eq!(
+            found("GET", "/api/projects/%C3%A9"),
+            (2, vec!["\u{e9}".to_owned()])
+        );
+        assert_eq!(found("PATCH", "/api/tasks/7"), (4, vec!["7".to_owned()]));
+    }
+
+    #[test]
+    fn a_path_without_a_route_answers_404() {
+        for (target, path) in [
+            ("/API/projects", "API/projects"),
+            ("/api/Projects", "api/Projects"),
+            ("//api//projects", "api//projects"),
+            ("/", "/"),
+            ("/api", "api"),
+            ("/api/x%20y", "api/x%20y"),
+            ("/api/projects/a%2Fb", "api/projects/a%2Fb"),
+            ("/api/%C3%A9", "api/%C3%A9"),
+        ] {
+            let answer = answer("GET", target);
+            assert_eq!(answer.status, 404, "{target}");
+            assert_eq!(
+                answer.body,
+                format!("{{\n    \"message\": \"The route {path} could not be found.\"\n}}"),
+                "{target}"
+            );
+            assert_eq!(
+                header(&answer, "Access-Control-Allow-Origin").as_deref(),
+                Some("*")
+            );
+            assert_eq!(
+                header(&answer, "Cache-Control").as_deref(),
+                Some("no-cache, private")
+            );
+        }
+    }
+
+    #[test]
+    fn another_method_answers_405_or_options() {
+        let wrong = answer("DELETE", "/api/projects");
+        assert_eq!(wrong.status, 405);
+        assert_eq!(header(&wrong, "Allow").as_deref(), Some("GET, HEAD, POST"));
+        assert_eq!(
+            wrong.body,
+            "{\n    \"message\": \"The DELETE method is not supported for route api/projects. Supported methods: GET, HEAD, POST.\"\n}"
+        );
+        let put = answer("PUT", "/api/tasks/1");
+        assert!(put.body.contains("Supported methods: PATCH."), "{put:?}");
+        let get = answer("GET", "/api/projects/1/tasks");
+        assert!(get.body.contains("Supported methods: POST."), "{get:?}");
+        let options = answer("OPTIONS", "/api/projects");
+        assert_eq!(options.status, 200);
+        assert_eq!(options.body, "");
+        assert_eq!(header(&options, "Allow").as_deref(), Some("GET,HEAD,POST"));
+        assert_eq!(
+            header(&options, "Content-Type").as_deref(),
+            Some("text/html; charset=utf-8")
+        );
+        let options = answer("OPTIONS", "/api/projects/1");
+        assert_eq!(header(&options, "Allow").as_deref(), Some("GET,HEAD"));
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_answers_400() {
+        for target in ["/api/projects/%FF", "/api/x%FF"] {
+            let answer = answer("GET", target);
+            assert_eq!(answer.status, 400);
+            assert_eq!(answer.body, "{\n    \"message\": \"Malformed URL.\"\n}");
+            assert_eq!(header(&answer, "Access-Control-Allow-Origin"), None);
+        }
+    }
+
+    #[test]
+    fn json_strings_are_written_as_php_writes_them() {
+        assert_eq!(json_string("a/b"), "\"a/b\"");
+        assert_eq!(
+            json_string("[App\\Models\\Project] 9"),
+            "\"[App\\\\Models\\\\Project] 9\""
+        );
+        assert_eq!(json_string("\u{e9}"), "\"\\u00e9\"");
+        assert_eq!(json_string("\u{1f600}"), "\"\\ud83d\\ude00\"");
+        assert_eq!(json_string("\"\n\t\u{1}"), "\"\\\"\\n\\t\\u0001\"");
     }
 }

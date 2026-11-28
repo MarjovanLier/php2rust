@@ -270,8 +270,11 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
         match parts.as_slice() {
             ["vendor" | "storage" | "database" | "tests", ..] | ["bootstrap", "cache", ..] => {}
-            ["bootstrap", "app.php"] | ["public", "index.php"] | ["config", _] => read.push(path),
-            ["app", ..] | ["routes", "api.php"] => converted.push(path),
+            ["bootstrap", "app.php"]
+            | ["public", "index.php"]
+            | ["config", _]
+            | ["routes", "api.php"] => read.push(path),
+            ["app", ..] => converted.push(path),
             _ => stray.push(path),
         }
     }
@@ -279,15 +282,27 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         Ok(read) => read,
         Err(reason) => return invalid(reason),
     };
-    let mut problems = convert::app::read(
-        read.into_iter()
-            .map(|file| convert::app::ReadFile {
-                shown: file.shown,
-                name: file.name,
-                source: file.source,
-            })
-            .collect(),
-    );
+    let (routes, read): (Vec<_>, Vec<_>) = read
+        .into_iter()
+        .map(|file| convert::app::ReadFile {
+            shown: file.shown,
+            name: file.name,
+            source: file.source,
+        })
+        .partition(|file| file.name == "routes/api.php");
+    let mut problems = convert::app::read(read);
+    let table = match routes.into_iter().next() {
+        Some(file) => convert::app::route_table(file).unwrap_or_else(|lines| {
+            problems.push_str(&lines);
+            String::new()
+        }),
+        None => {
+            problems.push_str(&format!(
+                "{shown}: the app holds no routes/api.php, which bootstrap/app.php names (P2R-706)\n"
+            ));
+            String::new()
+        }
+    };
     for path in &stray {
         let name = path.to_string_lossy().replace('\\', "/");
         let at = if shown.ends_with('/') {
@@ -308,7 +323,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
     };
     let crate_files =
         convert::convert_crate(inputs, included, migrations, targets, true).and_then(|files| {
-            convert::app::with_database(files).ok_or_else(|| {
+            convert::app::with_modules(files, &table).ok_or_else(|| {
                 Failure::Refused(format!(
                     "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"
                 ))

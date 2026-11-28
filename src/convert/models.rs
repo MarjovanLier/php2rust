@@ -135,12 +135,19 @@ impl Converter<'_> {
             lines.push("}".to_owned());
         }
         if let Some(uses) = self.store_uses.get(&index) {
-            let php_name = self
-                .models
-                .iter()
-                .find(|model| model.key == class.key)
-                .map_or("", |model| model.name.as_str());
-            lines.extend(store_lines(name, php_name, uses));
+            let model = self.models.iter().find(|model| model.key == class.key);
+            let php_name = model.map_or("", |model| model.name.as_str());
+            let sqlite = model.and_then(|model| {
+                let fields = model.fields.as_ref().ok()?;
+                let rules = model.store.as_ref().ok()?;
+                Some((rules.table.as_str(), fields.as_slice()))
+            });
+            match sqlite {
+                Some((table, fields)) if self.app => {
+                    lines.extend(app_store_lines(name, php_name, table, fields, uses));
+                }
+                _ => lines.extend(store_lines(name, php_name, uses)),
+            }
         }
         lines
     }
@@ -1013,6 +1020,83 @@ fn store_lines(name: &str, php_name: &str, uses: &BTreeSet<StoreOp>) -> Vec<Stri
     ];
     for op in uses {
         lines.extend(op.declared(name, php_name));
+    }
+    lines.push("}".to_owned());
+    lines
+}
+
+/// The store of an app's model, in the SQLite database of the crate's `database` module:
+/// the same functions as `store_lines` gives, reading the rows of `table` as Laravel's
+/// query without `orderBy` does and writing a created row with `insert` (P2R-704).
+fn app_store_lines(
+    name: &str,
+    php_name: &str,
+    table: &str,
+    fields: &[Field],
+    uses: &BTreeSet<StoreOp>,
+) -> Vec<String> {
+    // Laravel's grammar quotes a name in double quotes and doubles a double quote in it.
+    let quoted = |column: &str| format!("\"{}\"", column.replace('"', "\"\""));
+    let reads: Vec<String> = fields
+        .iter()
+        .map(|field| {
+            format!(
+                "{}: row.get({})?",
+                field.rust_name,
+                printer::quote(&field.column)
+            )
+        })
+        .collect();
+    let mut lines = vec![String::new(), format!("impl {name} {{")];
+    // `store_create` writes without reading, so a store that only creates reads no rows.
+    if uses.iter().any(|op| *op != StoreOp::Create) {
+        lines.extend([
+            format!("    fn store_rows() -> crate::php2rust::database::Rows<{name}> {{"),
+            format!(
+                "        crate::php2rust::database::rows({}, |row| Ok({name} {{ {} }}))",
+                printer::quote(&format!("select * from {}", quoted(table))),
+                reads.join(", ")
+            ),
+            "    }".to_owned(),
+        ]);
+    }
+    for op in uses {
+        if *op != StoreOp::Create {
+            lines.extend(op.declared(name, php_name));
+            continue;
+        }
+        let written: Vec<&Field> = fields.iter().filter(|field| field.column != "id").collect();
+        let insert = if written.is_empty() {
+            format!("insert into {} default values", quoted(table))
+        } else {
+            let columns: Vec<String> = written.iter().map(|field| quoted(&field.column)).collect();
+            let places: Vec<String> = (1..=written.len()).map(|at| format!("?{at}")).collect();
+            format!(
+                "insert into {} ({}) values ({})",
+                quoted(table),
+                columns.join(", "),
+                places.join(", ")
+            )
+        };
+        let values: Vec<String> = written
+            .iter()
+            .map(|field| format!("row.{}", field.rust_name))
+            .collect();
+        lines.extend([
+            String::new(),
+            format!("    pub fn store_create(mut row: {name}) -> {name} {{"),
+            "        let connection = crate::php2rust::database::connection();".to_owned(),
+            "        connection".to_owned(),
+            format!(
+                "            .execute({}, ::rusqlite::params![{}])",
+                printer::quote(&insert),
+                values.join(", ")
+            ),
+            "            .expect(\"an insert into a table that artisan migrate made\");".to_owned(),
+            "        row.id = connection.last_insert_rowid();".to_owned(),
+            "        row".to_owned(),
+            "    }".to_owned(),
+        ]);
     }
     lines.push("}".to_owned());
     lines

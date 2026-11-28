@@ -19,7 +19,12 @@ final class ProjectController
 
     public function store(StoreProjectRequest $request): JsonResponse
     {
-        $project = Project::create($request->validated());
+        // Typed reads, so the created model holds the column's type whatever the client sent
+        // (ADR 0015).
+        $project = Project::create([
+            'name' => $request->string('name')->toString(),
+            'budget' => $request->integer('budget'),
+        ]);
         return (new ProjectResource($project))->response()->setStatusCode(201);
     }
 

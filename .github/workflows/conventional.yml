@@ -8,10 +8,10 @@ on:
     types: [opened, edited, synchronize, reopened]
 
 jobs:
-  # On server-140 for the owner's branches; a fork's pull request runs on a hosted runner,
-  # as in ci.yml.
+  # On server-140 only when the pull request's head is this repository, and on a hosted
+  # runner otherwise, as in ci.yml (ADR 0016).
   conventional:
-    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","php2rust"]') }}
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v5
         with:

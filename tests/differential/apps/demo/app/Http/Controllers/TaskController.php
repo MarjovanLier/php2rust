@@ -4,21 +4,24 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
-use App\Data\TaskChange;
 use App\Http\Requests\StoreTaskRequest;
 use App\Models\Project;
 use App\Models\Task;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Spatie\LaravelData\Optional;
 
 final class TaskController
 {
     public function store(StoreTaskRequest $request, Project $project): JsonResponse
     {
+        // The rule `min:1` leaves 0 for a missing or null value only, which stays null.
+        $hours = null;
+        if ($request->integer('hours') !== 0) {
+            $hours = $request->integer('hours');
+        }
         $task = $project->tasks()->create([
             'title' => $request->string('title')->toString(),
-            'hours' => $request->integer('hours') ?: null,
+            'hours' => $hours,
             'done' => false,
         ]);
         return new JsonResponse(['id' => $task->id, 'title' => $task->title, 'done' => $task->done], 201);
@@ -26,16 +29,12 @@ final class TaskController
 
     public function update(Request $request, Task $task): JsonResponse
     {
-        // Typed reads; a key the request leaves out stays Optional (ADR 0015).
-        $change = new TaskChange(
-            title: $request->has('title') ? $request->string('title')->toString() : Optional::create(),
-            done: $request->has('done') ? $request->boolean('done') : Optional::create(),
-        );
-        if (!$change->title instanceof Optional) {
-            $task->title = $change->title;
+        // Typed reads (ADR 0015); a key the request leaves out keeps the task's value.
+        if ($request->has('title')) {
+            $task->title = $request->string('title')->toString();
         }
-        if (!$change->done instanceof Optional) {
-            $task->done = $change->done;
+        if ($request->has('done')) {
+            $task->done = $request->boolean('done');
         }
         $task->save();
         return new JsonResponse(['id' => $task->id, 'title' => $task->title, 'done' => $task->done]);

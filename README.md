@@ -33,7 +33,15 @@ php2rust src -o crate         # every .php file under src as one library crate i
 php2rust app -o crate --include vendor  # also read vendor/ for its types, not converted
 php2rust app -o crate --include vendor --migrations database/migrations  # Eloquent models
 php2rust input.php --php 8.4 --php 8.5  # only for PHP 8.4 and 8.5
+php2rust my-laravel-app -o crate        # a whole Laravel app, see below
 ```
+
+A directory that holds `artisan` and `bootstrap/app.php` is a Laravel app, which converts
+whole or not at all (ADR 0015, P2R-700 to P2R-703). php2rust reads its `vendor/` and
+`database/migrations/` on its own, reads `bootstrap/app.php`, `config/*.php` and
+`public/index.php` in the closed forms the spec gives without converting them, and converts
+`app/` and `routes/api.php`. Any other PHP file outside `vendor/`, `storage/`,
+`bootstrap/cache/`, `database/` and `tests/` stops the conversion.
 
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
 behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all

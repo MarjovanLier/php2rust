@@ -5206,9 +5206,11 @@ and whitespace do not matter and anything else is a stop.
   (P2R-340), and `database/migrations/` as `--migrations` (P2R-400);
   `--migrations` given with an app is a wrong argument (P2R-04). It reads
   `bootstrap/app.php` (P2R-701), each `.php` file directly in `config/`
-  (P2R-702) and `public/index.php` (P2R-703) without converting them, and
-  converts the `.php` files under `app/` and the route file of P2R-701 into
-  one crate (P2R-170 to P2R-176). The files of `vendor/`, `storage/`,
+  (P2R-702) and `public/index.php` (P2R-703) without converting them,
+  converts the `.php` files under `app/` into one crate (P2R-170 to
+  P2R-176), and reads the route file of P2R-701 into that crate's module
+  `php2rust::routes` (P2R-706), its problems printed with those of the
+  read files. The files of `vendor/`, `storage/`,
   `bootstrap/cache/`, `database/` and `tests/` are not read as input. Any
   other `.php` file MUST stop the conversion with `<path>:1:1: a Laravel
   app converts no PHP file at this path (P2R-700)`. The problems of the
@@ -5279,6 +5281,53 @@ and whitespace do not matter and anything else is a stop.
   exact version: `rusqlite` 0.43.0 with the feature `bundled`, and
   `indexmap` 2.14.2 and `regex` 1.13.1 when the output names them (P2R-243,
   P2R-263).
+- **P2R-706** `routes/api.php` MUST be, after the opening tag, an optional
+  `declare(strict_types=1);` and `use` statements as in P2R-701, one or more
+  statements `Route::<verb>('<path>', [<class>::class, '<method>']);`,
+  where `Route` names `Illuminate\Support\Facades\Route`, `<verb>` is
+  `get`, `post`, `put`, `patch` or `delete`, `<path>` is a single-quoted
+  string of segments split by `/` (a leading or trailing `/` is dropped),
+  each of letters, digits, `-`, `_` and `.`, or a parameter `{<name>}` with
+  a name of letters, digits and `_` that does not start with a digit, and
+  no two statements give one verb and path; a trailing comma is allowed.
+  It converts to the module `php2rust::routes` of the crate (P2R-705):
+  `ROUTES`, one entry per
+  statement in order, of its method in upper case, its path under the
+  prefix `api` (`api/projects/{project}`), the class and the method. The
+  first token outside this form MUST stop the conversion with `this is
+  outside the form of routes/api.php that the tool reads (P2R-706)`.
+- **P2R-707** The module `php2rust::http` of an app's crate MUST route a
+  request as
+  Laravel 13's router does for such a table, measured under `php -S`:
+  - the path is the request target up to `?`, with every leading and
+    trailing `/` removed (`/` when nothing is left), as `Request::path()`
+    gives it; the route matches the `rawurldecode` of that path, so `%31`
+    matches `1`, `%2F` splits a segment, and `+` stays a `+`; a literal
+    segment matches with the same letter case, and a parameter matches one
+    segment that is not empty, which the route gets decoded;
+  - the first route in table order whose method and path match wins; a
+    `GET` route also matches `HEAD`;
+  - when routes of other methods match the path, `OPTIONS` answers 200
+    with an empty body, `Allow` of those methods joined by `,`, in the
+    order `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and
+    `Content-Type: text/html; charset=utf-8`, and any other method answers
+    405 with `Allow` of those methods joined by `, ` and the body
+    `{"message": "The <METHOD> method is not supported for route <path>.
+    Supported methods: <methods>."}`;
+  - when no route matches the path, it answers 404 with the body
+    `{"message": "The route <path> could not be found."}`;
+  - each body is written as PHP's `json_encode` writes it with
+    `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES`, as Laravel's exception
+    handler does: four spaces of indent, `\/` left as `/`, and every
+    character that is not ASCII as `\u` and four lower-case hex digits
+    (a pair for one beyond `U+FFFF`), with `Content-Type:
+    application/json`;
+  - a path whose `rawurldecode` is not UTF-8 answers 400 with the body
+    `{"message": "Malformed URL."}` before any route is tried;
+  - every answer of this requirement carries `Cache-Control: no-cache,
+    private`, each but the 400 also `Access-Control-Allow-Origin: *`, the
+    `OPTIONS` answer also `Vary: Access-Control-Request-Method`, and none
+    passes a middleware of the app (P2R-701).
 
 ## Spec checklist
 

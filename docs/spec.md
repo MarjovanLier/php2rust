@@ -5193,6 +5193,67 @@ repository root when it is not set, and the WordPress version from
   `.gitignore` does not, or when any file that git tracks lies under
   `corpus/`.
 
+## 55. Laravel apps (ADR 0012 to 0015)
+
+A converted app is a whole Laravel app read from its own directory, which
+converts only when every file of it converts or is read (ADR 0015). The
+read files are matched against closed forms by their tokens, so comments
+and whitespace do not matter and anything else is a stop.
+
+- **P2R-700** A directory input of P2R-170 that holds a file `artisan` and
+  a file `bootstrap/app.php` is a Laravel app. The tool MUST then read
+  `vendor/`, when it exists, as an `--include` path beside those given
+  (P2R-340), and `database/migrations/` as `--migrations` (P2R-400);
+  `--migrations` given with an app is a wrong argument (P2R-04). It reads
+  `bootstrap/app.php` (P2R-701), each `.php` file directly in `config/`
+  (P2R-702) and `public/index.php` (P2R-703) without converting them, and
+  converts the `.php` files under `app/` and the route file of P2R-701 into
+  one crate (P2R-170 to P2R-176). The files of `vendor/`, `storage/`,
+  `bootstrap/cache/`, `database/` and `tests/` are not read as input. Any
+  other `.php` file MUST stop the conversion with `<path>:1:1: a Laravel
+  app converts no PHP file at this path (P2R-700)`. The problems of the
+  read files are printed first, in the order of their paths, then the line
+  of each such other file, in the same order, then the problems of the
+  converted files (P2R-171). Until the requirements of a converted
+  app's server, an app whose files all convert and read writes the crate
+  of P2R-170.
+- **P2R-701** `bootstrap/app.php` MUST be, after the opening tag, an
+  optional `declare(strict_types=1);` and `use` statements of one name
+  each without an alias, the one statement `return
+  Application::configure(basePath: dirname(__DIR__))`, then
+  `->withRouting(api: __DIR__ . '/../routes/api.php')`, then an optional
+  `->withMiddleware(function (Middleware $middleware): void {
+  $middleware->api(append: [<class>::class, ..]); })` with one or more
+  classes, then `->withExceptions(function (Exceptions $exceptions): void {
+  $exceptions->shouldRenderJsonWhen(static fn (): bool => true); })` and
+  `->create();`, where `Application`, `Middleware` and `Exceptions` name
+  `Illuminate\Foundation\Application`,
+  `Illuminate\Foundation\Configuration\Middleware` and
+  `Illuminate\Foundation\Configuration\Exceptions`, a trailing comma in an
+  argument list or in the array is allowed, and the variables may have any
+  name. It gives the route file `routes/api.php`, the prefix `/api` and the
+  app's middleware classes in order. The first token outside this form
+  MUST stop the conversion with `this is outside the form of
+  bootstrap/app.php that the tool reads (P2R-701)`.
+- **P2R-702** A config file `config/<name>.php` MUST be, after the opening
+  tag, an optional `declare(strict_types=1);`, the one statement `return
+  [..];` whose entries are `'<key>' => <value>` with distinct keys, where a
+  key and a string are single-quoted literals without a backslash, and a
+  value is a string, a decimal integer, `true`, `false`, `null`, or
+  `env('<NAME>')` or `env('<NAME>', <value>)` with one of these as its
+  default. A trailing comma is allowed. The first token outside this form
+  MUST stop the conversion with `a config file is read only as an array of
+  literals and env() calls (P2R-702)`.
+- **P2R-703** `public/index.php` MUST be, after the opening tag, an optional
+  `declare(strict_types=1);`, `use` statements as in P2R-701, and the four
+  statements `define('LARAVEL_START', microtime(true));`, `require __DIR__ .
+  '/../vendor/autoload.php';`, `$app = require_once __DIR__ .
+  '/../bootstrap/app.php';` and `$app->handleRequest(Request::capture());`,
+  with `$app` of any one name and `Request` naming
+  `Illuminate\Http\Request`. The first token outside this form MUST stop
+  the conversion with `this is outside the form of public/index.php that
+  the tool reads (P2R-703)`.
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems

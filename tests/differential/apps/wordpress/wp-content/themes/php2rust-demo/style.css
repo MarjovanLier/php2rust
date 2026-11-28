@@ -1,0 +1,11 @@
+/*
+Theme Name: php2rust demo
+Description: A classic theme written by hand for the php2rust tests.
+Version: 1.0.0
+Requires PHP: 8.3
+*/
+
+body {
+    font-family: sans-serif;
+    margin: 2em;
+}

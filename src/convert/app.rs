@@ -571,7 +571,7 @@ mod http;
 
 #[cfg(test)]
 mod tests {
-    use super::http::{Response, Routed, json_string, route};
+    use super::http::{Response, Routed, json_string, preflight, route};
 
     const ROUTES: [(&str, &str, &str, &str); 5] = [
         ("GET", "api/projects", "", "index"),
@@ -628,17 +628,98 @@ mod tests {
         assert_eq!(found("PATCH", "/api/tasks/7"), (4, vec!["7".to_owned()]));
     }
 
+    /// Each row was measured on a copy of the demo app under PHP 8.3 to 8.6 (P2R-707).
+    #[test]
+    fn a_target_is_read_as_laravel_read_it() {
+        for target in [
+            "/api/projects//",
+            "/api/projects///",
+            "/api/projects/?x=1",
+            "/api/projects#frag",
+            "/api/projects#frag?x=1",
+            "/api/projects?x=1#frag",
+            "/api/projects/#",
+            "/api%2Fprojects",
+            "/api/project%73",
+            "/index.php/api/projects",
+            "/index.php/api/projects/",
+            "/%69ndex.php/api/projects",
+            "http://x/api/projects",
+            "http://x/api/projects?x=1",
+            "http://other.test:99/api/projects",
+            "HTTP://x/api/projects",
+            "ftp://x/api/projects",
+            "http://x/index.php/api/projects",
+        ] {
+            assert_eq!(found("GET", target), (0, vec![]), "{target}");
+        }
+        for (target, parameter) in [
+            ("/api/projects/a+b", "a+b"),
+            ("/api/projects/a:b", "a:b"),
+            ("/api/projects/a%0Ab", "a\nb"),
+            ("/api/projects/%00", "\0"),
+        ] {
+            assert_eq!(found("GET", target), (2, vec![parameter.to_owned()]));
+        }
+    }
+
     #[test]
     fn a_path_without_a_route_answers_404() {
-        for (target, path) in [
-            ("/API/projects", "API/projects"),
-            ("/api/Projects", "api/Projects"),
-            ("//api//projects", "api//projects"),
-            ("/", "/"),
-            ("/api", "api"),
-            ("/api/x%20y", "api/x%20y"),
-            ("/api/projects/a%2Fb", "api/projects/a%2Fb"),
-            ("/api/%C3%A9", "api/%C3%A9"),
+        for (target, path, cors) in [
+            ("/API/projects", "API/projects", false),
+            ("/api/Projects", "api/Projects", true),
+            ("//api//projects", "api//projects", true),
+            ("/", "/", false),
+            ("//", "/", false),
+            ("/api", "api", false),
+            ("/api/", "api", false),
+            ("//api/", "api", false),
+            ("/apix/y", "apix/y", false),
+            ("/x/api/y", "x/api/y", false),
+            ("/api/x%20y", "api/x%20y", true),
+            ("/api/projects/a%2Fb", "api/projects/a%2Fb", true),
+            ("/api/%C3%A9", "api/%C3%A9", true),
+            ("//api/projects", "api/projects", true),
+            ("///api/projects", "api/projects", true),
+            ("//api/projects//", "api/projects", true),
+            ("//api/projects?x=1", "api/projects", true),
+            ("//api/projects/7", "api/projects/7", true),
+            ("/api//projects", "api//projects", true),
+            ("/%2Fapi/projects", "%2Fapi/projects", false),
+            ("/api/projects%2F", "api/projects%2F", true),
+            ("/api/projects/%2F", "api/projects/%2F", true),
+            ("/api/projects/%2F7", "api/projects/%2F7", true),
+            ("/api/projects/7%2F", "api/projects/7%2F", true),
+            ("/api/projects%23frag", "api/projects%23frag", true),
+            ("/api/projects;x=1", "api/projects;x=1", true),
+            ("/api/projects%20", "api/projects%20", true),
+            ("/api/projects%00", "api/projects%00", true),
+            ("/%61pi/x", "%61pi/x", true),
+            ("/api%2Fx", "api%2Fx", true),
+            ("/sanctum/csrf-cookie", "sanctum/csrf-cookie", true),
+            ("/./api/projects", "./api/projects", false),
+            ("/api/../api/projects", "api/../api/projects", true),
+            ("/#/api/projects", "/", false),
+            ("/index.php", "/", false),
+            ("/index.php/", "/", false),
+            ("/index.php?x=1", "/", false),
+            ("/index.php/api", "api", false),
+            ("/index.php/none", "none", false),
+            ("/index.php/api/none", "api/none", true),
+            ("/index.php//api/projects", "api/projects", true),
+            ("//index.php/api/projects", "index.php/api/projects", false),
+            ("/index.phpx/api/projects", "index.phpx/api/projects", false),
+            (
+                "/index.php/index.php/api/projects",
+                "index.php/api/projects",
+                false,
+            ),
+            ("/api/index.php/projects", "api/index.php/projects", true),
+            ("http://x", "/", false),
+            ("http://x/", "/", false),
+            ("http://x//api/projects", "api/projects", true),
+            ("http:///api/projects", "http:///api/projects", false),
+            ("*", "*", false),
         ] {
             let answer = answer("GET", target);
             assert_eq!(answer.status, 404, "{target}");
@@ -648,14 +729,63 @@ mod tests {
                 "{target}"
             );
             assert_eq!(
-                header(&answer, "Access-Control-Allow-Origin").as_deref(),
-                Some("*")
+                header(&answer, "Access-Control-Allow-Origin").is_some(),
+                cors,
+                "{target}"
             );
             assert_eq!(
                 header(&answer, "Cache-Control").as_deref(),
                 Some("no-cache, private")
             );
+            assert_eq!(header(&answer, "Vary"), None, "{target}");
+            let options = super::tests::answer("OPTIONS", target);
+            assert_eq!(options.status, 404, "{target}");
+            assert_eq!(header(&options, "Vary").is_some(), cors, "{target}");
         }
+    }
+
+    /// Each row was measured on a copy of the demo app under PHP 8.3 to 8.6 (P2R-707).
+    #[test]
+    fn a_preflight_answers_204_before_any_route() {
+        for target in ["/api/projects", "/api/none", "//api/projects"] {
+            let answer = preflight(
+                "OPTIONS",
+                target,
+                Some("patch"),
+                Some("X-One, content-type"),
+            );
+            let answer = answer.expect(target);
+            assert_eq!((answer.status, answer.body.as_str()), (204, ""));
+            assert_eq!(
+                answer.headers,
+                [
+                    ("Cache-Control", "no-cache, private"),
+                    ("Access-Control-Allow-Origin", "*"),
+                    (
+                        "Vary",
+                        "Access-Control-Request-Method, Access-Control-Request-Headers"
+                    ),
+                    ("Access-Control-Allow-Methods", "PATCH"),
+                    ("Access-Control-Allow-Headers", "X-One, content-type"),
+                    ("Access-Control-Max-Age", "0"),
+                    ("Content-Type", "text/html; charset=UTF-8"),
+                ]
+                .map(|(name, value)| (name, value.to_owned()))
+            );
+        }
+        let empty = preflight("OPTIONS", "/api/projects", Some(""), None).expect("a preflight");
+        assert_eq!(
+            header(&empty, "Access-Control-Allow-Methods").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            header(&empty, "Access-Control-Allow-Headers").as_deref(),
+            Some("")
+        );
+        assert_eq!(preflight("OPTIONS", "/api/projects", None, None), None);
+        assert_eq!(preflight("GET", "/api/projects", Some("POST"), None), None);
+        assert_eq!(preflight("OPTIONS", "/none", Some("POST"), None), None);
+        assert_eq!(preflight("OPTIONS", "/api/%ff", Some("POST"), None), None);
     }
 
     #[test]

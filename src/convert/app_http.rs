@@ -26,16 +26,25 @@ const VERBS: [&str; 6] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 /// Routes `method` and the request target `target` over `routes`, whose entries are a
 /// method, a path, a controller class and a controller method.
 pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) -> Routed {
-    let raw = target.split('?').next().unwrap_or_default();
-    let trimmed = raw.trim_matches('/');
-    let path = if trimmed.is_empty() { "/" } else { trimmed };
-    let Some(decoded) = raw_url_decode(path) else {
-        let mut answer = message(400, "Malformed URL.");
-        answer
-            .headers
-            .retain(|(name, _)| *name != "Access-Control-Allow-Origin");
-        return Routed::Answer(answer);
+    let info = path_info(target);
+    let path = shown_path(info);
+    let Some(shown) = raw_url_decode(path) else {
+        return Routed::Answer(message(400, "Malformed URL."));
     };
+    let answered = |mut answer: Response| {
+        if has_cors(&shown) {
+            if method == "OPTIONS" {
+                let vary = "Access-Control-Request-Method".to_owned();
+                answer.headers.push(("Vary", vary));
+            }
+            let origin = "*".to_owned();
+            answer.headers.push(("Access-Control-Allow-Origin", origin));
+        }
+        Routed::Answer(answer)
+    };
+    // The route matches with one leading `/` removed, so `//api` matches none.
+    let matchable = info.strip_prefix('/').unwrap_or(info);
+    let decoded = raw_url_decode(matchable.trim_end_matches('/')).unwrap_or_default();
     let segments: Vec<&str> = decoded.split('/').collect();
     let matched = |pattern: &str| -> Option<Vec<String>> {
         let parts: Vec<&str> = pattern.split('/').collect();
@@ -77,20 +86,16 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
         })
         .collect();
     if others.is_empty() {
-        return Routed::Answer(message(
-            404,
-            &format!("The route {path} could not be found."),
-        ));
+        let text = format!("The route {path} could not be found.");
+        return answered(message(404, &text));
     }
     if method == "OPTIONS" {
-        return Routed::Answer(Response {
+        return answered(Response {
             status: 200,
             headers: vec![
                 ("Allow", others.join(",")),
                 ("Cache-Control", "no-cache, private".to_owned()),
                 ("Content-Type", "text/html; charset=utf-8".to_owned()),
-                ("Vary", "Access-Control-Request-Method".to_owned()),
-                ("Access-Control-Allow-Origin", "*".to_owned()),
             ],
             body: String::new(),
         });
@@ -103,17 +108,91 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
         ),
     );
     answer.headers.insert(0, ("Allow", others.join(", ")));
-    Routed::Answer(answer)
+    answered(answer)
 }
 
-/// The answer `{"message": ..}` of Laravel's exception handler, with `status`.
+/// The answer to a CORS preflight, which Laravel gives before it routes: `asked_method` and
+/// `asked_headers` are the request's `Access-Control-Request-Method` and
+/// `Access-Control-Request-Headers`. `None` for any other request.
+pub fn preflight(
+    method: &str,
+    target: &str,
+    asked_method: Option<&str>,
+    asked_headers: Option<&str>,
+) -> Option<Response> {
+    let asked_method = asked_method.filter(|_| method == "OPTIONS")?;
+    raw_url_decode(shown_path(path_info(target))).filter(|shown| has_cors(shown))?;
+    let vary = "Access-Control-Request-Method, Access-Control-Request-Headers";
+    let headers = [
+        ("Cache-Control", "no-cache, private"),
+        ("Access-Control-Allow-Origin", "*"),
+        ("Vary", vary),
+        (
+            "Access-Control-Allow-Methods",
+            &asked_method.to_ascii_uppercase(),
+        ),
+        (
+            "Access-Control-Allow-Headers",
+            asked_headers.unwrap_or_default(),
+        ),
+        ("Access-Control-Max-Age", "0"),
+        ("Content-Type", "text/html; charset=UTF-8"),
+    ];
+    Some(Response {
+        status: 204,
+        headers: headers.map(|(name, value)| (name, value.to_owned())).into(),
+        body: String::new(),
+    })
+}
+
+/// The path of the request target `target` as Symfony's `getPathInfo()` gives it: without
+/// a scheme and host, the query, the fragment, and the front controller `/index.php`.
+fn path_info(target: &str) -> &str {
+    let from_path = match target.split_once("://") {
+        Some((_, rest)) if !target.starts_with('/') && !rest.starts_with('/') => {
+            rest.find(['/', '?', '#']).map_or("", |at| &rest[at..])
+        }
+        _ => target,
+    };
+    let path = from_path.split(['#', '?']).next().unwrap_or_default();
+    let mut rest = path;
+    for expected in "/index.php".chars() {
+        let escaped = rest
+            .strip_prefix('%')
+            .and_then(|hex| u8::from_str_radix(hex.get(..2)?, 16).ok())
+            .is_some_and(|byte| char::from(byte) == expected);
+        match rest.strip_prefix(expected) {
+            Some(after) => rest = after,
+            None if escaped => rest = &rest[3..],
+            None => return path,
+        }
+    }
+    if rest.is_empty() || rest.starts_with('/') {
+        rest
+    } else {
+        path
+    }
+}
+
+/// `info` as `Request::path()` shows it: without the `/` at both ends, `/` for nothing.
+fn shown_path(info: &str) -> &str {
+    let trimmed = info.trim_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
+/// True for a decoded path of Laravel's default `cors.paths`.
+fn has_cors(shown: &str) -> bool {
+    shown.starts_with("api/") || shown == "sanctum/csrf-cookie"
+}
+
+/// The answer `{"message": ..}` of Laravel's exception handler, with `status`, before the
+/// CORS headers.
 pub fn message(status: u16, text: &str) -> Response {
     Response {
         status,
         headers: vec![
             ("Cache-Control", "no-cache, private".to_owned()),
             ("Content-Type", "application/json".to_owned()),
-            ("Access-Control-Allow-Origin", "*".to_owned()),
         ],
         body: format!("{{\n    \"message\": {}\n}}", json_string(text)),
     }

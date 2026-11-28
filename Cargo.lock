@@ -1032,6 +1032,7 @@ dependencies = [
  "mago-reporting",
  "mago-span",
  "mago-syntax",
+ "mago-syntax-core",
  "mago-word",
  "regex",
  "regex-syntax",

@@ -43,6 +43,12 @@ fn main() -> ExitCode {
         .into_iter()
         .filter(|version| cli.php.is_empty() || cli.php.contains(&convert::label(*version)))
         .collect();
+    if cli.input.is_dir()
+        && cli.input.join("artisan").is_file()
+        && cli.input.join("bootstrap/app.php").is_file()
+    {
+        return convert_app(&cli, &targets);
+    }
     let included = match included_files(&cli.include) {
         Ok(included) => included,
         Err(reason) => return invalid(reason),
@@ -137,6 +143,24 @@ fn convert_directory(
     if relative.is_empty() {
         return invalid(format!("{shown}: the directory holds no .php file"));
     }
+    let inputs = match read_inputs(input, &shown, &relative) {
+        Ok(inputs) => inputs,
+        Err(reason) => return invalid(reason),
+    };
+    written_crate(
+        output,
+        &shown,
+        convert::convert_crate(inputs, included, migrations, targets),
+    )
+}
+
+/// The files at the paths `relative` below `input`, each named by its path's parts and
+/// shown below `shown`; a file that cannot be read or is not UTF-8 is a wrong input.
+fn read_inputs(
+    input: &Path,
+    shown: &str,
+    relative: &[PathBuf],
+) -> Result<Vec<convert::Input>, String> {
     let mut inputs = Vec::new();
     for path in relative {
         // Joined from the path's parts, so `x\y.php`, a valid name outside Windows, stays
@@ -151,12 +175,10 @@ fn convert_directory(
         } else {
             format!("{shown}/{name}")
         };
-        let source = match fs::read(input.join(&path)) {
-            Ok(bytes) => bytes,
-            Err(err) => return invalid(format!("{shown}: cannot read input: {err}")),
-        };
+        let source = fs::read(input.join(path))
+            .map_err(|err| format!("{shown}: cannot read input: {err}"))?;
         if std::str::from_utf8(&source).is_err() {
-            return invalid(format!("{shown}: input is not valid UTF-8"));
+            return Err(format!("{shown}: input is not valid UTF-8"));
         }
         inputs.push(convert::Input {
             shown,
@@ -164,9 +186,16 @@ fn convert_directory(
             source,
         });
     }
-    match convert::convert_crate(inputs, included, migrations, targets)
-        .and_then(|files| laid_out(&shown, files, "lib.rs"))
-    {
+    Ok(inputs)
+}
+
+/// Lays out and writes a converted crate, or prints why it did not convert.
+fn written_crate(
+    output: &Path,
+    shown: &str,
+    converted: Result<Vec<(String, String)>, Failure>,
+) -> ExitCode {
+    match converted.and_then(|files| laid_out(shown, files, "lib.rs")) {
         Ok(files) => match write_crate(output, &files) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => invalid(format!("{}: cannot write output: {err}", output.display())),
@@ -179,6 +208,112 @@ fn convert_directory(
             eprint!("{text}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Converts a Laravel app whole (P2R-700): reads its `vendor/` and migrations, reads
+/// `bootstrap/app.php`, `config/*.php` and `public/index.php` in their closed forms, and
+/// converts `app/` and `routes/api.php` into one crate.
+fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode {
+    let input = cli.input.as_path();
+    let shown = input.display().to_string();
+    if cli.migrations.is_some() {
+        return invalid(format!(
+            "{shown}: a Laravel app reads its own migrations from database/migrations; give no --migrations (P2R-700)"
+        ));
+    }
+    let Some(output) = cli.output.as_deref() else {
+        return invalid(format!(
+            "{shown}: a directory input needs -o with the directory to create for the crate"
+        ));
+    };
+    let output: PathBuf = output.components().collect();
+    if let Err(reason) = check_crate_output(input, &output) {
+        return invalid(reason);
+    }
+    let mut include = cli.include.clone();
+    if input.join("vendor").is_dir() {
+        include.push(input.join("vendor"));
+    }
+    let included = match included_files(&include) {
+        Ok(included) => included,
+        Err(reason) => return invalid(reason),
+    };
+    let migrations = input.join("database/migrations");
+    let migrations = match migrations.is_dir().then(|| migration_files(&migrations)) {
+        Some(Err(reason)) => return invalid(reason),
+        Some(Ok(migrations)) => Some(migrations),
+        None => Some(Vec::new()),
+    };
+    let mut relative = Vec::new();
+    if let Err(err) = php_files(input, Path::new(""), &mut relative) {
+        return invalid(format!("{shown}: cannot read the directory: {err}"));
+    }
+    relative.sort_by(|a, b| {
+        a.as_os_str()
+            .as_encoded_bytes()
+            .cmp(b.as_os_str().as_encoded_bytes())
+    });
+    let (mut converted, mut read, mut stray) = (Vec::new(), Vec::new(), Vec::new());
+    for path in relative {
+        let parts: Vec<String> = path
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+        match parts.as_slice() {
+            ["vendor" | "storage" | "database" | "tests", ..] | ["bootstrap", "cache", ..] => {}
+            ["bootstrap", "app.php"] | ["public", "index.php"] | ["config", _] => read.push(path),
+            ["app", ..] | ["routes", "api.php"] => converted.push(path),
+            _ => stray.push(path),
+        }
+    }
+    let read = match read_inputs(input, &shown, &read) {
+        Ok(read) => read,
+        Err(reason) => return invalid(reason),
+    };
+    let mut problems = convert::app::read(
+        read.into_iter()
+            .map(|file| convert::app::ReadFile {
+                shown: file.shown,
+                name: file.name,
+                source: file.source,
+            })
+            .collect(),
+    );
+    for path in &stray {
+        let name = path.to_string_lossy().replace('\\', "/");
+        let at = if shown.ends_with('/') {
+            format!("{shown}{name}")
+        } else {
+            format!("{shown}/{name}")
+        };
+        problems.push_str(&format!(
+            "{at}:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n"
+        ));
+    }
+    let inputs = match read_inputs(input, &shown, &converted) {
+        Ok(inputs) if inputs.is_empty() => {
+            return invalid(format!("{shown}: the app holds no .php file to convert"));
+        }
+        Ok(inputs) => inputs,
+        Err(reason) => return invalid(reason),
+    };
+    let crate_files = convert::convert_crate(inputs, included, migrations, targets);
+    if problems.is_empty() {
+        return written_crate(&output, &shown, crate_files);
+    }
+    eprint!("{problems}");
+    match crate_files {
+        Err(Failure::Invalid(text)) => {
+            eprint!("{text}");
+            ExitCode::from(2)
+        }
+        Err(Failure::Refused(lines)) => {
+            eprint!("{lines}");
+            ExitCode::from(1)
+        }
+        Ok(_) => ExitCode::from(1),
     }
 }
 

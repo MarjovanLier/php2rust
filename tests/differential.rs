@@ -8,10 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -127,6 +129,9 @@ struct Fixture {
     subject: PathBuf,
     php: Vec<String>,
     laravel: bool,
+    // An `app` fixture's subject is the app's directory, and its cases are http cases
+    // (P2R-610).
+    app: bool,
     masks: Vec<(Regex, String)>,
     cases: Vec<Map<String, Value>>,
 }
@@ -173,18 +178,32 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let source = fs::read_to_string(path).map_err(|err| err.to_string())?;
     let json: Value = serde_json::from_str(&source).map_err(|err| format!("not JSON: {err}"))?;
     let object = json.as_object().ok_or("not a JSON object")?;
-    let mut top = vec!["subject", "php", "laravel", "cases"];
+    let app = tier == "e2e" && object.contains_key("app");
+    let mut top = if app {
+        vec!["app", "php", "cases"]
+    } else {
+        vec!["subject", "php", "laravel", "cases"]
+    };
     if tier == "golden" {
         top.push("masks");
     }
     keys(object, &top, "the fixture")?;
+    let named = if app { "app" } else { "subject" };
     let subject = object
-        .get("subject")
+        .get(named)
         .and_then(Value::as_str)
-        .ok_or("the fixture has no subject")?;
+        .ok_or(format!("the fixture has no {named}"))?;
     let file = harness().join("subjects").join(format!("{subject}.php"));
     let dir = harness().join("subjects").join(subject);
-    let subject = if file.is_file() {
+    let subject = if app {
+        let dir = harness().join("apps").join(subject);
+        if !dir.join("artisan").is_file() {
+            return Err(format!(
+                "no app {subject} under tests/differential/apps (P2R-610)"
+            ));
+        }
+        dir
+    } else if file.is_file() {
         file
     } else if dir.is_dir() {
         dir
@@ -220,7 +239,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         Some(flag) => flag.as_bool().ok_or("laravel is not a boolean")?,
     };
     let masks = masks(object.get("masks"))?;
-    let cases = cases(tier, object.get("cases"))?;
+    let cases = cases(if app { "http" } else { tier }, object.get("cases"))?;
     Ok(Fixture {
         tier: tier.to_owned(),
         name,
@@ -228,6 +247,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         subject,
         php,
         laravel,
+        app,
         masks,
         cases,
     })
@@ -264,6 +284,10 @@ fn cases(tier: &str, value: Option<&Value>) -> Result<Vec<Map<String, Value>>, S
         return Err("the fixture has no cases (P2R-601)".into());
     }
     let (allowed, required): (&[&str], &[&str]) = match tier {
+        "http" => (
+            &["name", "request", "response"],
+            &["name", "request", "response"],
+        ),
         "e2e" => (
             &[
                 "name",
@@ -307,6 +331,9 @@ fn cases(tier: &str, value: Option<&Value>) -> Result<Vec<Map<String, Value>>, S
         }
         if let Some(function) = case.get("function") {
             functions.insert(function.to_string());
+        }
+        if tier == "http" {
+            exchange(name, case)?;
         }
         found.push(case.clone());
     }
@@ -826,8 +853,262 @@ fn walk(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-/// An `e2e` fixture (P2R-607).
+/// One request of an http case (P2R-610).
+struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+/// An answer as an http case compares it: the status code, the headers the case names,
+/// by lower-case name and `None` for one that is not sent, and the body (P2R-610).
+#[derive(PartialEq, Debug)]
+struct Answer {
+    status: u16,
+    headers: BTreeMap<String, Option<String>>,
+    body: String,
+}
+
+/// The request and the expected answer of an http case, checked as P2R-610 says.
+fn exchange(name: &str, case: &Map<String, Value>) -> Result<(Request, Answer), String> {
+    let object = |key: &str| {
+        case.get(key)
+            .and_then(Value::as_object)
+            .ok_or(format!("case {name}: {key} is not an object (P2R-610)"))
+    };
+    let request = object("request")?;
+    keys(
+        request,
+        &["method", "path", "headers", "body"],
+        &format!("case {name}'s request"),
+    )?;
+    let response = object("response")?;
+    keys(
+        response,
+        &["status", "headers", "body"],
+        &format!("case {name}'s response"),
+    )?;
+    let string = |map: &Map<String, Value>, key: &str, what: &str| match map.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(format!("case {name}: the {what}'s {key} is not a string")),
+    };
+    let method = string(request, "method", "request")?
+        .ok_or(format!("case {name}: the request has no method"))?;
+    let path = string(request, "path", "request")?
+        .ok_or(format!("case {name}: the request has no path"))?;
+    let body = string(request, "body", "request")?.unwrap_or_default();
+    let headers = match request.get("headers") {
+        None => Vec::new(),
+        Some(headers) => headers
+            .as_object()
+            .ok_or(format!(
+                "case {name}: the request's headers are not an object"
+            ))?
+            .iter()
+            .map(|(key, value)| {
+                value
+                    .as_str()
+                    .map(|value| (key.clone(), value.to_owned()))
+                    .ok_or(format!(
+                        "case {name}: the request header {key} is not a string"
+                    ))
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    let status = response
+        .get("status")
+        .and_then(Value::as_u64)
+        .and_then(|status| u16::try_from(status).ok())
+        .ok_or(format!("case {name}: the response has no status code"))?;
+    let mut named = BTreeMap::new();
+    if let Some(headers) = response.get("headers") {
+        let headers = headers.as_object().ok_or(format!(
+            "case {name}: the response's headers are not an object"
+        ))?;
+        for (key, value) in headers {
+            let value = match value {
+                Value::Null => None,
+                Value::String(value) => Some(value.clone()),
+                _ => {
+                    return Err(format!(
+                        "case {name}: the response header {key} is neither a string nor null"
+                    ));
+                }
+            };
+            named.insert(key.to_ascii_lowercase(), value);
+        }
+    }
+    let expected = string(response, "body", "response")?
+        .ok_or(format!("case {name}: the response has no body"))?;
+    Ok((
+        Request {
+            method,
+            path,
+            headers,
+            body,
+        },
+        Answer {
+            status,
+            headers: named,
+            body: expected,
+        },
+    ))
+}
+
+/// Sends `request` to the server on `port` on a new connection and reads its answer to
+/// the end, keeping the headers in `named` (P2R-610).
+fn send(
+    port: u16,
+    request: &Request,
+    named: &BTreeMap<String, Option<String>>,
+) -> Result<Answer, String> {
+    let failed = |err: std::io::Error| format!("{} {}: {err}", request.method, request.path);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(failed)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .map_err(failed)?;
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n",
+        request.method, request.path
+    );
+    for (key, value) in &request.headers {
+        head.push_str(&format!("{key}: {value}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {}\r\n\r\n", request.body.len()));
+    stream.write_all(head.as_bytes()).map_err(failed)?;
+    stream.write_all(request.body.as_bytes()).map_err(failed)?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).map_err(failed)?;
+    let raw = text(&raw);
+    let (head, body) = raw.split_once("\r\n\r\n").ok_or(format!(
+        "{} {}: an answer without headers",
+        request.method, request.path
+    ))?;
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .ok_or(format!(
+            "{} {}: no status line",
+            request.method, request.path
+        ))?;
+    let mut sent: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in lines {
+        if let Some((key, value)) = line.split_once(':') {
+            sent.entry(key.trim().to_ascii_lowercase())
+                .or_default()
+                .push(value.trim().to_owned());
+        }
+    }
+    if sent.get("transfer-encoding").is_some_and(|values| {
+        values
+            .iter()
+            .any(|value| value.eq_ignore_ascii_case("chunked"))
+    }) {
+        return Err(format!(
+            "{} {}: a chunked answer, which the harness does not read",
+            request.method, request.path
+        ));
+    }
+    let headers = named
+        .keys()
+        .map(|key| (key.clone(), sent.get(key).map(|values| values.join(", "))))
+        .collect();
+    Ok(Answer {
+        status,
+        headers,
+        body: body.to_owned(),
+    })
+}
+
+/// An `app` fixture's PHP side: a new SQLite file, `artisan migrate`, then `php -S` on a
+/// free port with every case sent in order to that one server (P2R-610).
+fn http(fixture: &Fixture) -> Result<(), String> {
+    let work = scratch(fixture);
+    let database = work.join("database.sqlite");
+    fs::write(&database, "").map_err(|err| err.to_string())?;
+    let env = [
+        ("DB_CONNECTION", "sqlite".to_owned()),
+        ("DB_DATABASE", database.display().to_string()),
+        ("APP_ENV", "testing".to_owned()),
+        ("APP_DEBUG", "false".to_owned()),
+    ];
+    let in_app = |args: &[&str]| {
+        let mut command = Command::new(php());
+        command
+            .args(php_flags())
+            .args(args)
+            .current_dir(&fixture.subject)
+            .envs(env.clone());
+        command
+    };
+    let migrate = in_app(&["artisan", "migrate", "--force"])
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !migrate.status.success() {
+        return Err(format!(
+            "artisan migrate fails (P2R-610):\n{}{}",
+            text(&migrate.stdout),
+            text(&migrate.stderr)
+        ));
+    }
+    // The port is free when it is bound here; php -S takes it a moment later.
+    let port = TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|listener| listener.local_addr())
+        .map_err(|err| err.to_string())?
+        .port();
+    let log = fs::File::create(work.join("server.log")).map_err(|err| err.to_string())?;
+    let address = format!("127.0.0.1:{port}");
+    let mut server = in_app(&["-S", &address, "-t", "public", "public/index.php"])
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let answered = served(fixture, port);
+    let _ = server.kill();
+    let _ = server.wait();
+    answered
+}
+
+/// The cases of an `app` fixture, sent in order to the PHP server on `port` and compared
+/// with the fixture (P2R-610).
+fn served(fixture: &Fixture, port: u16) -> Result<(), String> {
+    let listening = (0..100).any(|_| {
+        let up = TcpStream::connect(("127.0.0.1", port)).is_ok();
+        if !up {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        up
+    });
+    if !listening {
+        return Err("php -S did not listen within 10 s (P2R-610)".into());
+    }
+    let mut errors = Vec::new();
+    for case in &fixture.cases {
+        let name = case["name"].as_str().unwrap_or_default();
+        let (request, expected) = exchange(name, case)?;
+        let php = send(port, &request, &expected.headers)?;
+        if php != expected {
+            errors.push(format!(
+                "case {name}: PHP gives {php:?}\n-- the fixture expects {expected:?}"
+            ));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// An `e2e` fixture (P2R-607), or an `app` fixture's http cases (P2R-610).
 fn e2e(fixture: &Fixture) -> Result<(), String> {
+    if fixture.app {
+        return http(fixture);
+    }
     let work = scratch(fixture);
     let program = if fixture.subject.is_file() {
         fixture.subject.clone()
@@ -899,6 +1180,9 @@ fn skipped(fixture: &Fixture) -> Option<String> {
     if fixture.laravel && !vendor().join("autoload.php").is_file() {
         return Some("Laravel".to_owned());
     }
+    if fixture.app && !fixture.subject.join("vendor/autoload.php").is_file() {
+        return Some("app".to_owned());
+    }
     None
 }
 
@@ -945,11 +1229,19 @@ fn check_tier(tier: &str) {
             .to_owned()
     };
     paths.retain(|path| name(path).contains(&only));
-    let laravel = paths
+    let loaded: Vec<Fixture> = paths
         .iter()
         .filter_map(|path| load(tier, path).ok())
+        .collect();
+    let laravel = loaded
+        .iter()
         .filter(|fixture| skipped(fixture).as_deref() == Some("Laravel"))
         .count();
+    let apps: BTreeSet<String> = loaded
+        .iter()
+        .filter(|fixture| skipped(fixture).as_deref() == Some("app"))
+        .map(|fixture| fixture.subject.display().to_string())
+        .collect();
     // Each fixture spends most of its time in PHP, php2rust and rustc processes that share
     // nothing but their own scratch directory, so a few run at once.
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -981,6 +1273,11 @@ fn check_tier(tier: &str) {
     if laravel > 0 {
         note(&format!(
             "skipped {laravel} Laravel fixture(s) of {tier}: run composer install in tests/differential/laravel (P2R-606)\n"
+        ));
+    }
+    for app in &apps {
+        note(&format!(
+            "skipped the app fixture(s) of {app}: run composer install in that directory (P2R-610)\n"
         ));
     }
     assert!(
@@ -1088,6 +1385,46 @@ fn the_harness_fails_a_wrong_expectation() {
         false,
     )
     .expect("a right e2e stdout passes");
+}
+
+/// P2R-609, P2R-610: an http case with a wrong status, header or body fails and names the
+/// case, and the right one passes, when the demo app's packages are installed.
+#[test]
+fn the_harness_fails_a_wrong_http_answer() {
+    if !harness().join("apps/demo/vendor/autoload.php").is_file() {
+        note(
+            "skipped the http self-test: run composer install in tests/differential/apps/demo (P2R-610)\n",
+        );
+        return;
+    }
+    let fixture = |name: &str, response: &str| {
+        let json = format!(
+            r#"{{"app": "demo", "cases": [{{"name": "list", "request": {{"method": "GET", "path": "/api/projects"}}, "response": {response}}}]}}"#
+        );
+        check("e2e", &written("e2e", name, &json), false)
+    };
+    for (name, response) in [
+        (
+            "p2r-610-wrong-status",
+            r#"{"status": 201, "body": "{\"data\":[]}"}"#,
+        ),
+        (
+            "p2r-610-wrong-header",
+            r#"{"status": 200, "headers": {"X-Demo-App": null}, "body": "{\"data\":[]}"}"#,
+        ),
+        (
+            "p2r-610-wrong-body",
+            r#"{"status": 200, "body": "{\"data\":{}}"}"#,
+        ),
+    ] {
+        let why = fixture(name, response).expect_err("a wrong answer fails");
+        assert!(why.contains("case list: PHP gives"), "{name}: {why}");
+    }
+    fixture(
+        "p2r-610-right-answer",
+        r#"{"status": 200, "headers": {"x-demo-app": "demo"}, "body": "{\"data\":[]}"}"#,
+    )
+    .expect("the right answer passes");
 }
 
 /// P2R-602, P2R-603: a float stays a float, and `list<int>` and `?string` print through

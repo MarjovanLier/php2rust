@@ -2608,7 +2608,7 @@ application's `array<string, mixed>` values keep P2R-22.
   `Cargo.lock`, from a small cargo project in the repository, so P2R-50,
   P2R-72 and P2R-176 hold for output that names `IndexMap`. The README MUST say that such output needs the dependency
   `indexmap = "2"` in the `Cargo.toml` that builds it; the tool writes no
-  `Cargo.toml`.
+  `Cargo.toml`, other than for an app (P2R-705).
 
 ## 26. Unions as map values and narrowing by type tests (milestone 2, slice 16)
 
@@ -5253,6 +5253,32 @@ and whitespace do not matter and anything else is a stop.
   `Illuminate\Http\Request`. The first token outside this form MUST stop
   the conversion with `this is outside the form of public/index.php that
   the tool reads (P2R-703)`.
+- **P2R-704** In an app, the store of P2R-410 MUST keep the model's rows
+  in the SQLite database of P2R-705, not in a list of the thread, and
+  every store function keeps its name, parameters and result. Each reads
+  the rows with `select * from "<table>"`, which gives them in the order
+  SQLite gives for that query, as Laravel's query without `orderBy` does
+  on the same engine, and then picks rows as P2R-410 to P2R-441 say.
+  `store_create` writes the row with `insert into "<table>" (<columns>)
+  values (..)`, naming the column of every field other than `id` in the
+  struct's order and binding a `bool` as `1` or `0`, as Laravel's bindings
+  give it, and gives back the row with the `id` that SQLite numbered it
+  (`last_insert_rowid`). The stated limits of section 42 hold, apart from
+  the first: the database holds the rows that `artisan migrate` and
+  earlier requests wrote. A database error, which a database that
+  `artisan migrate` made does not give for these statements, panics.
+- **P2R-705** The crate of an app MUST hold the module `php2rust`, which
+  holds every module the tool adds, so none takes the name of a module
+  that a namespace of the app gives (`http` for `App\Http`); an app whose
+  namespaces give a module `php2rust` stops. Its module
+  `php2rust::database` opens the SQLite file whose path its `open`
+  function gets, once for the process, and lends its one connection behind
+  a mutex to each store function. The crate also holds a `Cargo.toml` that
+  builds it as the library
+  `app` with edition 2024 and names each crate the output uses at an
+  exact version: `rusqlite` 0.43.0 with the feature `bundled`, and
+  `indexmap` 2.14.2 and `regex` 1.13.1 when the output names them (P2R-243,
+  P2R-263).
 
 ## Spec checklist
 

@@ -7,7 +7,7 @@ paths:
 
 Rationale: `docs/adr/0016-ci-on-the-owners-runners.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
-- Every job chooses its runner with `github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON('["self-hosted","linux","x64","php2rust"]')`. A job that names the self-hosted labels without that test would run a fork's code on the owner's server.
+- Every job chooses its runner fail-closed: the self-hosted labels only when `github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository`, and `ubuntu-latest` otherwise. Never test `head.repo.fork`: a deleted fork leaves no head repository, and that test then picks the owner's server.
 - Keep Actions' approval policy at `all_external_contributors`; do not loosen it while the repository is public and has self-hosted runners.
 - Run the tests inside the image of `.github/ci/Dockerfile`, built in the job, so a hosted and a self-hosted run do the same steps.
 - Pass every value from the event to a script through `env`, never inline in `run:`, as `conventional.yml` does for the title.

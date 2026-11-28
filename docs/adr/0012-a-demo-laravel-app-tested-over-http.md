@@ -58,7 +58,7 @@ This ADR is not implemented yet: no `http` case, runner or Rust server exists un
 ## Consequences
 
 - The demo app is the measure of the Laravel goal: the PR of each slice quotes the per-file table again. A slice can raise a count as well as lower it, because clearing an outer problem shows the ones inside it.
-- `migrations/` stays read by `--migrations` and is never converted, so its P2R-07 stops do not count against the app; the same holds for `bootstrap/app.php`, `public/index.php` and `config/*.php` once ADR 0013 and ADR 0015 decide how the app starts and reads its config.
+- `migrations/` stays read by `--migrations` and is never converted, so its P2R-07 stops do not count against the app; the same holds for `bootstrap/app.php`, `public/index.php` and `config/*.php`, which ADR 0013 and ADR 0015 read for how the app starts and what its config holds. By the owner's decision of 28 Nov 2026 (ADR 0015), the demo app is done when its 10 code files convert and php2rust reads these 5 files without a stop, so the measure counts 15 of 15 then.
 - An `http` case needs PHP, Composer, the app's `vendor/` and a free local port; CI already installs Composer (P2R-608).
 
 ## Spec changes for the implementing work

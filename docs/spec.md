@@ -5299,9 +5299,13 @@ and whitespace do not matter and anything else is a stop.
 - **P2R-707** The module `php2rust::http` of an app's crate MUST route a
   request as
   Laravel 13's router does for such a table, measured under `php -S`:
-  - the path is the request target up to `?`, with every leading and
-    trailing `/` removed (`/` when nothing is left), as `Request::path()`
-    gives it; the route matches the `rawurldecode` of that path, so `%31`
+  - the request target is read without `<scheme>://<host>` before it, up
+    to the first `#` or `?`, and without one leading `/index.php` (also
+    percent-encoded) that ends the target or stands before a `/`; `<path>`
+    in a body is that text with every leading and trailing `/` removed
+    (`/` when nothing is left), as `Request::path()` gives it; the route
+    matches the `rawurldecode` of that text with its trailing `/` and one
+    leading `/` removed, so `//api/projects` matches no route, `%31`
     matches `1`, `%2F` splits a segment, and `+` stays a `+`; a literal
     segment matches with the same letter case, and a parameter matches one
     segment that is not empty, which the route gets decoded;
@@ -5324,10 +5328,24 @@ and whitespace do not matter and anything else is a stop.
     application/json`;
   - a path whose `rawurldecode` is not UTF-8 answers 400 with the body
     `{"message": "Malformed URL."}` before any route is tried;
+  - an `OPTIONS` request with the header `Access-Control-Request-Method`,
+    also an empty one, whose decoded `<path>` starts with `api/` or is
+    `sanctum/csrf-cookie`, answers 204 with an empty body before any route
+    is tried, with `Vary: Access-Control-Request-Method,
+    Access-Control-Request-Headers`, `Access-Control-Allow-Methods` of that
+    header in upper case, `Access-Control-Allow-Headers` of the request's
+    `Access-Control-Request-Headers` (empty without one),
+    `Access-Control-Max-Age: 0` and `Content-Type: text/html;
+    charset=UTF-8`;
   - every answer of this requirement carries `Cache-Control: no-cache,
-    private`, each but the 400 also `Access-Control-Allow-Origin: *`, the
-    `OPTIONS` answer also `Vary: Access-Control-Request-Method`, and none
-    passes a middleware of the app (P2R-701).
+    private`; each but the 400 whose decoded `<path>` is one of those also
+    `Access-Control-Allow-Origin: *` and, for `OPTIONS` other than the 204,
+    `Vary: Access-Control-Request-Method`; and none passes a middleware of
+    the app (P2R-701).
+
+  Measured on PHP 8.3 to 8.6 on 28 Nov 2026. On a file system that ignores
+  letter case `php -S` also takes `/INDEX.PHP` for the front controller,
+  which is the server's lookup and not Laravel's; the module does not.
 
 ## Spec checklist
 

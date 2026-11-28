@@ -5017,7 +5017,8 @@ own tests check them (P2R-609).
   docs/spec.md defines. `PHP2RUST_FIXTURE=<text>` keeps only the fixtures
   whose file name holds the text. A failure names the tier, the fixture and
   the case, and every fixture runs when one fails.
-- **P2R-601** A fixture is a JSON object with `subject`, the name of a
+- **P2R-601** A fixture is a JSON object with `subject` (or, for an `e2e`
+  fixture, `app`, P2R-610), the name of a
   hand-written file `tests/differential/subjects/<subject>.php` or directory
   `tests/differential/subjects/<subject>/` that holds no WordPress code
   (ADR 0011); optional `php`, a list of target versions (P2R-10) it applies
@@ -5101,8 +5102,9 @@ own tests check them (P2R-609).
   exit code and the written files, first PHP against the expectation, then
   Rust against PHP (P2R-604).
 - **P2R-608** CI MUST run the harness with the tests of P2R-77, once per PHP
-  version, after `composer install` in `tests/differential/laravel`, so
-  the Laravel fixtures run in CI as well (the owner's decision of 28 Nov
+  version, after `composer install` in `tests/differential/laravel` and in
+  each app of P2R-610, so the Laravel fixtures and the `http` cases run in
+  CI as well (the owner's decision of 28 Nov
   2026, ADR 0010). The PHP runs load each extension that php2rust's
   built-ins and Laravel need and `-n` leaves out, as P2R-72 does for
   `ctype`.
@@ -5112,7 +5114,30 @@ own tests check them (P2R-609).
   CI, and assert that the run fails it and names it, so a harness that
   passes everything fails its own tests. They MUST also check that a
   fixture with an unknown key or a name without a requirement ID fails
-  (P2R-600, P2R-601).
+  (P2R-600, P2R-601), and, when the demo app's `vendor/` is installed, that
+  an `http` case with a wrong status, header or body fails and names the
+  case (P2R-610).
+- **P2R-610** An `e2e` fixture MAY give `app` in place of `subject`: the
+  name of a directory `tests/differential/apps/<app>/` that holds a whole
+  Laravel app with its own `composer.lock` (ADR 0012). Each case of such a
+  fixture is an `http` case with `name`, `request` and `response` and no
+  other key. `request` holds `method`, `path` and optional `headers` (an
+  object of names and values) and `body` (a string); `response` holds
+  `status` (an integer), optional `headers` (an object whose values are
+  strings, or `null` for a header that MUST NOT be sent) and `body` (a
+  string). For the PHP side the harness MUST create a new SQLite file, run
+  `artisan migrate --force` and then `php -S` on a free port of
+  `127.0.0.1` with `public/` as the document root and `public/index.php` as
+  the router, all from the app's directory, with `DB_CONNECTION=sqlite`,
+  `DB_DATABASE` naming that file, `APP_ENV=testing` and `APP_DEBUG=false`,
+  and send the cases in order to that one server, each on a new connection
+  with `Connection: close`. It MUST compare the status code (not the status
+  line), each header the case names, matched without regard to case, and
+  the whole body, first PHP against the case; a header the case does not
+  name is not compared. When the app's `vendor/` is missing, the harness
+  MUST skip the fixture and print one line that names `composer install`
+  in that directory, as P2R-606 does. Until a requirement adds the Rust
+  server of a converted app, the harness compares the PHP side only.
 
 ## 54. The WordPress corpus (ADR 0011)
 

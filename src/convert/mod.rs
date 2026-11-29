@@ -64,6 +64,7 @@ mod optionals;
 mod parameters;
 mod patterns;
 mod recursion;
+mod requests;
 mod responses;
 mod shapes;
 mod statements;

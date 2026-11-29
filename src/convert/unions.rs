@@ -491,7 +491,8 @@ fn php_type(member: &RustType) -> &'static str {
         | RustType::Class(_)
         | RustType::Union(_)
         | RustType::DateTime
-        | RustType::Response => "object",
+        | RustType::Response
+        | RustType::Request => "object",
         RustType::Option(inner) => php_type(inner),
         // No union holds a `PhpOptional` (P2R-360) or a collection (P2R-440).
         RustType::Optional(_) | RustType::Collection(_) => "object",

@@ -53,8 +53,9 @@ fn parts<'e, 'a>(
 
 impl Converter<'_> {
     /// The Rust call of the controller method that `route` names, after every body has
-    /// converted: `crate::<module>::<Class>::new().<method>()`; `None` for a route outside
-    /// the form of P2R-711.
+    /// converted: `crate::<module>::<Class>::new().<method>()`, with `request` as the
+    /// argument of a method that takes it (P2R-713); `None` for a route outside the form of
+    /// P2R-711.
     pub(super) fn route_call(&self, route: &super::app::Route) -> Option<String> {
         if route.parameter {
             return None;
@@ -71,9 +72,14 @@ impl Converter<'_> {
             .methods
             .iter()
             .find(|method| method.php_name == route.method.as_bytes())?;
+        // No parameter, or the request alone (P2R-713).
+        let arguments = match method.signature.parameters.as_slice() {
+            [] => "",
+            [only] if only.ty == RustType::Request => "request",
+            _ => return None,
+        };
         let fits = method.public
             && !method.is_static
-            && method.signature.parameters.is_empty()
             && method.signature.returns == Some(RustType::Response)
             && !method.signature.throws;
         if !fits {
@@ -87,7 +93,7 @@ impl Converter<'_> {
         );
         path.push(class.rust_name.clone());
         Some(format!(
-            "{}::new().{}()",
+            "{}::new().{}({arguments})",
             path.join("::"),
             method.signature.rust_name
         ))

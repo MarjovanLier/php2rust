@@ -2236,6 +2236,9 @@ impl Converter<'_> {
         if let Some(converted) = self.store_call(node) {
             return converted.map(|(call, ty)| (call, Some(ty)));
         }
+        if let Some(converted) = self.request_call(call, node) {
+            return converted;
+        }
         let Some((object, ty)) = self.expression(call.object) else {
             self.record_refused(node);
             return None;

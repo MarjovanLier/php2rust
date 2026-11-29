@@ -787,3 +787,78 @@ const PHP_DATE_FORMAT: &str = r#"fn php_date_format(date: PhpDateTime, format: &
     }
     String::from_utf8_lossy(&out).into_owned()
 }"#;
+
+/// The hour that `h` and `g` write, as `PHP_DATE_FORMAT` computes it (P2R-592). The helper
+/// is text, so this copy is what the tests and the proofs read; `the_copies_match_the_helpers`
+/// checks that the text holds the same expression.
+#[cfg(any(test, kani))]
+fn twelve_hour(hour: i64) -> i64 {
+    (hour + 11) % 12 + 1
+}
+
+/// The hour after `A` or `a` reads `pm` or `am`, as `PHP_DATE_CREATE_FROM_FORMAT` computes
+/// it (P2R-592).
+#[cfg(any(test, kani))]
+fn meridian(pm: bool, hour: i64) -> i64 {
+    match (pm, hour) {
+        (false, 12) => 0,
+        (true, hour) if hour != 12 => hour + 12,
+        (_, hour) => hour,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_copies_match_the_helpers() {
+        assert!(PHP_DATE_FORMAT.contains("format!(\"{:02}\", (date.hour + 11) % 12 + 1)"));
+        assert!(PHP_DATE_FORMAT.contains("((date.hour + 11) % 12 + 1).to_string()"));
+        let arms = "fields[3] = Some(match (pm, hour) {\n                    (false, 12) => 0,\n                    (true, hour) if hour != 12 => hour + 12,\n                    (_, hour) => hour,\n                });";
+        assert!(PHP_DATE_CREATE_FROM_FORMAT.contains(arms));
+    }
+
+    /// The values PHP 8.3 to 8.6 gave on 29 Nov 2026 (P2R-592).
+    #[test]
+    fn the_clock_gives_what_php_gave() {
+        let written: Vec<i64> = [0, 1, 11, 12, 13, 23].map(twelve_hour).into();
+        assert_eq!(written, [12, 1, 11, 12, 1, 11]);
+        assert_eq!(meridian(false, 12), 0);
+        assert_eq!(meridian(true, 12), 12);
+        assert_eq!(meridian(true, 1), 13);
+        assert_eq!(meridian(true, 0), 12);
+        assert_eq!(meridian(false, 0), 0);
+        // `13 PM` carries into the next day, as PHP's `13:30 PM` does.
+        assert_eq!(meridian(true, 13), 25);
+    }
+}
+
+/// Run with `scripts/prove.sh kani`, which caps memory and time.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `h` or `g` with `A` writes every hour of the day as text that the helper reads back
+    /// to the same hour, and the written hour is one of 1 to 12 (P2R-592).
+    #[kani::proof]
+    fn a_twelve_hour_time_reads_back_as_the_hour_it_wrote() {
+        let hour: i64 = kani::any();
+        kani::assume((0..=23).contains(&hour));
+        let written = twelve_hour(hour);
+        assert!((1..=12).contains(&written));
+        assert_eq!(meridian(hour >= 12, written), hour);
+    }
+
+    /// For an hour that `h` or `g` can read, `am` gives the first half of the day and `pm`
+    /// the second, whatever the hour (P2R-592).
+    #[kani::proof]
+    fn a_meridian_puts_the_hour_in_its_half_of_the_day() {
+        let hour: i64 = kani::any();
+        kani::assume((0..=12).contains(&hour));
+        let pm: bool = kani::any();
+        kani::cover!(pm && hour == 12, "noon");
+        kani::cover!(!pm && hour == 12, "midnight");
+        assert_eq!(meridian(pm, hour), hour % 12 + if pm { 12 } else { 0 });
+    }
+}

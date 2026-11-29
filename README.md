@@ -807,8 +807,9 @@ quotes the report's counts; the report stays in the corpus.
 
 ### Proofs
 
-Kani and Verus prove two checks that decide what converts. CI runs neither tool, so run
-the proofs by hand after you change one of these checks:
+Kani and Verus prove two checks that decide what converts, and the 12-hour clock of the
+date helpers. CI runs neither tool, so run the proofs by hand after you change one of
+these:
 
 | Proof | Tool | What it shows | Bound |
 |---|---|---|---|
@@ -816,8 +817,11 @@ the proofs by hand after you change one of these checks:
 | `octal_overflow_is_true_only_for_an_escape_above_377` (`src/printer.rs`) | Kani | No input panics, and a true answer points at an escape from `\400` to `\777` (P2R-49) | 6 bytes |
 | `octal_overflow_finds_an_escape_above_377_at_the_start` (`src/printer.rs`) | Kani | Such an escape at the start is always found (P2R-49) | 6 bytes |
 | `octal_overflow` (`verus/octal.rs`) | Verus | The scan follows the three-digit rule for every input, indexes in range and does not overflow (P2R-49) | none |
+| `a_twelve_hour_time_reads_back_as_the_hour_it_wrote` (`src/convert/helpers.rs`) | Kani | `h` with `A` writes each hour of the day as 1 to 12 and reads it back to the same hour (P2R-592) | hours 0 to 23 |
+| `a_meridian_puts_the_hour_in_its_half_of_the_day` (`src/convert/helpers.rs`) | Kani | `am` gives the hours 0 to 11 and `pm` 12 to 23 for each hour `h` reads (P2R-592) | hours 0 to 12 |
 
-Kani checks the real functions. Verus cannot build php2rust with its Mago dependencies,
+Kani checks the real functions, and for the date helpers, which the output holds as text,
+Rust copies whose expressions `the_copies_match_the_helpers` finds in that text. Verus cannot build php2rust with its Mago dependencies,
 so `verus/octal.rs` holds a copy of `octal_overflow`. Change the copy when you change
 the function.
 

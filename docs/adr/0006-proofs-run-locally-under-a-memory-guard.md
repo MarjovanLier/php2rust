@@ -10,3 +10,4 @@ The Kani proofs (`#[cfg(kani)]` modules in `src/`) and the Verus proof (`verus/o
 ## Consequences
 
 - A change to a proven function is not checked by CI; run `scripts/prove.sh kani` and `scripts/prove.sh verus` before committing one.
+- Code that the output holds as text, such as the date helpers, is proven through a Rust copy in `src/` that only tests and Kani build. A unit test that CI runs checks that the text holds the copy's expressions, so the two cannot drift apart unseen. The first such copies, added on 30 Nov 2026, are `twelve_hour` and `meridian`, the 12-hour clock of P2R-592.

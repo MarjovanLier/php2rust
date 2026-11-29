@@ -36,7 +36,7 @@ The demo app under PHP 8.5.13, from a clean export of the committed app (ADR 001
 
 Not checked: the flags of `json_encode` for each kind of answer beyond the five above (floats, empty objects against empty lists); keep-alive and chunked request bodies under `php -S`; and the build cost of a converted app with many routes.
 
-Implemented so far: the route table and Laravel's routing (P2R-706, P2R-707), the JSON of an answer (P2R-709, P2R-710), the dispatch to a controller (P2R-711) and the hyper server (P2R-712). The rest of the forms above come in later requirements.
+Implemented for the closed forms of the spec: the route table and Laravel's routing (P2R-706, P2R-707), the JSON of an answer (P2R-709, P2R-710), the dispatch to a controller (P2R-711), the hyper server (P2R-712), the request (P2R-713), route model binding (P2R-714), form requests and their 422 (P2R-715), config values and middleware (P2R-716, P2R-717) and JSON resources (P2R-719).
 
 ## Considered Options
 

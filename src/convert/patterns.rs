@@ -62,19 +62,7 @@ impl Converter<'_> {
             (3, 3),
             "preg_replace() converts with three arguments only (P2R-261)",
         )?;
-        let pattern = self.pattern_argument(arguments[0], false, true);
-        let replacement = match self.literal_text(arguments[1]) {
-            Some(text) if !text.contains(['$', '\\']) => Some(text),
-            found => {
-                let message = if found.is_some() {
-                    "a replacement with $ or \\ is not supported, because PHP reads them as group references (P2R-261)"
-                } else {
-                    "a replacement converts only as a string literal or a constant of the file whose value is one (P2R-261)"
-                };
-                self.refuse_expression(arguments[1], message);
-                None
-            }
-        };
+        let pairs = self.pattern_pairs(arguments[0], arguments[1]);
         let subject = self.typed_argument(
             arguments[2],
             &RustType::String,
@@ -83,22 +71,96 @@ impl Converter<'_> {
         if !self.dropped_default(default, ("preg_replace", "P2R-261")) {
             return None;
         }
-        let (pattern, replacement, subject) = (pattern?, replacement?, subject?);
+        let (pairs, subject) = (pairs?, subject?);
+        // Each pattern runs on the result of the one before (P2R-560).
+        let mut replaced = self.borrowed(subject, &RustType::String);
+        for (index, (pattern, replacement)) in pairs.into_iter().enumerate() {
+            if index > 0 {
+                replaced = RExpr::Ref(Box::new(replaced));
+            }
+            let helper = if pattern.around {
+                Helper::PhpPregReplaceAround
+            } else {
+                Helper::PhpPregReplace
+            };
+            let arguments = vec![raw(&pattern.text), RExpr::Str(replacement), replaced];
+            replaced = self.helper_call(helper, arguments);
+        }
+        Some((replaced, RustType::String))
+    }
+
+    /// The patterns and replacements of a `preg_replace`, one pair for a pattern and a
+    /// replacement (P2R-261), or one per element of two list literals of the same length
+    /// (P2R-560), or `None` with the problems recorded.
+    fn pattern_pairs(
+        &mut self,
+        patterns: &Expression<'_>,
+        replacements: &Expression<'_>,
+    ) -> Option<Vec<(Pattern, String)>> {
+        let (patterns, replacements) = match (
+            unparenthesized(patterns),
+            unparenthesized(replacements),
+        ) {
+            (Expression::Array(left), Expression::Array(right)) => {
+                match (values(left), values(right)) {
+                    (Some(left), Some(right)) if !left.is_empty() && left.len() == right.len() => {
+                        (left, right)
+                    }
+                    _ => {
+                        self.refuse(
+                            patterns,
+                            "lists of patterns and replacements convert only as two list literals of the same length, one or more, without keys (P2R-560)",
+                        );
+                        return None;
+                    }
+                }
+            }
+            (Expression::Array(_), _) | (_, Expression::Array(_)) => {
+                self.refuse(
+                    patterns,
+                    "a list of patterns converts only with a list of replacements, and a list of replacements only with a list of patterns (P2R-560)",
+                );
+                return None;
+            }
+            _ => (vec![patterns], vec![replacements]),
+        };
+        // Every pair converts first, so problems in each are reported.
+        let pairs: Vec<Option<(Pattern, String)>> = patterns
+            .into_iter()
+            .zip(replacements)
+            .map(|(pattern, replacement)| self.pattern_pair(pattern, replacement))
+            .collect();
+        pairs.into_iter().collect()
+    }
+
+    /// One pattern and its replacement of a `preg_replace` (P2R-261, P2R-550).
+    fn pattern_pair(
+        &mut self,
+        node: &Expression<'_>,
+        replacement: &Expression<'_>,
+    ) -> Option<(Pattern, String)> {
+        let pattern = self.pattern_argument(node, false, true);
+        let text = match self.literal_text(replacement) {
+            Some(text) if !text.contains(['$', '\\']) => Some(text),
+            found => {
+                let message = if found.is_some() {
+                    "a replacement with $ or \\ is not supported, because PHP reads them as group references (P2R-261)"
+                } else {
+                    "a replacement converts only as a string literal or a constant of the file whose value is one (P2R-261)"
+                };
+                self.refuse_expression(replacement, message);
+                None
+            }
+        };
+        let (pattern, text) = (pattern?, text?);
         if pattern.empty {
             self.refuse(
-                arguments[0],
+                node,
                 "a pattern that can match the empty string is not supported in preg_replace(), because PCRE also matches empty right after a match where regex does not (P2R-261)",
             );
             return None;
         }
-        let subject = self.borrowed(subject, &RustType::String);
-        let arguments = vec![raw(&pattern.text), RExpr::Str(replacement), subject];
-        let helper = if pattern.around {
-            Helper::PhpPregReplaceAround
-        } else {
-            Helper::PhpPregReplace
-        };
-        Some((self.helper_call(helper, arguments), RustType::String))
+        Some((pattern, text))
     }
 
     /// True when the default of `??` after the call of `name` is a string literal, which the
@@ -253,6 +315,18 @@ impl Converter<'_> {
             _ => None,
         }
     }
+}
+
+/// The elements of a list literal without keys, `&` or `...` (P2R-560).
+fn values<'e, 'a>(array: &'e Array<'a>) -> Option<Vec<&'e Expression<'a>>> {
+    array
+        .elements
+        .iter()
+        .map(|element| match element {
+            ArrayElement::Value(element) => Some(element.value),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The Rust pattern as a raw string literal, with as many `#` as its quotes need.

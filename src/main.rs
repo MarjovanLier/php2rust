@@ -194,10 +194,12 @@ fn written_crate(
 ) -> ExitCode {
     match converted.and_then(|files| laid_out(shown, files, "lib.rs")) {
         Ok(mut files) => {
-            // An app's crate holds the database module, so it builds with cargo (P2R-705).
+            // An app's crate holds the database module, so it builds with cargo (P2R-705),
+            // and the server of P2R-712.
             if files.iter().any(|(path, _)| path == "php2rust/database.rs") {
                 let cargo = convert::app::cargo_toml(&files);
                 files.push(("Cargo.toml".to_owned(), cargo));
+                files.push(convert::app::server());
             }
             match write_crate(output, &files) {
                 Ok(()) => ExitCode::SUCCESS,

@@ -2,11 +2,12 @@
 //! request's input with its typed reads, and the JSON of the answers an app's code builds,
 //! as measured on Laravel 13 under `php -S` (P2R-707 to P2R-709).
 
-/// An answer: its status code, its headers in order, and its body.
+/// An answer: its status code, its headers in order, and its body. A header's value is
+/// bytes, because a preflight's answer repeats a request header byte for byte (P2R-712).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Response {
     pub status: u16,
-    pub headers: Vec<(&'static str, String)>,
+    pub headers: Vec<(&'static str, Vec<u8>)>,
     pub body: String,
 }
 
@@ -32,17 +33,7 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
     let Some(shown) = raw_url_decode(path) else {
         return Routed::Answer(message(400, "Malformed URL."));
     };
-    let answered = |mut answer: Response| {
-        if has_cors(&shown) {
-            if method == "OPTIONS" {
-                let vary = "Access-Control-Request-Method".to_owned();
-                answer.headers.push(("Vary", vary));
-            }
-            let origin = "*".to_owned();
-            answer.headers.push(("Access-Control-Allow-Origin", origin));
-        }
-        Routed::Answer(answer)
-    };
+    let answered = |answer: Response| Routed::Answer(with_cors(answer, method, &shown));
     // The route matches with one leading `/` removed, so `//api` matches none.
     let matchable = info.strip_prefix('/').unwrap_or(info);
     let decoded = raw_url_decode(matchable.trim_end_matches('/')).unwrap_or_default();
@@ -94,9 +85,9 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
         return answered(Response {
             status: 200,
             headers: vec![
-                ("Allow", others.join(",")),
-                ("Cache-Control", "no-cache, private".to_owned()),
-                ("Content-Type", "text/html; charset=utf-8".to_owned()),
+                ("Allow", others.join(",").into_bytes()),
+                ("Cache-Control", b"no-cache, private".to_vec()),
+                ("Content-Type", b"text/html; charset=utf-8".to_vec()),
             ],
             body: String::new(),
         });
@@ -108,8 +99,63 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
             others.join(", ")
         ),
     );
-    answer.headers.insert(0, ("Allow", others.join(", ")));
+    answer
+        .headers
+        .insert(0, ("Allow", others.join(", ").into_bytes()));
     answered(answer)
+}
+
+/// The answer to a request, in the order Laravel 13 gives it (P2R-712): a preflight, a
+/// malformed path, a body over `post_max_size`, then the router of `routes` or, for a
+/// route it finds, `dispatch` of that route's index. `headers` are the request's, of any
+/// letter case; `body` is `None` when the request's body is longer than 8388608 bytes.
+pub fn handle(
+    routes: &[(&str, &str, &str, &str)],
+    dispatch: fn(usize) -> Response,
+    method: &str,
+    target: &str,
+    headers: &[(String, Vec<u8>)],
+    body: Option<&[u8]>,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+    };
+    let asked_method = header("Access-Control-Request-Method");
+    let asked_headers = header("Access-Control-Request-Headers");
+    let mut answer = if let Some(answer) = preflight(method, target, asked_method, asked_headers) {
+        answer
+    } else if let Some(shown) = raw_url_decode(shown_path(path_info(target))) {
+        match (body, route(routes, method, target)) {
+            (None, _) => with_cors(message(413, "The POST data is too large."), method, &shown),
+            (Some(_), Routed::Found { route, .. }) => with_cors(dispatch(route), method, &shown),
+            (Some(_), Routed::Answer(answer)) => answer,
+        }
+    } else {
+        message(400, "Malformed URL.")
+    };
+    // Laravel answers `HEAD` as `GET` and the server drops the body.
+    if method == "HEAD" {
+        answer.body.clear();
+    }
+    answer
+}
+
+/// `answer` with the CORS headers of Laravel's default `cors` config for the decoded path
+/// `shown`, after its own (P2R-707).
+fn with_cors(mut answer: Response, method: &str, shown: &str) -> Response {
+    if has_cors(shown) {
+        if method == "OPTIONS" {
+            let vary = b"Access-Control-Request-Method".to_vec();
+            answer.headers.push(("Vary", vary));
+        }
+        answer
+            .headers
+            .push(("Access-Control-Allow-Origin", b"*".to_vec()));
+    }
+    answer
 }
 
 /// The answer to a CORS preflight, which Laravel gives before it routes: `asked_method` and
@@ -118,15 +164,15 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
 pub fn preflight(
     method: &str,
     target: &str,
-    asked_method: Option<&str>,
-    asked_headers: Option<&str>,
+    asked_method: Option<&[u8]>,
+    asked_headers: Option<&[u8]>,
 ) -> Option<Response> {
     let asked_method = asked_method.filter(|_| method == "OPTIONS")?;
     raw_url_decode(shown_path(path_info(target))).filter(|shown| has_cors(shown))?;
-    let vary = "Access-Control-Request-Method, Access-Control-Request-Headers";
-    let headers = [
-        ("Cache-Control", "no-cache, private"),
-        ("Access-Control-Allow-Origin", "*"),
+    let vary = b"Access-Control-Request-Method, Access-Control-Request-Headers";
+    let headers: [(&'static str, &[u8]); 7] = [
+        ("Cache-Control", b"no-cache, private"),
+        ("Access-Control-Allow-Origin", b"*"),
         ("Vary", vary),
         (
             "Access-Control-Allow-Methods",
@@ -136,12 +182,12 @@ pub fn preflight(
             "Access-Control-Allow-Headers",
             asked_headers.unwrap_or_default(),
         ),
-        ("Access-Control-Max-Age", "0"),
-        ("Content-Type", "text/html; charset=UTF-8"),
+        ("Access-Control-Max-Age", b"0"),
+        ("Content-Type", b"text/html; charset=UTF-8"),
     ];
     Some(Response {
         status: 204,
-        headers: headers.map(|(name, value)| (name, value.to_owned())).into(),
+        headers: headers.map(|(name, value)| (name, value.to_vec())).into(),
         body: String::new(),
     })
 }
@@ -192,8 +238,8 @@ pub fn message(status: u16, text: &str) -> Response {
     Response {
         status,
         headers: vec![
-            ("Cache-Control", "no-cache, private".to_owned()),
-            ("Content-Type", "application/json".to_owned()),
+            ("Cache-Control", b"no-cache, private".to_vec()),
+            ("Content-Type", b"application/json".to_vec()),
         ],
         body: format!("{{\n    \"message\": {}\n}}", json_string(text)),
     }
@@ -275,8 +321,8 @@ pub fn json_response(status: u16, value: &Json) -> Response {
     Response {
         status,
         headers: vec![
-            ("Cache-Control", "no-cache, private".to_owned()),
-            ("Content-Type", "application/json".to_owned()),
+            ("Cache-Control", b"no-cache, private".to_vec()),
+            ("Content-Type", b"application/json".to_vec()),
         ],
         body: encode(value),
     }

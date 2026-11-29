@@ -216,7 +216,8 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
 - parameter defaults that are literals, `null` (for `?T` or `T|null`), `[]` or enum
   cases, in functions, methods and constructors. A call that leaves a parameter out
   passes its default in Rust. Named arguments (`f(1, wide: true)`) convert when they
-  follow the order of the parameters.
+  follow the order of the parameters, and of a built-in function when each one names
+  the parameter at its own position (`str_replace('a', replace: 'b', subject: $s)`).
 - variables with PHP's function-wide scope. Names become snake_case, and a Rust keyword
   becomes a raw identifier (`r#type`). Strings and lists are copied on assignment, as
   in PHP.
@@ -367,7 +368,8 @@ the others are findings of the Mago analyser. In short:
 - A parameter default that is not a literal, `null`, `[]` or an enum case, a `null`
   default for a type that is not nullable, and a default before a parameter without
   one. Named arguments in another order than the parameters, a positional argument
-  after a named one, a spread argument, and a named argument of a built-in function.
+  after a named one, a spread argument, a named argument of a built-in function at
+  another position than its parameter's, and a named argument of a built-in method.
 - A function, variable or parameter named like a helper (`php_int`, `php_substr` and the
   others above), which would hide it. A shift by a count that is not a literal from 0 to
   63, and a write to a string offset.

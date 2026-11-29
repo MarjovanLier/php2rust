@@ -192,7 +192,9 @@ and the roadmap of section 10. Section 57 (named arguments of built-in
 functions) was written on 29 Nov 2026; it changes P2R-169 and the
 roadmap of section 10. Section 58 (a string class constant as a
 parameter default) was written on 29 Nov 2026; it changes P2R-168 and
-the roadmap of section 10.
+the roadmap of section 10. Section 59 (look-around in patterns without
+the `u` flag) was written on 29 Nov 2026 after ADR 0017; it changes
+P2R-60 and P2R-260.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -549,6 +551,9 @@ requirement IDs.
     gives null or `false`, so the default of `??` applies, a condition,
     `=== 1` and `=== 0` are false, and `!== 0`, `!== 1` and `!` are true;
     the `regex` crate has no such limit and gives the match.
+  - A `preg_replace` of P2R-550 past `fancy-regex`'s backtrack limit of
+    1,000,000 steps: PHP gives null past its own limits (the default of
+    `??`), and the Rust panics (ADR 0017).
   - A `preg_match` of P2R-320 where a letter of only one Unicode version
     stands right before the word: Rust's `\p{L}` follows Unicode 16.0
     with `regex-syntax` 0.8.11, which the tests build, and PHP's follows
@@ -2798,7 +2803,8 @@ those patterns; section 33 rewrites the two of them for `regex`.
   because PCRE ends the loop where that part matches empty and `regex`
   goes on; whitespace before the delimiter or among the flags, which PHP
   skips; `\Z`, `\G`, `\K`, `\Q..\E`,
-  `\p` and look-around outside the form of P2R-320, backreferences,
+  `\p` outside the form of P2R-320, look-around outside the forms of
+  P2R-320 and P2R-550, backreferences,
   `\k`, atomic groups, possessive
   quantifiers, conditionals, recursion and octal escapes; and a pattern
   that does not compile.
@@ -5799,6 +5805,52 @@ private constant of one module cannot be named from a call in another.
   default. These stop the conversion: `static::NAME`, which PHP rejects in
   a default; a constant whose value is not a string literal; and a
   constant of a class outside the input (P2R-168).
+
+## 59. Look-around in patterns without the u flag (milestone 2, slice 47)
+
+Version 3.0.3 of `StringManipulation` lowers the first letter of a
+particle with `#\bV(?=(?:an|on)\b)#`, `#\bD(?=(?:e[nrs]?|u)\b)#` and
+`#\bL(?=[ae]\b)#`. The `regex` crate has no look-around, so such a
+pattern runs on `fancy-regex` (ADR 0017), whose `BytesMode::Ascii` reads
+the subject's bytes with ASCII classes, as PCRE does without `u`. On 29
+Nov 2026 the three patterns gave PHP's results on PHP 8.3 to 8.6, which
+link PCRE2 10.49, for 1,212,480 strings, and a control run with
+Unicode's `\b` gave 300 differences (ADR 0017). A pattern without
+look-around keeps the `regex` crate, so no other output changes.
+
+- **P2R-550** The pattern of a `preg_replace` of P2R-261 MAY also hold
+  look-ahead groups `(?= )` and `(?! )` and look-behind groups `(?<= )`
+  and `(?<! )`, each with a body built from the parts that P2R-260
+  lists, with no look-around inside, and for a look-behind a body whose
+  alternatives all match one fixed number of bytes. Such a call MUST
+  convert to `php_preg_replace_around(r"..", "R", s)`, where the Rust
+  pattern is `(?i)`, `(?m)` and `(?s)` for its flags, as in P2R-260,
+  followed by the body, without `(?-u)`, which `fancy-regex` refuses.
+  The output then holds
+  `fn php_preg_replace_around(pattern: &str, replacement: &str, subject: &str) -> String`,
+  which builds `pattern` with `::fancy_regex::RegexBuilder` in
+  `::fancy_regex::BytesMode::Ascii`, replaces each match in the
+  subject's bytes with the replacement as it is, and returns
+  `String::from_utf8_lossy` of the result. The tool builds each such
+  pattern the same way with `fancy-regex` 0.20.2 when it converts. A
+  search that fails at `fancy-regex`'s backtrack limit panics (P2R-60).
+  P2R-261's other rules hold: the pattern can match no empty string, a
+  look-around counting as empty; and P2R-260's repeat rule holds. These
+  stop the conversion: a look-around inside a look-around; a look-behind
+  whose body can match two lengths; and look-around in `preg_match` and
+  `preg_replace_callback` other than by P2R-320, which still stop by
+  P2R-260.
+- **P2R-551** Output that calls `php_preg_replace_around` MUST build
+  with plain `rustc` given the `fancy-regex` crate
+  (`--extern fancy_regex=<rlib>`), as P2R-263 says for `regex`. The
+  helper names the crate only through `::fancy_regex::` paths. The tests
+  MUST build `fancy-regex` 0.20.2 from the cargo project of P2R-243, a
+  test MUST check that its lock and the tool's own `Cargo.lock` hold the
+  same `fancy-regex` version, an app's `Cargo.toml` (P2R-705) MUST name
+  `fancy-regex = "=0.20.2"` when its output calls the helper, and the
+  README MUST say that such output needs `fancy-regex = "0.20"`. A
+  function, variable or parameter named `php_preg_replace_around` stops
+  by P2R-31.
 
 ## Spec checklist
 

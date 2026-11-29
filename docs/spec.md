@@ -5532,7 +5532,8 @@ and whitespace do not matter and anything else is a stop.
 - **P2R-714** A parameter of a route's path MUST bind the controller
   method's parameter of the same name, in the path's order, whose type is
   a model of the app with the SQLite store of P2R-704, no
-  `getRouteKeyName` (P2R-480) and no observer (P2R-460), as Laravel's
+  `getRouteKeyName` (P2R-480), no observer (P2R-460) and no `SoftDeletes`,
+  whose binding also skips a row with `deleted_at` set, as Laravel's
   implicit binding does, measured on the demo app under `php -S` on PHP
   8.3 to 8.6 on 29 Nov 2026: `dispatch` reads the row with `select * from
   "<table>" where "id" = ? limit 1`, the decoded parameter bound as text,

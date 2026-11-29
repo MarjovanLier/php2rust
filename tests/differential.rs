@@ -1024,28 +1024,98 @@ fn send(
     })
 }
 
-/// An `app` fixture's PHP side: a new SQLite file, `artisan migrate`, then `php -S` on a
-/// free port with every case sent in order to that one server (P2R-610).
+/// An `app` fixture's two sides: a new SQLite file and `artisan migrate` for each, then
+/// `php -S`, and the converted app's server, on a free port with every case sent in order
+/// to that one server (P2R-610).
 fn http(fixture: &Fixture) -> Result<(), String> {
     let work = scratch(fixture);
-    let database = work.join("database.sqlite");
-    fs::write(&database, "").map_err(|err| err.to_string())?;
-    let env = [
-        ("DB_CONNECTION", "sqlite".to_owned()),
-        ("DB_DATABASE", database.display().to_string()),
-        ("APP_ENV", "testing".to_owned()),
-        ("APP_DEBUG", "false".to_owned()),
-    ];
+    let php_database = migrated(fixture, &work, "php")?;
     let in_app = |args: &[&str]| {
         let mut command = Command::new(php());
         command
             .args(php_flags())
             .args(args)
             .current_dir(&fixture.subject)
-            .envs(env.clone());
+            .envs(app_env(&php_database));
         command
     };
-    let migrate = in_app(&["artisan", "migrate", "--force"])
+    let port = free_port()?;
+    let log = fs::File::create(work.join("server.log")).map_err(|err| err.to_string())?;
+    let address = format!("127.0.0.1:{port}");
+    let mut server = in_app(&["-S", &address, "-t", "public", "public/index.php"])
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let answered = served(fixture, port, "PHP");
+    let _ = server.kill();
+    let _ = server.wait();
+    answered?;
+    // The Rust side: the converted app's server on its own migrated database.
+    let crate_dir = work.join("crate");
+    let _ = fs::remove_dir_all(&crate_dir);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_php2rust"));
+    command.arg(&fixture.subject).arg("-o").arg(&crate_dir);
+    for version in &fixture.php {
+        command.args(["--php", version]);
+    }
+    let converted = command.output().map_err(|err| err.to_string())?;
+    if !converted.status.success() {
+        return Err(format!(
+            "php2rust refuses the app (P2R-610):\n{}",
+            text(&converted.stderr)
+        ));
+    }
+    let target = root().join("target/differential-apps");
+    let build = Command::new("cargo")
+        .args(["build", "--quiet", "--bin", "app", "--manifest-path"])
+        .arg(crate_dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !build.status.success() {
+        return Err(format!(
+            "cargo cannot build the app's crate (P2R-610):\n{}",
+            text(&build.stderr)
+        ));
+    }
+    let rust_database = migrated(fixture, &work, "rust")?;
+    let port = free_port()?;
+    let log = fs::File::create(work.join("rust-server.log")).map_err(|err| err.to_string())?;
+    let mut server = Command::new(target.join("debug/app"))
+        .arg(format!("127.0.0.1:{port}"))
+        .envs(app_env(&rust_database))
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let answered = served(fixture, port, "Rust");
+    let _ = server.kill();
+    let _ = server.wait();
+    answered
+}
+
+/// The environment of an app's server on `database` (P2R-610).
+fn app_env(database: &Path) -> [(&'static str, String); 4] {
+    [
+        ("DB_CONNECTION", "sqlite".to_owned()),
+        ("DB_DATABASE", database.display().to_string()),
+        ("APP_ENV", "testing".to_owned()),
+        ("APP_DEBUG", "false".to_owned()),
+    ]
+}
+
+/// A new SQLite file `<side>.sqlite` in `work` that `artisan migrate --force` made in the
+/// app's directory (P2R-610).
+fn migrated(fixture: &Fixture, work: &Path, side: &str) -> Result<PathBuf, String> {
+    let database = work.join(format!("{side}.sqlite"));
+    fs::write(&database, "").map_err(|err| err.to_string())?;
+    let migrate = Command::new(php())
+        .args(php_flags())
+        .args(["artisan", "migrate", "--force"])
+        .current_dir(&fixture.subject)
+        .envs(app_env(&database))
         .output()
         .map_err(|err| err.to_string())?;
     if !migrate.status.success() {
@@ -1055,27 +1125,21 @@ fn http(fixture: &Fixture) -> Result<(), String> {
             text(&migrate.stderr)
         ));
     }
-    // The port is free when it is bound here; php -S takes it a moment later.
-    let port = TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|listener| listener.local_addr())
-        .map_err(|err| err.to_string())?
-        .port();
-    let log = fs::File::create(work.join("server.log")).map_err(|err| err.to_string())?;
-    let address = format!("127.0.0.1:{port}");
-    let mut server = in_app(&["-S", &address, "-t", "public", "public/index.php"])
-        .stdout(Stdio::null())
-        .stderr(log)
-        .spawn()
-        .map_err(|err| err.to_string())?;
-    let answered = served(fixture, port);
-    let _ = server.kill();
-    let _ = server.wait();
-    answered
+    Ok(database)
 }
 
-/// The cases of an `app` fixture, sent in order to the PHP server on `port` and compared
+/// A port of `127.0.0.1` that is free when it is bound here; the server takes it a moment
+/// later.
+fn free_port() -> Result<u16, String> {
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .map_err(|err| err.to_string())
+}
+
+/// The cases of an `app` fixture, sent in order to the `side` server on `port` and compared
 /// with the fixture (P2R-610).
-fn served(fixture: &Fixture, port: u16) -> Result<(), String> {
+fn served(fixture: &Fixture, port: u16, side: &str) -> Result<(), String> {
     let listening = (0..100).any(|_| {
         let up = TcpStream::connect(("127.0.0.1", port)).is_ok();
         if !up {
@@ -1084,16 +1148,18 @@ fn served(fixture: &Fixture, port: u16) -> Result<(), String> {
         up
     });
     if !listening {
-        return Err("php -S did not listen within 10 s (P2R-610)".into());
+        return Err(format!(
+            "the {side} server did not listen within 10 s (P2R-610)"
+        ));
     }
     let mut errors = Vec::new();
     for case in &fixture.cases {
         let name = case["name"].as_str().unwrap_or_default();
         let (request, expected) = exchange(name, case)?;
-        let php = send(port, &request, &expected.headers)?;
-        if php != expected {
+        let answer = send(port, &request, &expected.headers)?;
+        if answer != expected {
             errors.push(format!(
-                "case {name}: PHP gives {php:?}\n-- the fixture expects {expected:?}"
+                "case {name}: {side} gives {answer:?}\n-- the fixture expects {expected:?}"
             ));
         }
     }

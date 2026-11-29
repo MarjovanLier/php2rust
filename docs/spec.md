@@ -186,6 +186,8 @@ read gives, that PHP reads a boolean or decimal column differently per
 database driver, and that `foreignIdFor` takes its column from the
 parent's key. Section 42 (creating and finding models) was written on 16
 Oct 2026; it changes P2R-07, P2R-75, P2R-401, P2R-404, the checklist
+and the roadmap of section 10. Section 56 (`min` and `max` over ints)
+was written on 29 Nov 2026; it changes P2R-48, P2R-75, the checklist
 and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
@@ -470,7 +472,7 @@ requirement IDs.
 - **P2R-48** These built-in functions MUST convert: `count()` on a list
   (length as `i64`), `strlen()` (byte length as `i64`), `intdiv()` (integer
   division towards zero) and `fdiv()` (IEEE float division), and the
-  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32 and 34. A call to any other function not
+  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34 and 56. A call to any other function not
   declared in the file stops the conversion.
 - **P2R-49** Literals MUST convert by their PHP value and type, never by
   copying their text:
@@ -686,7 +688,7 @@ requirement IDs.
   stderr MUST equal `expected.txt`, its stdout MUST be empty, no output file
   may be created, and every file in the folder MUST be unchanged.
 - **P2R-75** Every requirement ID from P2R-07 to P2R-49 and from P2R-100 to
-  P2R-510 MUST appear in the name of at least one case or stop folder. A
+  P2R-599 MUST appear in the name of at least one case or stop folder. A
   test MUST check this from the folder names.
 - **P2R-76** One command named in the README MUST rewrite every `expected.rs`
   and `expected.txt` from the current tool output, and no fixture or golden
@@ -812,6 +814,16 @@ Each milestone gets its own requirements in this file when its work starts.
   - Dynamic PHP (`mixed`, magic methods, facades, reflection, arrays with
     values of mixed types) has no plain Rust form. Converting it needs a
     dynamic value type, which no section specifies yet.
+- **Version 3 of `StringManipulation`**, set on 29 Nov 2026 under Marjo's
+  direction of that day: a run on its `src/` stopped 14 times, so the
+  sections from 56 on convert what it adds, one form per section:
+  `min` and `max` over ints (section 56); then named arguments of
+  built-in functions, a class constant as a parameter default, and the
+  patterns that its private `regexReplace` passes on. Look-around
+  converts on the `fancy-regex` crate, which Marjo chose on that day;
+  its section follows the library's v3.0.3 tag, as does
+  `date_create_immutable_from_format`. Strings stay `String`, so input
+  that is not valid UTF-8 stays a known difference (P2R-60).
 - **Milestone 3:** test conversion, PHPUnit and Pest together, into Rust
   `#[test]` functions with the standard assert macros. Needs milestone 2
   (PHPUnit tests are classes, Pest tests are closures).
@@ -5719,6 +5731,26 @@ and whitespace do not matter and anything else is a stop.
   another column stops with `orderBy converts only of the column id
   (P2R-719)`.
 
+## 56. min and max over ints (milestone 2, slice 44)
+
+Version 3 of `StringManipulation` checks the time parts of a date with
+`min($hour, $minute, $second)` and
+`max($hour - 23, $minute - 59, $second - 59)`. PHP 8.3 to 8.6 give an
+`int` for ints, and for an int and a float that compare equal they give
+the first argument with its own type (`max(2, 2.0)` is `int(2)`,
+`max(1, 2.0)` is `float(2)`), measured on 29 Nov 2026. This section
+converts the int form only.
+
+- **P2R-520** `min(a, b, ..)` and `max(a, b, ..)` with two or more
+  positional arguments, each of type `int`, MUST convert to
+  `a.min(b)` and `a.max(b)`, chained left to right for more arguments
+  (`a.min(b).min(c)`), of type `i64`. Rust evaluates the receiver before
+  the argument, so the arguments run in PHP's order. A receiver made only
+  of literals gets `_i64` (P2R-49). These stop the conversion: one
+  argument, which PHP reads as an array; an argument of another type, a
+  float included; a value that may be null or is a union (P2R-106,
+  P2R-232); and a named or spread argument (P2R-169).
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems
@@ -5727,7 +5759,7 @@ and whitespace do not matter and anything else is a stop.
   takes its element type from the same variable or the declared type it
   flows into (P2R-21); a file of only functions becomes a library (P2R-33).
 - [x] Every requirement is testable: P2R-07 to P2R-49 and P2R-100 to
-  P2R-510 by case and stop folders (P2R-75 enforces this), P2R-01 to P2R-06
+  P2R-599 by case and stop folders (P2R-75 enforces this), P2R-01 to P2R-06
   by error folders and tests, P2R-50 to P2R-52 by P2R-71, the rest by CI or
   a file in the
   repository. Stated review concerns (P2R-05 partial write, P2R-72 case

@@ -243,7 +243,8 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   `"Hi {$name}"`) from string and int values, and `echo` of string and int values.
 - lists: the literal `[a, b]`, the empty list `[]`, append (`$a[] = x`) and read
   (`$a[$i]`). A read of a string offset (`$s[$i]`) gives that byte as a string.
-- the built-in functions `count()`, `strlen()`, `intdiv()`, `fdiv()`, `ctype_digit()`,
+- the built-in functions `count()`, `strlen()`, `intdiv()`, `fdiv()`, `min()` and
+  `max()` of two or more ints, `ctype_digit()`,
   `str_starts_with()`, `str_ends_with()`, `str_contains()`, `substr()`,
   `in_array($v, [...], true)` on a list literal, `trim()`, `ltrim()` and `rtrim()` with
   one argument or with a character list (`'a..z'` ranges as PHP reads them),
@@ -708,7 +709,7 @@ PHP2RUST_PHP=/opt/homebrew/opt/php@8.3/bin/php cargo test --test folders cases
 ```
  Each folder under
 `tests/cases`, `tests/stops` and `tests/errors` is one test, and `cargo test` also checks
-that each requirement from P2R-07 to P2R-49 and from P2R-100 to P2R-510 starts the name of
+that each requirement from P2R-07 to P2R-49 and from P2R-100 to P2R-599 starts the name of
 a case or stop folder.
 The crate has no library target, so `cargo test --bins` runs only the unit tests.
 To run one kind of folder, or only the folders whose name holds some text:

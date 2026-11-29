@@ -835,10 +835,14 @@ mod tests {
         assert_eq!(json_string("\"\n\t\u{1}"), "\"\\\"\\n\\t\\u0001\"");
     }
 
+    use super::http::{
+        Input, Json, Request, ServerError, decode_json, encode, float_string, json_object,
+        json_response, parse_str,
+    };
+
     /// The answers of the demo app's `JsonResponse` and resources, as measured (P2R-709).
     #[test]
     fn answers_are_encoded_as_json_encode_writes_them() {
-        use super::http::{Json, encode, json_object, json_response};
         let text = |text: &str| Json::Text(text.to_owned());
         let task = Json::Object(vec![
             ("id".to_owned(), Json::Int(1)),
@@ -880,5 +884,449 @@ mod tests {
                 "{\"id\":7,\"title\":\"a\",\"done\":true,\"hours\":null}"
             )
         );
+    }
+
+    fn json(body: &str) -> Request {
+        Request::new("POST", "/api/reads", "application/json", body.as_bytes())
+    }
+
+    /// The typed reads of one JSON value under `v`: has, string, integer (8.3 and 8.4),
+    /// boolean.
+    fn reads(
+        value: &str,
+    ) -> (
+        bool,
+        Result<String, ServerError>,
+        Result<i64, ServerError>,
+        bool,
+    ) {
+        let request = json(&format!("{{\"v\":{value}}}"));
+        (
+            request.has("v"),
+            request.string("v"),
+            request.integer("v", false),
+            request.boolean("v"),
+        )
+    }
+
+    /// Each row was measured with a probe route on a copy of the demo app under PHP 8.5.13
+    /// on 28 Nov 2026 (P2R-708).
+    #[test]
+    fn typed_reads_give_what_laravel_gave() {
+        let s = |text: &str| Ok(text.to_owned());
+        for (value, string, integer, boolean) in [
+            ("\"5\"", s("5"), Ok(5), false),
+            ("\" 5 \"", s("5"), Ok(5), false),
+            ("\"5abc\"", s("5abc"), Ok(5), false),
+            ("\"abc\"", s("abc"), Ok(0), false),
+            ("\"\"", s(""), Ok(0), false),
+            ("\"  \"", s(""), Ok(0), false),
+            ("true", s("1"), Ok(1), true),
+            ("false", s(""), Ok(0), false),
+            ("null", s(""), Ok(0), false),
+            ("5", s("5"), Ok(5), false),
+            ("0", s("0"), Ok(0), false),
+            ("5.7", s("5.7"), Ok(5), false),
+            ("-3", s("-3"), Ok(-3), false),
+            ("\"yes\"", s("yes"), Ok(0), true),
+            ("\"on\"", s("on"), Ok(0), true),
+            ("\"no\"", s("no"), Ok(0), false),
+            ("\"1\"", s("1"), Ok(1), true),
+            ("\"true\"", s("true"), Ok(0), true),
+            ("\"\u{e9}\"", s("\u{e9}"), Ok(0), false),
+            (
+                "9223372036854775807",
+                s("9223372036854775807"),
+                Ok(i64::MAX),
+                false,
+            ),
+            ("1e3", s("1000"), Ok(1000), false),
+        ] {
+            assert_eq!(reads(value), (true, string, integer, boolean), "{value}");
+        }
+        for value in ["[1,2]", "{\"a\":1}"] {
+            assert_eq!(reads(value).1, Err(ServerError), "{value}");
+        }
+        let missing = json("{}");
+        assert_eq!(
+            (
+                missing.has("v"),
+                missing.string("v"),
+                missing.integer("v", true)
+            ),
+            (false, Ok(String::new()), Ok(0))
+        );
+    }
+
+    /// PHP 8.3 and 8.4 wrap a float outside the int range; 8.5 and 8.6 answer 500.
+    #[test]
+    fn an_integer_read_of_a_large_float_depends_on_the_version() {
+        let big = json("{\"v\":9223372036854775808,\"w\":1e20}");
+        assert_eq!(big.integer("v", false), Ok(i64::MIN));
+        assert_eq!(big.integer("w", false), Ok(7_766_279_631_452_241_920));
+        assert_eq!(big.integer("v", true), Err(ServerError));
+        assert_eq!(big.string("v"), Ok("9.2233720368548E+18".to_owned()));
+        assert_eq!(big.string("w"), Ok("1.0E+20".to_owned()));
+    }
+
+    #[test]
+    fn floats_are_written_as_php_casts_them() {
+        for (value, text) in [
+            (1e13, "10000000000000"),
+            (1e14, "1.0E+14"),
+            (99_999_999_999_999.0, "99999999999999"),
+            (123_456_789_012_345.0, "1.2345678901234E+14"),
+            (0.0001, "0.0001"),
+            (0.00001, "1.0E-5"),
+            (1.5e-5, "1.5E-5"),
+            (-0.0, "-0"),
+            (0.1 + 0.2, "0.3"),
+            (1.0 / 3.0, "0.33333333333333"),
+            (5.0, "5"),
+            (2.5, "2.5"),
+            (1e100, "1.0E+100"),
+            (9_007_199_254_740_993.0, "9.007199254741E+15"),
+            (0.000_123_456_789_012_345, "0.00012345678901234"),
+        ] {
+            assert_eq!(float_string(value), text, "{value}");
+        }
+    }
+
+    /// The input after Laravel's middleware, as the probe route's `$request->all()` gave it.
+    #[test]
+    fn input_is_read_and_cleaned_as_laravel_reads_it() {
+        // The query ends at a fragment, as PHP 8.3 to 8.6 read it on the probe route.
+        for (target, x) in [
+            ("/x?x=1", Some("1")),
+            ("/x#frag?x=1", None),
+            ("/x?x=1#frag", Some("1")),
+            ("/x?#x=1", None),
+            ("/x?x=1?y=2", Some("1?y=2")),
+            ("/x?x=1%23frag", Some("1#frag")),
+            ("http://x/x?x=1#frag", Some("1")),
+        ] {
+            let request = Request::new("GET", target, "", b"");
+            let read = request.has("x").then(|| request.string("x"));
+            assert_eq!(read, x.map(|x| Ok(x.to_owned())), "{target}");
+        }
+        let text = |text: &str| Input::Text(text.to_owned());
+        let form = |body: &str| {
+            Request::new(
+                "POST",
+                "/x",
+                "application/x-www-form-urlencoded",
+                body.as_bytes(),
+            )
+        };
+        let request = form("a.b=1&c+d=2&e[f]=3&e[g]=4&h[]=5&h[]=6&i=7&i=8&j&k=&%20l=9");
+        assert_eq!(request.string("a_b"), Ok("1".to_owned()));
+        assert_eq!(request.string("c_d"), Ok("2".to_owned()));
+        assert_eq!(request.string("i"), Ok("8".to_owned()));
+        assert!(request.has("j") && request.has("k") && request.has("l"));
+        assert_eq!(request.string("e"), Err(ServerError));
+        assert_eq!(request.integer("h", false), Ok(1));
+        assert_eq!(
+            parse_str(b"e[f]=3&e[g]=4&h[]=5&h[]=6"),
+            vec![
+                (
+                    "e".to_owned(),
+                    Input::Array(vec![
+                        ("f".to_owned(), text("3")),
+                        ("g".to_owned(), text("4"))
+                    ])
+                ),
+                (
+                    "h".to_owned(),
+                    Input::Array(vec![
+                        ("0".to_owned(), text("5")),
+                        ("1".to_owned(), text("6"))
+                    ])
+                ),
+            ]
+        );
+        let request = form("password=%20x%20&name=%20y%20");
+        assert_eq!(request.string("password"), Ok(" x ".to_owned()));
+        assert_eq!(request.string("name"), Ok("y".to_owned()));
+        let request = form("u=%C2%A0x%E2%80%83&w=%E2%80%8Bq%EF%BB%BF&z=%E3%80%80r");
+        for (key, value) in [("u", "x"), ("w", "q"), ("z", "r")] {
+            assert_eq!(request.string(key), Ok(value.to_owned()), "{key}");
+        }
+        // PHP's `\s` with `u` also takes NEL, U+1680, U+2028, U+2029 and a form feed.
+        let request = form("a=%C2%85x&b=%E1%9A%80x&c=%E2%80%A8x&d=%E2%80%A9x&e=%0Cx&f=%C2%85");
+        for key in ["a", "b", "c", "d", "e"] {
+            assert_eq!(request.string(key), Ok("x".to_owned()), "{key}");
+        }
+        assert!(request.has("f") && request.string("f") == Ok(String::new()));
+        // PHP's caps, as measured: 1000 pairs, and a key nested 64 levels deep but not 65.
+        let many: Vec<String> = (0..1001).map(|at| format!("k{at}={at}")).collect();
+        let request = form(&many.join("&"));
+        assert!(request.has("k999") && !request.has("k1000"));
+        let deep = |name: &str, levels: usize| format!("{name}{}=1", "[x]".repeat(levels));
+        let request = form(&format!("{}&{}&c=3", deep("a", 64), deep("b", 65)));
+        assert!(request.has("a") && !request.has("b") && request.has("c"));
+        let get = Request::new("GET", "/x?a.b=1&q=%20s%20", "", b"");
+        assert_eq!(get.string("q"), Ok("s".to_owned()));
+        let both = Request::new(
+            "POST",
+            "/x?q=query&r=2",
+            "application/json",
+            b"{\"q\":\"body\"}",
+        );
+        assert_eq!(
+            (both.string("q"), both.string("r")),
+            (Ok("body".to_owned()), Ok("2".to_owned()))
+        );
+        let patch = Request::new(
+            "PATCH",
+            "/x",
+            "application/x-www-form-urlencoded",
+            b"q=%20p%20",
+        );
+        assert_eq!(patch.string("q"), Ok("p".to_owned()));
+        for body in ["5", "[1,2]"] {
+            assert!(json(body).has("0"), "{body}");
+        }
+        for body in ["null", "   ", "{\"s\":\"\\ud800\"}", "{v:"] {
+            assert!(!json(body).has("s") && !json(body).has("v"), "{body}");
+        }
+        let nested = json("{\"a\":1,\"a\":2,\"b\":{\"c\":\" d \",\"e\":\"\"}}");
+        assert_eq!(nested.integer("a", false), Ok(2));
+        assert_eq!(
+            decode_json("{\"big\":12345678901234567890,\"neg0\":-0,\"e\":1E2}"),
+            Some(Input::Array(vec![
+                ("big".to_owned(), Input::Float(12_345_678_901_234_567_890.0)),
+                ("neg0".to_owned(), Input::Int(0)),
+                ("e".to_owned(), Input::Float(100.0)),
+            ]))
+        );
+        assert!(
+            Request::new(
+                "POST",
+                "/x",
+                "application/json; charset=utf-8",
+                b"{\"a\":1}"
+            )
+            .has("a")
+        );
+        assert!(Request::new("POST", "/x", "application/vnd.api+json", b"{\"a\":1}").has("a"));
+        assert!(!Request::new("POST", "/x", "", b"{\"a\":1}").has("a"));
+    }
+
+    /// A multipart body, as curl's `-F` sent it and the probe route's `$request->all()` and
+    /// reads gave it (P2R-708).
+    #[test]
+    fn multipart_fields_read_like_a_form_and_files_count_for_has() {
+        let body = |parts: &[(&str, &str, Option<&str>)]| {
+            let mut text = String::new();
+            for (name, value, file) in parts {
+                let file = file.map_or(String::new(), |file| format!("; filename=\"{file}\""));
+                text.push_str(&format!(
+                    "--XX\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\nContent-Type: text/plain\r\n\r\n{value}\r\n"
+                ));
+            }
+            text.push_str("--XX--\r\n");
+            text
+        };
+        let send = |parts: &[(&str, &str, Option<&str>)], target: &str| {
+            Request::new(
+                "POST",
+                target,
+                "multipart/form-data; boundary=XX",
+                body(parts).as_bytes(),
+            )
+        };
+        let fields = send(
+            &[
+                ("v", " 5 ", None),
+                ("a[b]", "x", None),
+                ("a[c]", "y", None),
+                ("e", "", None),
+            ],
+            "/x",
+        );
+        assert_eq!(fields.string("v"), Ok("5".to_owned()));
+        assert_eq!(fields.integer("v", false), Ok(5));
+        assert!(fields.has("e") && fields.string("e") == Ok(String::new()));
+        assert_eq!(
+            fields.string("a"),
+            Err(ServerError),
+            "a nested key is an array"
+        );
+        let file = send(&[("v", "hello", Some("up.txt"))], "/x");
+        assert!(file.has("v"));
+        assert_eq!(
+            (
+                file.string("v"),
+                file.integer("v", false),
+                file.boolean("v")
+            ),
+            (Ok(String::new()), Ok(0), false)
+        );
+        let over_query = send(&[("v", "body", None)], "/x?v=query&w=2");
+        assert_eq!(over_query.string("v"), Ok("body".to_owned()));
+        assert_eq!(over_query.string("w"), Ok("2".to_owned()));
+    }
+
+    /// Raw multipart bodies, as PHP parsed them on the probe route (P2R-708).
+    #[test]
+    fn raw_multipart_bodies_parse_as_php_parses_them() {
+        let send = |content_type: &str, body: &[u8]| Request::new("POST", "/x", content_type, body);
+        let raw = |body: &[u8]| send("multipart/form-data; boundary=XX", body);
+        let field = |request: &Request, key: &str| request.string(key).unwrap_or_default();
+        let part = |disposition: &str, content: &str| {
+            format!("--XX\r\nContent-Disposition: {disposition}\r\n\r\n{content}\r\n")
+        };
+        let body = |parts: &[String]| format!("{}--XX--\r\n", parts.concat());
+        let request = raw(body(&[part("form-data; name=\"a\"", "x--XXy")]).as_bytes());
+        assert_eq!(field(&request, "a"), "x--XXy");
+        let request = raw(body(&[part("form-data; name=\"a\"", "x\r\n--XXjunk\r\ny")]).as_bytes());
+        assert_eq!(field(&request, "a"), "x");
+        let request = raw(b"--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--XX\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2");
+        assert_eq!(
+            (field(&request, "a"), field(&request, "b")),
+            ("1".to_owned(), "2".to_owned())
+        );
+        let request = raw(b"--XX\nContent-Disposition: form-data; name=\"a\"\n\n1\n--XX--\n");
+        assert_eq!(field(&request, "a"), "1");
+        for (disposition, key) in [
+            ("form-data; name=\"a;b\"", "a;b"),
+            ("form-data; name=\"a\\\"b\"", "a\"b"),
+            ("form-data; name=\"a\"; name=\"b\"", "b"),
+            ("form-data; name=a", "a"),
+        ] {
+            let request = raw(body(&[part(disposition, "1")]).as_bytes());
+            assert_eq!(field(&request, key), "1", "{disposition}");
+        }
+        let request =
+            raw(body(&[part("form-data; filename=\"f.txt\"; name=\"a\"", "1")]).as_bytes());
+        assert!(request.has("a") && field(&request, "a").is_empty());
+        let request = raw(body(&[part("form-data; name=\"a\"; filename=\"\"", "")]).as_bytes());
+        assert!(!request.has("a"));
+        let request =
+            raw(b"--XX  \r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--XX--");
+        assert!(!request.has("a"));
+        let request = raw(format!(
+            "preamble\r\n{}",
+            body(&[part("form-data; name=\"a\"", "1")])
+        )
+        .as_bytes());
+        assert_eq!(field(&request, "a"), "1");
+        let request = raw(b"--XX\r\nContent-Type: text/plain\r\n\r\n1\r\n--XX--\r\n");
+        assert!(!request.has("a"));
+        let request = send(
+            "multipart/form-data; boundary=\"XX\"",
+            body(&[part("form-data; name=\"a\"", "1")]).as_bytes(),
+        );
+        assert_eq!(field(&request, "a"), "1");
+        for (disposition, key) in [
+            ("form-data; name='a'", "a"),
+            ("form-data; name='a\"b;c'", "a\"b;c"),
+            ("form-data; name='a\\'b'", "a'b"),
+            ("form-data; name=\"a\\\\b\"", "a\\b"),
+            ("form-data; name=\"a\\nb\"", "a\\nb"),
+            ("form-data; name=a b", "a"),
+            ("form-data; NAME=\"a\"", "a"),
+            ("attachment; name=\"a\"", "a"),
+            ("form-data; name=\"a", "a"),
+            ("form-data; name=a\\\\b", "a\\b"),
+            ("form-data; name=a\\nb", "a\\nb"),
+            ("form-data; name=a\"b;c\"", "a\"b;c\""),
+            ("form-data; name=\"a\"b", "a"),
+            ("form-data; name= \"a\"", "a"),
+            ("form-data;name=\"a\"", "a"),
+            ("form-data;\r\n name=\"a\"", "a"),
+            ("form-data;\r\n\tname=\"a\"", "a"),
+            ("form-data;\r\nname=\"a\"", "a"),
+            ("form-data;\r\n name=\"a:b\"", "a:b"),
+            (
+                "form-data; name=\"a\"\r\nContent-Disposition: form-data; name=\"b\"",
+                "a",
+            ),
+        ] {
+            let request = raw(body(&[part(disposition, "1")]).as_bytes());
+            assert_eq!(field(&request, key), "1", "{disposition}");
+        }
+        for (content_type, read) in [
+            ("multipart/form-data; boundary='XX'", false),
+            ("multipart/form-data; boundary=XX; charset=utf-8", true),
+            ("multipart/form-data; boundary=XX, x", true),
+            ("multipart/form-data; BOUNDARY=XX", true),
+            ("multipart/form-data; boundary=YY; boundary=XX", false),
+            ("multipart/form-data; boundary=XX; boundary=YY", true),
+            ("multipart/form-data; boundary=XX y", false),
+            ("multipart/form-data", false),
+        ] {
+            let request = send(
+                content_type,
+                body(&[part("form-data; name=\"a\"", "1")]).as_bytes(),
+            );
+            assert_eq!(request.has("a"), read, "{content_type}");
+        }
+        let named = part("form-data; name=\"a\"", "1");
+        let request = raw(body(&[named.replace("--XX\r\n", "--XX\r\njunk\r\n")]).as_bytes());
+        assert_eq!(field(&request, "a"), "1");
+        // PHP reads a part after the closing line too.
+        let request = raw(format!("--XX--\r\n{}", body(&[named])).as_bytes());
+        assert_eq!(field(&request, "a"), "1");
+    }
+
+    /// PHP's limits on a multipart body at their defaults, as PHP 8.3 to 8.6 applied them
+    /// on the probe route (P2R-708).
+    #[test]
+    fn multipart_limits_skip_or_end_as_in_php() {
+        let raw = |parts: &[String]| {
+            let body = format!("{}--XX--\r\n", parts.concat());
+            let content_type = "multipart/form-data; boundary=XX";
+            Request::new("POST", "/x", content_type, body.as_bytes())
+        };
+        let part = |disposition: &str| {
+            format!("--XX\r\nContent-Disposition: form-data{disposition}\r\n\r\n1\r\n")
+        };
+        let field = |name: &str| part(&format!("; name=\"{name}\""));
+        let upload =
+            |name: &str, file: &str| part(&format!("; name=\"{name}\"; filename=\"{file}\""));
+        let fields = |count: usize| (0..count).map(|at| field(&format!("k{at}")));
+        let files = |count: usize, file: &str| -> Vec<String> {
+            (0..count)
+                .map(|at| upload(&format!("f{at}"), file))
+                .collect()
+        };
+        // The 21st file and the 1001st field are skipped, and the reading goes on.
+        let request = raw(&[files(21, "x"), vec![field("after")]].concat());
+        assert!(request.has("f19") && !request.has("f20") && request.has("after"));
+        let request = raw(&fields(1001).chain([upload("f", "x")]).collect::<Vec<_>>());
+        assert!(request.has("k999") && !request.has("k1000") && request.has("f"));
+        // The reading ends after 1020 parts; a skipped file and an empty file name count.
+        for file in ["x", ""] {
+            let request = raw(&files(30, file)
+                .into_iter()
+                .chain(fields(1000))
+                .collect::<Vec<_>>());
+            assert!(request.has("k989") && !request.has("k990"), "{file}");
+        }
+        // A part without a `Content-Disposition` does not count.
+        let bare = "--XX\r\nX: y\r\n\r\n1\r\n".to_owned();
+        let request = raw(&[vec![bare; 1100], vec![field("b")]].concat());
+        assert!(request.has("b"));
+        // An empty file name is no upload; a file of an empty name is one.
+        let request = raw(&[files(21, ""), vec![upload("g", "x")]].concat());
+        assert!(request.has("g") && !request.has("f0"));
+        let request = raw(&[vec![upload("", "x"); 20], vec![upload("g", "x")]].concat());
+        assert!(!request.has("g"));
+        // A part with neither a name nor a file name ends the reading.
+        for disposition in ["", "; name", "; name =\"c\""] {
+            let request = raw(&[field("a"), part(disposition), field("b")]);
+            assert!(request.has("a") && !request.has("b"), "{disposition}");
+        }
+        // A space before the colon is another header, so the part is skipped.
+        let spaced = field("a").replace("Disposition:", "Disposition :");
+        let request = raw(&[spaced, field("b")]);
+        assert!(!request.has("a") && request.has("b"));
+        // A file without a name takes the next number, an empty file name included.
+        let nameless = part("; filename=\"x\"");
+        let request = raw(&[nameless.clone(), upload("f", "x"), nameless.clone()]);
+        assert!(request.has("0") && request.has("f") && request.has("1") && !request.has("2"));
+        let request = raw(&[part("; filename=\"\""), nameless]);
+        assert!(!request.has("0") && request.has("1"));
     }
 }

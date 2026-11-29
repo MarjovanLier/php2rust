@@ -93,6 +93,10 @@ impl ClassInfo {
 pub(super) struct MethodInfo {
     /// The lowercase PHP name: PHP method names ignore letter case (P2R-131).
     pub(super) key: Vec<u8>,
+    /// The PHP name as written, which a route of an app names exactly (P2R-711).
+    pub(super) php_name: Vec<u8>,
+    /// True for a method without `private` or `protected` (P2R-711).
+    pub(super) public: bool,
     /// The parameters without `$this`.
     pub(super) signature: Signature,
     /// `Mut` for a method that changes its object, `&mut self` (P2R-143).
@@ -1521,8 +1525,12 @@ impl Converter<'_> {
                 declared.as_ref(),
             );
             if let (Some(returns), true) = (returns, converted) {
+                let form = MemberForm::of_method(method, self.analysed(method).resolved);
+                let hidden = [ModifierKind::Private, ModifierKind::Protected];
                 methods.push(MethodInfo {
                     key,
+                    php_name: method.name.value.to_vec(),
+                    public: form.first(&hidden).is_none(),
                     signature: Signature {
                         rust_name,
                         parameters,

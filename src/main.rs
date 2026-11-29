@@ -147,11 +147,8 @@ fn convert_directory(
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
-    written_crate(
-        output,
-        &shown,
-        convert::convert_crate(inputs, included, migrations, targets, false),
-    )
+    let converted = convert::convert_crate(inputs, included, migrations, targets, (false, &[]));
+    written_crate(output, &shown, converted.map(|(files, _)| files))
 }
 
 /// The files at the paths `relative` below `input`, each named by its path's parts and
@@ -290,17 +287,20 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             source: file.source,
         })
         .partition(|file| file.name == "routes/api.php");
-    let mut problems = convert::app::read(read);
+    let (mut problems, middleware) = convert::app::read(read);
     let table = match routes.into_iter().next() {
-        Some(file) => convert::app::route_table(file).unwrap_or_else(|lines| {
-            problems.push_str(&lines);
-            String::new()
-        }),
+        Some(file) => match convert::app::route_table(file) {
+            Ok(table) => Some(table),
+            Err(lines) => {
+                problems.push_str(&lines);
+                None
+            }
+        },
         None => {
             problems.push_str(&format!(
                 "{shown}: the app holds no routes/api.php, which bootstrap/app.php names (P2R-706)\n"
             ));
-            String::new()
+            None
         }
     };
     for path in &stray {
@@ -321,19 +321,31 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
-    let crate_files =
-        convert::convert_crate(inputs, included, migrations, targets, true).and_then(|files| {
-            convert::app::with_modules(files, &table).ok_or_else(|| {
-                Failure::Refused(format!(
-                    "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"
-                ))
-            })
+    let routes = table
+        .as_ref()
+        .map_or(&[][..], |table| table.routes.as_slice());
+    let converted = convert::convert_crate(inputs, included, migrations, targets, (true, routes));
+    if let (true, Some(table), Ok((files, calls))) = (problems.is_empty(), &table, &converted) {
+        // The routes and the middleware count once the rest of the app converts (P2R-711).
+        let refused: Vec<usize> = (0..calls.len()).filter(|&at| calls[at].is_none()).collect();
+        if !refused.is_empty() || !middleware.is_empty() {
+            eprint!("{middleware}{}", table.stops(&refused));
+            return ExitCode::from(1);
+        }
+        let calls: Vec<String> = calls.iter().flatten().cloned().collect();
+        let modules = convert::app::with_modules(files.clone(), &table.with_dispatch(&calls));
+        let modules = modules.ok_or_else(|| {
+            Failure::Refused(format!(
+                "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"
+            ))
         });
+        return written_crate(&output, &shown, modules);
+    }
     if problems.is_empty() {
-        return written_crate(&output, &shown, crate_files);
+        return written_crate(&output, &shown, converted.map(|(files, _)| files));
     }
     eprint!("{problems}");
-    match crate_files {
+    match converted {
         Err(Failure::Invalid(text)) => {
             eprint!("{text}");
             ExitCode::from(2)

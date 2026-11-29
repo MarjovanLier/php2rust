@@ -108,14 +108,64 @@ pub fn with_modules(
     Some(files)
 }
 
-/// `routes/api.php` in the form of P2R-706, as the text of the module `routes`; or its
-/// problem lines.
-pub fn route_table(file: ReadFile) -> Result<String, String> {
+/// The controller method a route names: its class resolved and in lower case, the method as
+/// written, and whether its path has a parameter (P2R-711).
+pub struct Route {
+    pub class: String,
+    pub method: String,
+    pub parameter: bool,
+}
+
+/// `routes/api.php` read in the form of P2R-706.
+pub struct RouteTable {
+    /// The text of the module `routes`.
+    pub text: String,
+    pub routes: Vec<Route>,
+    shown: String,
+    parsed: File,
+    /// The span of each route's `[`, where a stop of P2R-711 points.
+    arrays: Vec<(u32, u32)>,
+}
+
+impl RouteTable {
+    /// The stop lines of P2R-711 for the routes at the indexes `refused`.
+    pub fn stops(&self, refused: &[usize]) -> String {
+        let problems = refused
+            .iter()
+            .map(|&index| Problem {
+                file: self.parsed.id,
+                start: self.arrays[index].0,
+                end: self.arrays[index].1,
+                origin: Origin::Tool,
+                message: "this route converts only to a public method without parameters that returns JsonResponse, of a class of the app (P2R-711)".to_owned(),
+            })
+            .collect();
+        problem::render_files(&[(self.shown.as_str(), &self.parsed)], problems)
+    }
+
+    /// The text of the module `routes` with `dispatch`, given the Rust call of each route.
+    pub fn with_dispatch(&self, calls: &[String]) -> String {
+        let arms: Vec<String> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| format!("        {index} => {call},"))
+            .collect();
+        format!(
+            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711).\npub fn dispatch(route: usize) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n",
+            self.text,
+            arms.join("\n")
+        )
+    }
+}
+
+/// `routes/api.php` in the form of P2R-706; or its problem lines.
+pub fn route_table(file: ReadFile) -> Result<RouteTable, String> {
     let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
     let tokens = tokens(&parsed);
     let mut cursor = Cursor {
         tokens: &tokens,
         at: 0,
+        marks: Vec::new(),
     };
     match routes(&mut cursor) {
         Ok(routes) => {
@@ -131,11 +181,31 @@ pub fn route_table(file: ReadFile) -> Result<String, String> {
                     )
                 })
                 .collect();
-            Ok(format!(
+            let text = format!(
                 "//! The routes of routes/api.php under the prefix api, in their order (P2R-706).\n\n/// Each route's method, path, controller class and controller method.\npub const ROUTES: [(&str, &str, &str, &str); {}] = [\n{}\n];\n",
                 routes.len(),
                 entries.join("\n")
-            ))
+            );
+            let arrays = cursor
+                .marks
+                .iter()
+                .map(|&at| (tokens[at].start, tokens[at].end))
+                .collect();
+            let routes = routes
+                .into_iter()
+                .map(|(_, path, class, method)| Route {
+                    class,
+                    method,
+                    parameter: path.contains('{'),
+                })
+                .collect();
+            Ok(RouteTable {
+                text,
+                routes,
+                shown: file.shown,
+                parsed,
+                arrays,
+            })
         }
         Err(at) => {
             let (start, end) = tokens
@@ -199,7 +269,9 @@ fn routes(cursor: &mut Cursor<'_>) -> Result<Vec<(String, String, String, String
         if found.iter().any(|(v, p, _, _)| *v == verb && *p == full) {
             return Err(path_at);
         }
-        cursor.expect_all(", [")?;
+        cursor.expect(",")?;
+        cursor.marks.push(cursor.at);
+        cursor.expect("[")?;
         let class = cursor.class(&uses)?;
         cursor.expect_all(":: class ,")?;
         let method = single_quoted(cursor)?;
@@ -243,10 +315,12 @@ pub struct ReadFile {
     pub source: Vec<u8>,
 }
 
-/// The problem lines of the read files, in the order given; empty when every file is in
-/// its form.
-pub fn read(files: Vec<ReadFile>) -> String {
+/// The problem lines of the read files, in the order given, empty when every file is in its
+/// form; and the stop line of each middleware that `bootstrap/app.php` appends, which
+/// counts only once the rest of the app converts (P2R-711).
+pub fn read(files: Vec<ReadFile>) -> (String, String) {
     let mut text = String::new();
+    let mut middleware = String::new();
     for file in files {
         let reader: fn(&mut Cursor<'_>) -> Result<(), usize> = match file.name.as_str() {
             "bootstrap/app.php" => bootstrap,
@@ -267,6 +341,7 @@ pub fn read(files: Vec<ReadFile>) -> String {
         let mut cursor = Cursor {
             tokens: &tokens,
             at: 0,
+            marks: Vec::new(),
         };
         if let Err(at) = reader(&mut cursor) {
             let (start, end) = tokens
@@ -283,9 +358,26 @@ pub fn read(files: Vec<ReadFile>) -> String {
                 &[(file.shown.as_str(), &parsed)],
                 vec![problem],
             ));
+        } else if !cursor.marks.is_empty() {
+            let problems = cursor
+                .marks
+                .iter()
+                .map(|&at| Problem {
+                    file: parsed.id,
+                    start: tokens[at].start,
+                    end: tokens[at].end,
+                    origin: Origin::Tool,
+                    message: "a middleware of bootstrap/app.php does not convert yet (P2R-711)"
+                        .to_owned(),
+                })
+                .collect();
+            middleware.push_str(&problem::render_files(
+                &[(file.shown.as_str(), &parsed)],
+                problems,
+            ));
         }
     }
-    text
+    (text, middleware)
 }
 
 struct Token {
@@ -321,6 +413,8 @@ fn tokens(file: &File) -> Vec<Token> {
 struct Cursor<'t> {
     tokens: &'t [Token],
     at: usize,
+    /// The tokens a reader marks for a later stop: a route's `[`, a middleware's class.
+    marks: Vec<usize>,
 }
 
 impl Cursor<'_> {
@@ -441,6 +535,7 @@ fn bootstrap(cursor: &mut Cursor<'_>) -> Result<(), usize> {
         expect_variable(cursor, &middleware)?;
         cursor.expect_all("-> api ( append : [")?;
         loop {
+            cursor.marks.push(cursor.at);
             cursor.class(&uses)?;
             cursor.expect_all(":: class")?;
             if !cursor.eat(",") || cursor.peek() == Some("]") {
@@ -821,6 +916,46 @@ mod tests {
             assert_eq!(answer.body, "{\n    \"message\": \"Malformed URL.\"\n}");
             assert_eq!(header(&answer, "Access-Control-Allow-Origin"), None);
         }
+    }
+
+    /// P2R-706 and P2R-711: each statement's entry under `api`, and what dispatch reads.
+    #[test]
+    fn the_route_table_keeps_each_route_in_order() {
+        let source = "<?php\n\nuse App\\Http\\Controllers\\TaskController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/projects', [\\App\\Http\\Controllers\\ProjectController::class, 'index']);\nRoute::patch('/tasks/{task}', [TaskController::class, 'update'],);\n";
+        let file = super::ReadFile {
+            shown: "routes/api.php".to_owned(),
+            name: "routes/api.php".to_owned(),
+            source: source.as_bytes().to_vec(),
+        };
+        let table = super::route_table(file).unwrap_or_else(|lines| panic!("{lines}"));
+        assert!(
+            table
+                .text
+                .contains("pub const ROUTES: [(&str, &str, &str, &str); 2] = [")
+        );
+        assert!(table.text.contains("    (\"PATCH\", \"api/tasks/{task}\", \"app\\\\http\\\\controllers\\\\taskcontroller\", \"update\"),"), "{}", table.text);
+        let read: Vec<(&str, &str, bool)> = table
+            .routes
+            .iter()
+            .map(|route| (route.class.as_str(), route.method.as_str(), route.parameter))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("app\\http\\controllers\\projectcontroller", "index", false),
+                ("app\\http\\controllers\\taskcontroller", "update", true),
+            ]
+        );
+        let stops = table.stops(&[1]);
+        assert!(
+            stops.starts_with("routes/api.php:7:31: this route converts only"),
+            "{stops}"
+        );
+        let module = table.with_dispatch(&["a()".to_owned(), "b()".to_owned()]);
+        assert!(
+            module.contains("        0 => a(),\n        1 => b(),\n"),
+            "{module}"
+        );
     }
 
     #[test]

@@ -5670,8 +5670,9 @@ and whitespace do not matter and anything else is a stop.
     fields only; the others hold the values the row had when it was read
     in the same request, so the row is the same.
 
-  A model of an app is thus a changing type (P2R-141): a route's model
-  that the controller changes is lent to it as `&mut`.
+  A model whose fields an app's code writes is thus a changing type
+  (P2R-141), so one object keeps every write as in PHP, and a route's
+  model that the controller changes is lent to it as `&mut`.
 
 ## Spec checklist
 

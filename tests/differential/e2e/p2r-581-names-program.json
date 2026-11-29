@@ -1,0 +1,6 @@
+{
+    "subject": "names-program",
+    "cases": [
+        {"name": "run", "stdout": "McDonald\nvan der Berg\nde La Cruz\nO'MacMillan-Smith\nMac Donald\nfixed 4, valid 2, clock\n", "exit": 0}
+    ]
+}

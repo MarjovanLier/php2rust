@@ -1,0 +1,15 @@
+{
+    "subject": "names",
+    "cases": [
+        {"name": "null-name", "function": "Names\\fixMaybe", "arguments": [null], "type": "?string", "returns": null},
+        {"name": "some-name", "function": "Names\\fixMaybe", "arguments": ["mcbride"], "type": "?string", "returns": "McBride"},
+        {"name": "blanks-trimmed", "function": "Names\\clean", "arguments": [" \tx\n"], "type": "string", "returns": "x"},
+        {"name": "leap-day", "function": "Names\\validDate", "arguments": ["2024-02-29", "Y-m-d"], "type": "bool", "returns": true},
+        {"name": "no-leap-day", "function": "Names\\validDate", "arguments": ["2023-02-29", "Y-m-d"], "type": "bool", "returns": false},
+        {"name": "twelve-hour-pm", "function": "Names\\validDate", "arguments": ["3:04 pm", "g:i a"], "type": "bool", "returns": true},
+        {"name": "thirteen-pm", "function": "Names\\validDate", "arguments": ["13:04 PM", "h:i A"], "type": "bool", "returns": false},
+        {"name": "default-format", "function": "Names\\validDefault", "arguments": ["2023-12-25 23:59:59"], "type": "bool", "returns": true},
+        {"name": "hour-24", "function": "Names\\validDefault", "arguments": ["2023-12-25 24:00:00"], "type": "bool", "returns": false},
+        {"name": "format-mismatch", "function": "Names\\validDate", "arguments": ["2023-09-06 12:30:00", "Y-m-d"], "type": "bool", "returns": false}
+    ]
+}

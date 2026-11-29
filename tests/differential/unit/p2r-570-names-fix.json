@@ -1,0 +1,15 @@
+{
+    "subject": "names",
+    "cases": [
+        {"name": "mc-prefix", "function": "Names\\fix", "arguments": ["mcdonald"], "type": "string", "returns": "McDonald"},
+        {"name": "particles", "function": "Names\\fix", "arguments": ["VAN DER BERG"], "type": "string", "returns": "van der Berg"},
+        {"name": "trimmed", "function": "Names\\fix", "arguments": ["  de la cruz "], "type": "string", "returns": "de la Cruz"},
+        {"name": "apostrophe-and-hyphen", "function": "Names\\fix", "arguments": ["o'macmillan-smith"], "type": "string", "returns": "O'MacMillan-Smith"},
+        {"name": "mac-before-space", "function": "Names\\fix", "arguments": ["Mac Donald"], "type": "string", "returns": "Mac Donald"},
+        {"name": "accents-kept", "function": "Names\\fix", "arguments": ["dé lá"], "type": "string", "returns": "Dé Lá"},
+        {"name": "prefix-run", "function": "Names\\fix", "arguments": ["macmac"], "type": "string", "returns": "MacMac"},
+        {"name": "empty", "function": "Names\\fix", "arguments": [""], "type": "string", "returns": ""},
+        {"name": "letter-before", "function": "Names\\fix", "arguments": ["xmcy"], "type": "string", "returns": "Xmcy"},
+        {"name": "le-particle", "function": "Names\\fix", "arguments": ["LE ROUX"], "type": "string", "returns": "le Roux"}
+    ]
+}

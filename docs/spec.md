@@ -605,6 +605,12 @@ requirement IDs.
   - A request to a converted app (P2R-708) with a form or query value that
     is not UTF-8 after decoding: Laravel reads its bytes, the Rust reads no
     input there.
+  - A config value of a converted app (P2R-716) from an environment
+    variable that is not UTF-8: the Rust reads U+FFFD in place of each
+    byte that does not decode.
+  - A header value of a converted app's answer (P2R-717) with a control
+    byte other than a tab: PHP answers 500 for CR or LF and sends any
+    other such byte, the Rust leaves the header out.
   - A request to a converted app (P2R-715) with a file part of a
     multipart body under a key that a form request validates: Laravel
     validates the upload, the Rust validates a missing key.
@@ -5476,11 +5482,11 @@ and whitespace do not matter and anything else is a stop.
   any other route stops with `this route converts only to a public method
   of a class of the app that takes an optional Request and a model for
   each path parameter and returns JsonResponse (P2R-711)`, and a
-  middleware that `bootstrap/app.php` appends stops at its class with
-  `a middleware of bootstrap/app.php does not convert yet (P2R-711)`. A
-  route whose class or method has a stop of its own gives no second line,
-  and neither of these lines appears while another file stops. Middleware
-  converts in a later requirement.
+  middleware that `bootstrap/app.php` appends and that is no class of the
+  app stops at its class with `a middleware converts only as a class of
+  the app (P2R-717)`. A route whose class or method has a stop of its own
+  gives no second line, and neither of these lines appears while another
+  file stops.
 - **P2R-712** The crate of an app MUST also build the binary `app` from
   `php2rust/main.rs`, which serves the app over HTTP/1.1 with `hyper`
   1.13.0 (features `server` and `http1`), `hyper-util` 0.1.21 (feature
@@ -5602,6 +5608,49 @@ and whitespace do not matter and anything else is a stop.
   A file part of a multipart body under a key that a form request
   validates is a known difference (P2R-60): Laravel validates the upload,
   the Rust its absence.
+- **P2R-716** In an app, `(string) config('<file>.<key>')`, where `<file>`
+  names a config file of P2R-702 and `<key>` one of its keys, MUST convert
+  to the value Laravel gives, read from the process environment (ADR
+  0015), as PHP's `(string)` writes it: a string as it is, an int in
+  decimal, `true` as `1`, and `false` and `null` as an empty string. A
+  literal of the file is that value; `env('<NAME>', <default>)` is the
+  default when the variable is not set (`null` without one), and else the
+  variable's value as Laravel's `Env::get` reads it, measured on the demo
+  app with `DEMO_NAME` under `php -S` on PHP 8.3 to 8.6 on 29 Nov 2026:
+  `true` and `(true)` as `true`, `false` and `(false)` as `false`,
+  `empty` and `(empty)` as an empty string, `null` and `(null)` as
+  `null`, each in any letter case, a value in one pair of the same `"` or
+  `'` without them, and any other value as set. Any other call of
+  `config()` MUST stop with `config() converts only as (string)
+  config('<file>.<key>') of a key of a config file (P2R-716)`. A variable
+  that is not UTF-8 is read with U+FFFD in place of each byte that does
+  not decode: a known difference (P2R-60).
+- **P2R-717** A middleware that `bootstrap/app.php` appends (P2R-701) MUST
+  convert when it is a class of the app that is `final` or has no
+  modifier, has no attribute, no parent and no `implements`, and holds
+  only `public function handle(Request $request, Closure $next):
+  Response` (a docblock allowed), with `Request` naming
+  `Illuminate\Http\Request` and `Response`
+  `Symfony\Component\HttpFoundation\Response`, whose body is
+  `$response = $next($request);`, then one or more
+  `$response->headers->set('<name>', <value>);` with `<name>` of letters,
+  digits and `-` and `<value>` a single-quoted string without a backslash
+  or the `(string) config(..)` of P2R-716, and `return $response;`, the
+  variables of any name. The first token outside this
+  form MUST stop with `a middleware converts only as handle() that sets
+  headers on the answer of $next (P2R-717)`. `dispatch` MUST run the
+  middleware in their order around the validation of P2R-715 and the
+  controller, as Laravel's pipeline does, measured on the demo app under
+  `php -S` on PHP 8.3 to 8.6 on 29 Nov 2026: the controller's answer, the
+  422 of P2R-715 and the 500 of a panic there pass every middleware, the
+  last one first, and the router's answers (P2R-707), the 413 of P2R-712
+  and the 404 of P2R-714 pass none. `set` replaces a header of that name
+  in its place and else adds it after the others, as Symfony's
+  `HeaderBag` does, and the server sends each header value without its
+  trailing whitespace, as PHP's `header()` does. A header value with a
+  control byte other than a tab is a known difference (P2R-60): PHP
+  answers 500 for CR or LF and sends any other such byte, and the Rust
+  leaves the header out.
 
 ## Spec checklist
 

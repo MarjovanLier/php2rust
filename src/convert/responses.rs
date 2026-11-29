@@ -79,9 +79,13 @@ impl Converter<'_> {
         }
         let mut parameters = method.signature.parameters.as_slice();
         let mut arguments = Vec::new();
+        let mut form = None;
         if let [first, rest @ ..] = parameters
-            && first.ty == RustType::Request
+            && let RustType::Request | RustType::FormRequest(_) = &first.ty
         {
+            if let RustType::FormRequest(name) = &first.ty {
+                form = Some(self.rust_path(self.class_named(name)?)?);
+            }
             arguments.push("request".to_owned());
             parameters = rest;
         }
@@ -104,6 +108,13 @@ impl Converter<'_> {
             ));
             arguments.push(format!("&bound{at}"));
         }
+        // Laravel validates once the models are bound, before the controller runs
+        // (P2R-715).
+        if let Some(form) = form {
+            reads.push(format!(
+                "if let Err(answer) = crate::php2rust::http::validate(request, {form}::RULES) {{ return answer; }}"
+            ));
+        }
         let call = format!(
             "{}::new().{}({})",
             self.rust_path(index)?,
@@ -117,7 +128,7 @@ impl Converter<'_> {
                 format!("{{ {} {call} }}", reads.join(" "))
             },
             request: arguments.first().is_some_and(|first| first == "request"),
-            parameters: !reads.is_empty(),
+            parameters: !route.parameters.is_empty(),
         })
     }
 

@@ -1353,6 +1353,8 @@ impl<'c> Converter<'c> {
                                     if self.classes[index].model {
                                         items.push(Vec::new());
                                         model_slots.push((module, items.len() - 1, index));
+                                    } else if self.classes[index].form.is_some() {
+                                        items.push(self.form_item(index));
                                     } else {
                                         let item = self.class_item(declaration, index);
                                         items.push(item);

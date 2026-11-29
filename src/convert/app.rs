@@ -1650,4 +1650,222 @@ mod tests {
         let request = raw(&[part("; filename=\"\""), nameless]);
         assert!(!request.has("0") && request.has("1"));
     }
+
+    use super::http::{Rule, validate};
+
+    /// The answer of `validate` for a JSON `body`: `ok`, or the 422's body.
+    fn validated(rules: &[(&str, &[Rule])], body: &str) -> String {
+        let request = Request::new("POST", "/api/x", "application/json", body.as_bytes());
+        match validate(&request, rules) {
+            Ok(()) => "ok".to_owned(),
+            Err(answer) => {
+                assert_eq!(answer.status, 422, "{body}");
+                assert_eq!(
+                    answer.headers,
+                    bytes([
+                        ("Cache-Control", "no-cache, private"),
+                        ("Content-Type", "application/json"),
+                    ])
+                );
+                answer.body
+            }
+        }
+    }
+
+    const PROJECT: [(&str, &[Rule]); 2] = [
+        ("name", &[Rule::Required, Rule::String, Rule::Max(40)]),
+        ("budget", &[Rule::Required, Rule::Integer, Rule::Min(0)]),
+    ];
+    const TASK: [(&str, &[Rule]); 2] = [
+        ("title", &[Rule::Required, Rule::String, Rule::Max(80)]),
+        ("hours", &[Rule::Nullable, Rule::Integer, Rule::Min(1)]),
+    ];
+    const PROBE: [(&str, &[Rule]); 6] = [
+        ("short_name", &[Rule::String, Rule::Min(3)]),
+        ("b", &[Rule::Integer, Rule::Max(5)]),
+        ("c", &[Rule::Nullable, Rule::String]),
+        ("d", &[Rule::Required]),
+        ("e", &[Rule::Integer]),
+        ("f", &[Rule::Min(2), Rule::Max(3)]),
+    ];
+
+    /// Each row is the 422 that the demo app's form requests and a probe form request gave
+    /// under `php -S` on PHP 8.3 to 8.6 on 29 Nov 2026 (P2R-715).
+    #[test]
+    fn validation_answers_as_laravel_answered() {
+        let required = |key: &str| format!("The {key} field is required.");
+        let one = |message: &str, key: &str| {
+            format!("{{\"message\":\"{message}\",\"errors\":{{\"{key}\":[\"{message}\"]}}}}")
+        };
+        for body in [
+            r#"{"name":"a","budget":5}"#,
+            r#"{"name":"a","budget":true}"#,
+        ] {
+            assert_eq!(validated(&PROJECT, body), "ok", "{body}");
+        }
+        for budget in ["1.0", "\" 7 \"", "\"-0\"", "\"+5\"", "1e3", "0"] {
+            let body = format!(r#"{{"name":"{}","budget":{budget}}}"#, "x".repeat(40));
+            assert_eq!(validated(&PROJECT, &body), "ok", "{body}");
+        }
+        let body = format!(r#"{{"name":"{}","budget":1}}"#, "\u{e9}".repeat(40));
+        assert_eq!(validated(&PROJECT, &body), "ok");
+        assert_eq!(
+            validated(&PROJECT, "{}"),
+            r#"{"message":"The name field is required. (and 1 more error)","errors":{"name":["The name field is required."],"budget":["The budget field is required."]}}"#
+        );
+        for body in [r#"{"name":"","budget":5}"#, r#"{"name":"  ","budget":1}"#] {
+            assert_eq!(validated(&PROJECT, body), one(&required("name"), "name"));
+        }
+        let string = "The name field must be a string.";
+        for name in [
+            "5",
+            "true",
+            "{\"x\":1}",
+            "12345678901234567890123456789012345678901",
+        ] {
+            let body = format!(r#"{{"name":{name},"budget":"5"}}"#);
+            assert_eq!(validated(&PROJECT, &body), one(string, "name"), "{body}");
+        }
+        let integer = "The budget field must be an integer.";
+        for budget in [
+            "\"abc\"",
+            "5.5",
+            "\"1e3\"",
+            "\"0x1A\"",
+            "9223372036854775808",
+            "\"9223372036854775808\"",
+            "false",
+            "\"05\"",
+            "\"5.0\"",
+        ] {
+            let body = format!(r#"{{"name":"a","budget":{budget}}}"#);
+            assert_eq!(validated(&PROJECT, &body), one(integer, "budget"), "{body}");
+        }
+        for budget in ["{}", "[]", "\"  \""] {
+            let body = format!(r#"{{"name":"a","budget":{budget}}}"#);
+            assert_eq!(
+                validated(&PROJECT, &body),
+                one(&required("budget"), "budget")
+            );
+        }
+        let least = "The budget field must be at least 0.";
+        for budget in ["-5", "\"-5\""] {
+            let body = format!(r#"{{"name":"a","budget":{budget}}}"#);
+            assert_eq!(validated(&PROJECT, &body), one(least, "budget"), "{body}");
+        }
+        for budget in ["-1.5", "\"-1e3\""] {
+            let body = format!(r#"{{"name":"a","budget":{budget}}}"#);
+            assert_eq!(
+                validated(&PROJECT, &body),
+                format!(
+                    r#"{{"message":"{integer} (and 1 more error)","errors":{{"budget":["{integer}","{least}"]}}}}"#
+                ),
+                "{body}"
+            );
+        }
+        let greater = "The name field must not be greater than 40 characters.";
+        let body = format!(r#"{{"name":"{}","budget":1}}"#, "\u{e9}".repeat(41));
+        assert_eq!(validated(&PROJECT, &body), one(greater, "name"));
+        let body = format!(r#"{{"name":"{}","budget":1}}"#, "1".repeat(41));
+        assert_eq!(validated(&PROJECT, &body), one(greater, "name"));
+        let items = format!("[{}]", vec!["\"a\""; 41].join(","));
+        assert_eq!(
+            validated(&PROJECT, &format!(r#"{{"name":{items},"budget":[]}}"#)),
+            format!(
+                r#"{{"message":"{string} (and 2 more errors)","errors":{{"name":["{string}","{greater}"],"budget":["The budget field is required."]}}}}"#
+            )
+        );
+        let items = format!("[{}]", vec!["\"a\""; 40].join(","));
+        let body = format!(r#"{{"name":{items},"budget":1}}"#);
+        assert_eq!(validated(&PROJECT, &body), one(string, "name"));
+        for body in [
+            r#"{"title":"t","hours":null}"#,
+            r#"{"title":"t","hours":"1"}"#,
+            r#"{"title":"t","hours":""}"#,
+            r#"{"title":"t"}"#,
+        ] {
+            assert_eq!(validated(&TASK, body), "ok", "{body}");
+        }
+        let hours = "The hours field must be an integer.";
+        let at_least = "The hours field must be at least 1.";
+        for hours_value in ["[]", "{}"] {
+            let body = format!(r#"{{"title":"t","hours":{hours_value}}}"#);
+            assert_eq!(
+                validated(&TASK, &body),
+                format!(
+                    r#"{{"message":"{hours} (and 1 more error)","errors":{{"hours":["{hours}","{at_least}"]}}}}"#
+                )
+            );
+        }
+        for hours_value in ["[1,2]", "1.5", "\"abc\""] {
+            let body = format!(r#"{{"title":"t","hours":{hours_value}}}"#);
+            assert_eq!(validated(&TASK, &body), one(hours, "hours"), "{body}");
+        }
+        for hours_value in ["0", "-3"] {
+            let body = format!(r#"{{"title":"t","hours":{hours_value}}}"#);
+            assert_eq!(validated(&TASK, &body), one(at_least, "hours"), "{body}");
+        }
+        assert_eq!(
+            validated(&TASK, r#"{"hours":0}"#),
+            format!(
+                r#"{{"message":"The title field is required. (and 1 more error)","errors":{{"title":["The title field is required."],"hours":["{at_least}"]}}}}"#
+            )
+        );
+        let title = "The title field must not be greater than 80 characters.";
+        let body = format!(r#"{{"title":"{}","hours":"x"}}"#, "x".repeat(81));
+        assert_eq!(
+            validated(&TASK, &body),
+            format!(
+                r#"{{"message":"{title} (and 1 more error)","errors":{{"title":["{title}"],"hours":["{hours}"]}}}}"#
+            )
+        );
+        for body in [
+            r#"{"d":1}"#,
+            r#"{"d":1,"f":1.5}"#,
+            r#"{"d":0}"#,
+            r#"{"d":false}"#,
+            r#"{"d":"0"}"#,
+            r#"{"d":[null]}"#,
+            r#"{"d":1,"e":true}"#,
+        ] {
+            assert_eq!(validated(&PROBE, body), "ok", "{body}");
+        }
+        assert_eq!(validated(&PROBE, r#"{"d":[]}"#), one(&required("d"), "d"));
+        assert_eq!(
+            validated(
+                &PROBE,
+                r#"{"d":1,"short_name":"ab","b":6,"c":null,"e":null}"#
+            ),
+            r#"{"message":"The short name field must be at least 3 characters. (and 2 more errors)","errors":{"short_name":["The short name field must be at least 3 characters."],"b":["The b field must not be greater than 5."],"e":["The e field must be an integer."]}}"#
+        );
+        assert_eq!(
+            validated(&PROBE, r#"{"d":1,"short_name":"abc","b":5,"c":5,"e":"x"}"#),
+            r#"{"message":"The c field must be a string. (and 1 more error)","errors":{"c":["The c field must be a string."],"e":["The e field must be an integer."]}}"#
+        );
+        assert_eq!(
+            validated(&PROBE, r#"{"d":1,"short_name":12,"b":"6","e":1.0}"#),
+            r#"{"message":"The short name field must be a string. (and 2 more errors)","errors":{"short_name":["The short name field must be a string.","The short name field must be at least 3 characters."],"b":["The b field must not be greater than 5."]}}"#
+        );
+        assert_eq!(
+            validated(
+                &PROBE,
+                r#"{"d":1,"short_name":["a","b"],"b":[1,2,3,4,5,6]}"#
+            ),
+            r#"{"message":"The short name field must be a string. (and 3 more errors)","errors":{"short_name":["The short name field must be a string.","The short name field must be at least 3 characters."],"b":["The b field must be an integer.","The b field must not be greater than 5."]}}"#
+        );
+        let least_f = "The f field must be at least 2 characters.";
+        for f in ["\"a\"", "5", "[1]", "true", "null"] {
+            let body = format!(r#"{{"d":1,"f":{f}}}"#);
+            assert_eq!(validated(&PROBE, &body), one(least_f, "f"), "{body}");
+        }
+        let body = r#"{"d":1,"f":"abcd"}"#;
+        assert_eq!(
+            validated(&PROBE, body),
+            one("The f field must not be greater than 3 characters.", "f")
+        );
+        assert_eq!(
+            validated(&PROBE, r#"{"d":1,"short_name":null}"#),
+            r#"{"message":"The short name field must be a string. (and 1 more error)","errors":{"short_name":["The short name field must be a string.","The short name field must be at least 3 characters."]}}"#
+        );
+    }
 }

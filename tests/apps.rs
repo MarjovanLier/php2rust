@@ -1016,6 +1016,131 @@ fn a_route_binds_its_model() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// A controller that takes the demo's form request (P2R-715).
+const FORMED: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Http\\Controllers;
+
+use App\\Http\\Requests\\StoreProjectRequest;
+use Illuminate\\Http\\JsonResponse;
+
+final class LiteralController
+{
+    public function store(StoreProjectRequest $request): JsonResponse
+    {
+        return new JsonResponse(['name' => $request->string('name')->toString(), 'budget' => $request->integer('budget')], 201);
+    }
+}
+";
+
+const FORMED_ROUTES: &str = "<?php
+
+declare(strict_types=1);
+
+use App\\Http\\Controllers\\LiteralController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::post('/projects', [LiteralController::class, 'store']);
+";
+
+/// The answers of the demo's form request under PHP 8.3 to 8.6 (P2R-715).
+const FORMED_TEST: &str = r##"use app::php2rust::http::handle;
+use app::php2rust::routes::{ROUTES, dispatch};
+
+fn answer(body: &str) -> String {
+    let headers = vec![("Content-Type".to_owned(), b"application/json".to_vec())];
+    let answer = handle(&ROUTES, dispatch, "POST", "/api/projects", &headers, Some(body.as_bytes()));
+    format!("{} {}", answer.status, answer.body)
+}
+
+#[test]
+fn a_form_request_validates_before_the_controller() {
+    assert_eq!(answer(r#"{"name":" a ","budget":"+5"}"#), r#"201 {"name":"a","budget":5}"#);
+    assert_eq!(answer(r#"{"name":"a","budget":1e3}"#), r#"201 {"name":"a","budget":1000}"#);
+    assert_eq!(answer(r#"{"name":"a","budget":true}"#), r#"201 {"name":"a","budget":1}"#);
+    assert_eq!(
+        answer("{}"),
+        r#"422 {"message":"The name field is required. (and 1 more error)","errors":{"name":["The name field is required."],"budget":["The budget field is required."]}}"#
+    );
+    assert_eq!(
+        answer(r#"{"name":"a","budget":"-1e3"}"#),
+        r#"422 {"message":"The budget field must be an integer. (and 1 more error)","errors":{"budget":["The budget field must be an integer.","The budget field must be at least 0."]}}"#
+    );
+}
+"##;
+
+/// The demo app's `StoreProjectRequest`, written into `dir`'s app with `change` applied.
+fn form_request(dir: &Path, change: impl Fn(String) -> String) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = "app/Http/Requests/StoreProjectRequest.php";
+    let source = fs::read_to_string(root.join("tests/differential/apps/demo").join(path))
+        .expect("the demo's form request");
+    let target = dir.join("app").join(path);
+    fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+    fs::write(target, change(source)).expect("write");
+}
+
+/// P2R-715: a form request validates the request before its controller runs.
+#[test]
+fn a_form_request_converts() {
+    let Some(vendor) = demo_vendor("form request") else {
+        return;
+    };
+    let dir = served("formed", FORMED, FORMED_ROUTES);
+    form_request(&dir, |source| source);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/formed.rs"), FORMED_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-715: a rule outside the closed list stops, and so does `new` of a form request.
+#[test]
+fn a_form_request_outside_its_form_stops() {
+    let Some(vendor) = demo_vendor("form request stop") else {
+        return;
+    };
+    let controller = FORMED.replace(
+        "    }\n}\n",
+        "    }\n\n    public function made(): JsonResponse\n    {\n        return new JsonResponse(['made' => (new StoreProjectRequest())->has('x')]);\n    }\n}\n",
+    );
+    let dir = served("formed-stop", &controller, FORMED_ROUTES);
+    form_request(&dir, |source| source.replace("'max:40'", "'email'"));
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let request = fs::read_to_string(dir.join("app/app/Http/Requests/StoreProjectRequest.php"))
+        .expect("the form request");
+    // With its rules refused, the form request validates no `integer` key.
+    let expected = [
+        format!(
+            "app/app/Http/Controllers/LiteralController.php:{}: integer() converts only on a key that a rule of a form request validates (P2R-713)",
+            at(&controller, "$request->integer")
+        ),
+        format!(
+            "app/app/Http/Controllers/LiteralController.php:{}: a form request is used only as the type of a controller's parameter (P2R-715)",
+            at(&controller, "new StoreProjectRequest")
+        ),
+        format!(
+            "app/app/Http/Requests/StoreProjectRequest.php:{}: a form request converts only as one public rules() that returns an array of string keys and lists of the rules required, nullable, string, integer, min and max (P2R-715)",
+            at(&request, "'email'")
+        ),
+    ];
+    assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// The demo app's `vendor/`, or `None` with a note when it is not installed.
 fn demo_vendor(test: &str) -> Option<PathBuf> {
     let vendor =

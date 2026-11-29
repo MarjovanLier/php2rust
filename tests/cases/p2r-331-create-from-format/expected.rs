@@ -50,7 +50,7 @@ fn php_date_create_from_format(format: &str, text: &str) -> Option<PhpDateTime> 
             b'\\' => {
                 scan.next();
             }
-            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'i' | b's' => {}
+            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'i' | b's' | b'e' => {}
             b'*' | b'+' | b'A'..=b'Z' | b'a'..=b'z' => panic!(
                 "the date format character {} is not supported by php2rust",
                 char::from(byte)
@@ -90,6 +90,25 @@ fn php_date_create_from_format(format: &str, text: &str) -> Option<PhpDateTime> 
                     value += if value < 70 { 2000 } else { 1900 };
                 }
                 fields[field] = Some(value);
+            }
+            b'e' => {
+                assert!(
+                    !matches!(text[at], b'+' | b'-'),
+                    "php2rust reads only the time zone UTC"
+                );
+                let start = at;
+                while at < text.len()
+                    && (text[at].is_ascii_alphabetic() || b"/_".contains(&text[at]))
+                {
+                    at += 1;
+                }
+                if at == start {
+                    return None;
+                }
+                assert!(
+                    text[start..at].eq_ignore_ascii_case(b"UTC"),
+                    "php2rust reads only the time zone UTC"
+                );
             }
             b'!' => fields = epoch.map(Some),
             b'|' => {

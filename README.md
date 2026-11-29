@@ -369,6 +369,9 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   let-else and an `if` with the rest of the condition. `date_parse($d->format('Y-m-d
   H:i:s'))` becomes the struct of the shape `array{year: int, month: int, day: int,
   hour: int, minute: int, second: int}`, read from the date's fields.
+  `date_create_immutable_from_format($format, $text)` converts the same way, and a
+  `DateTimeImmutable` takes the type of a `DateTime`; `instanceof` names the class Mago
+  gives the value. The format letter `e` reads the time zone `UTC` in any letter case.
 
 ## What stops the conversion
 
@@ -418,7 +421,8 @@ the others are findings of the Mago analyser. In short:
   string. `preg_match()` with matches, or with its result used any other way
   (`=== false`, `== 1`, stored).
 - For `DateTime`: `new DateTime()`, every method but `createFromFormat()` and
-  `format()`, `DateTimeImmutable` and `DateTimeInterface`, a union of `DateTime` with a
+  `format()`, `DateTimeImmutable` other than from `date_create_immutable_from_format()`,
+  and `DateTimeInterface`, a union of `DateTime` with a
   type other than `false`, a comparison of two dates, `=== null`, `??` and `?->` on a
   `DateTime|false` value (it holds `false`, not `null`), a literal format with a letter
   the helpers do not read, or with `*` or `+` for `createFromFormat()`, `format()` on a
@@ -686,6 +690,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - A date format read at run time with a letter the helpers do not read (or `*` or `+`
   for `createFromFormat()`), and a text with a NUL byte: PHP reads the letter or throws
   a `ValueError`, Rust panics (exit code 101).
+- The format letter `e` on a time zone other than `UTC`, or on an offset such as
+  `+02:00`: PHP reads the zone or gives `false`, Rust panics (exit code 101).
 - `date_parse()` of a date whose year is above 9999, which the carries can give: PHP
   misreads the text (the year less 8000, hour 10), Rust gives the date's fields.
 - An unqualified function call inside a namespace, where that namespace has a function

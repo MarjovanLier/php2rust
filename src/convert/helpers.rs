@@ -551,8 +551,9 @@ pub(super) fn date_time_lines() -> Vec<String> {
 /// `DateTime::createFromFormat()`: the format read at run time with PHP's widths, fills and
 /// carries, up to its first NUL as PHP reads it; a NUL in the text panics where PHP throws a
 /// `ValueError`, and a letter the helper does not read panics before the text is read, as
-/// PHP reads such a letter wherever it stands. The carry reads every field of the raw date,
-/// so rustc sees them read even where nothing else does (P2R-50, P2R-331).
+/// PHP reads such a letter wherever it stands. `e` reads the time zone UTC and panics at any
+/// other zone (P2R-591). The carry reads every field of the raw date, so rustc sees them
+/// read even where nothing else does (P2R-50, P2R-331).
 const PHP_DATE_CREATE_FROM_FORMAT: &str = r#"fn php_date_create_from_format(format: &str, text: &str) -> Option<PhpDateTime> {
     fn civil(days: i64) -> (i64, i64, i64) {
         let days = days + 719468;
@@ -585,7 +586,7 @@ const PHP_DATE_CREATE_FROM_FORMAT: &str = r#"fn php_date_create_from_format(form
             b'\\' => {
                 scan.next();
             }
-            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'i' | b's' => {}
+            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'i' | b's' | b'e' => {}
             b'*' | b'+' | b'A'..=b'Z' | b'a'..=b'z' => panic!(
                 "the date format character {} is not supported by php2rust",
                 char::from(byte)
@@ -625,6 +626,25 @@ const PHP_DATE_CREATE_FROM_FORMAT: &str = r#"fn php_date_create_from_format(form
                     value += if value < 70 { 2000 } else { 1900 };
                 }
                 fields[field] = Some(value);
+            }
+            b'e' => {
+                assert!(
+                    !matches!(text[at], b'+' | b'-'),
+                    "php2rust reads only the time zone UTC"
+                );
+                let start = at;
+                while at < text.len()
+                    && (text[at].is_ascii_alphabetic() || b"/_".contains(&text[at]))
+                {
+                    at += 1;
+                }
+                if at == start {
+                    return None;
+                }
+                assert!(
+                    text[start..at].eq_ignore_ascii_case(b"UTC"),
+                    "php2rust reads only the time zone UTC"
+                );
             }
             b'!' => fields = epoch.map(Some),
             b'|' => {

@@ -1,6 +1,8 @@
 //! PHP's `DateTime` read from a format, written back with a format, tested with
 //! `instanceof`, and the text of a date read back by `date_parse()` (P2R-330 to P2R-335).
 
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
 use mago_syntax::cst::*;
 
 use super::Converter;
@@ -9,6 +11,9 @@ use super::helpers::Helper;
 use super::lists::unparenthesized;
 use crate::printer::RExpr;
 use crate::types::{RustType, ShapeField};
+
+/// The problem of an `instanceof` that P2R-333 does not convert.
+const INSTANCE_OF: &str = "instanceof converts only with the class DateTime or DateTimeImmutable, on a value of that class or false (P2R-333, P2R-590)";
 
 /// The keys of a shape that `date_parse()` of a date's text fills (P2R-335).
 const PARTS: [&[u8]; 6] = [b"year", b"month", b"day", b"hour", b"minute", b"second"];
@@ -27,6 +32,8 @@ fn unsupported(format: &[u8], reading: bool) -> Option<u8> {
                 bytes.next();
             }
             b'd' | b'j' | b'm' | b'n' | b'Y' | b'y' | b'H' | b'G' | b'i' | b's' => {}
+            // The time zone UTC (P2R-591).
+            b'e' if reading => {}
             b'*' | b'+' if reading => return Some(byte),
             letter if letter.is_ascii_alphabetic() => return Some(letter),
             _ => {}
@@ -58,6 +65,23 @@ impl Converter<'_> {
         })
     }
 
+    /// True when `class` names PHP's `DateTime` or `DateTimeImmutable`, not a class of the
+    /// input, and Mago types `value` as that class or `false`: the two classes never match
+    /// each other in `instanceof` (P2R-333, P2R-590).
+    fn names_class_of(&self, class: &Expression<'_>, value: &Expression<'_>) -> bool {
+        let Some(key) = self.class_key(class) else {
+            return false;
+        };
+        let date = key == b"datetime" || key == b"datetimeimmutable";
+        date && !self.classes.iter().any(|class| class.key == key)
+            && self.expression_type(value).is_some_and(|union| {
+                union.types.iter().any(|atomic| {
+                    matches!(atomic, TAtomic::Object(TObject::Named(named))
+                        if named.name.as_bytes().eq_ignore_ascii_case(&key))
+                })
+            })
+    }
+
     /// `DateTime::createFromFormat($format, $text)` as
     /// `php_date_create_from_format(format, text)` (P2R-331).
     pub(super) fn date_create(
@@ -80,7 +104,38 @@ impl Converter<'_> {
             (2, 2),
             "DateTime::createFromFormat() converts with two arguments only (P2R-331)",
         )?;
-        let message = "DateTime::createFromFormat() converts on string arguments only (P2R-331)";
+        self.date_from_format(
+            &arguments,
+            "DateTime::createFromFormat() converts on string arguments only (P2R-331)",
+        )
+    }
+
+    /// `date_create_immutable_from_format($format, $text)` as `DateTime::createFromFormat`
+    /// converts (P2R-590).
+    pub(super) fn date_create_immutable(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        let arguments = self.built_in_arguments(
+            call,
+            node,
+            (2, 2),
+            "date_create_immutable_from_format() converts with two arguments only (P2R-590)",
+        )?;
+        self.date_from_format(
+            &arguments,
+            "date_create_immutable_from_format() converts on string arguments only (P2R-590)",
+        )
+    }
+
+    /// The format and text `arguments` as `php_date_create_from_format(format, text)`, with
+    /// `message` for an argument that is not a string (P2R-331).
+    fn date_from_format(
+        &mut self,
+        arguments: &[&Expression<'_>],
+        message: &str,
+    ) -> Option<(RExpr, RustType)> {
         let format = self.typed_argument(arguments[0], &RustType::String, message);
         let text = self.typed_argument(arguments[1], &RustType::String, message);
         let checked = self.date_format_checked(arguments[0], true);
@@ -169,13 +224,10 @@ impl Converter<'_> {
         }
         let date = RustType::Option(Box::new(RustType::DateTime));
         let value = self.expression(binary.lhs);
-        let class = self.names_date_time(binary.rhs);
+        let class = self.names_class_of(binary.rhs, binary.lhs);
         let (expr, ty) = value?;
         if !class || ty != date {
-            self.refuse(
-                binary,
-                "instanceof converts only with the class DateTime, on a value of type DateTime|false (P2R-333)",
-            );
+            self.refuse(binary, INSTANCE_OF);
             return None;
         }
         let test = if negated { "is_none" } else { "is_some" };
@@ -236,7 +288,9 @@ impl Converter<'_> {
             return None;
         };
         let value = match binary.operator {
-            BinaryOperator::Instanceof(_) if negated && self.names_date_time(binary.rhs) => {
+            BinaryOperator::Instanceof(_)
+                if negated && self.names_class_of(binary.rhs, binary.lhs) =>
+            {
                 binary.lhs
             }
             BinaryOperator::NotIdentical(_) if negated => beside_false(binary)?,

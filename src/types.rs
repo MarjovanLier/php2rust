@@ -939,7 +939,11 @@ fn atomic_type(atomic: &TAtomic, enums: &TypeNames, declared: bool) -> Option<Ru
             let key = found.name.as_bytes().to_ascii_lowercase();
             match enums.get(&key) {
                 Some(ty) => Some(ty.clone()),
-                None if key == b"datetime" => Some(RustType::DateTime),
+                // `DateTimeImmutable` differs only in the methods that change a date, and
+                // none of them converts (P2R-590).
+                None if key == b"datetime" || key == b"datetimeimmutable" => {
+                    Some(RustType::DateTime)
+                }
                 // An app's answer (P2R-710).
                 None if enums.app && key == b"illuminate\\http\\jsonresponse" => {
                     Some(RustType::Response)

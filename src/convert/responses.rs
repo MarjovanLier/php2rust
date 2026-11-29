@@ -52,6 +52,47 @@ fn parts<'e, 'a>(
 }
 
 impl Converter<'_> {
+    /// The Rust call of the controller method that `route` names, after every body has
+    /// converted: `crate::<module>::<Class>::new().<method>()`; `None` for a route outside
+    /// the form of P2R-711.
+    pub(super) fn route_call(&self, route: &super::app::Route) -> Option<String> {
+        if route.parameter {
+            return None;
+        }
+        let index = self
+            .classes
+            .iter()
+            .position(|class| class.key == route.class.as_bytes())?;
+        let class = &self.classes[index];
+        if class.is_enum || class.model || !class.fields.is_empty() {
+            return None;
+        }
+        let method = class
+            .methods
+            .iter()
+            .find(|method| method.php_name == route.method.as_bytes())?;
+        let fits = method.public
+            && !method.is_static
+            && method.signature.parameters.is_empty()
+            && method.signature.returns == Some(RustType::Response)
+            && !method.signature.throws;
+        if !fits {
+            return None;
+        }
+        let mut path = vec!["crate".to_owned()];
+        path.extend(
+            self.module_paths[*self.class_modules.get(&index)?]
+                .iter()
+                .cloned(),
+        );
+        path.push(class.rust_name.clone());
+        Some(format!(
+            "{}::new().{}()",
+            path.join("::"),
+            method.signature.rust_name
+        ))
+    }
+
     /// `new JsonResponse(['<key>' => <value>, ..], <status>)` (P2R-710).
     pub(super) fn json_response(
         &mut self,

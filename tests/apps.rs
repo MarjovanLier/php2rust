@@ -154,8 +154,12 @@ fn stops(dir: &Path, stderr: &str) {
 
 #[test]
 fn an_app_in_the_closed_forms_converts() {
-    let dir = app("converts", |_| {});
-    let out = php2rust(&dir, &["app", "-o", "out"]);
+    let Some(vendor) = demo_vendor("app") else {
+        return;
+    };
+    let dir = served("converts", LITERAL, LITERAL_ROUTES);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -163,16 +167,12 @@ fn an_app_in_the_closed_forms_converts() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(dir.join("out/lib.rs").is_file());
-    // The route table of P2R-706, in the order of the statements, under `api`.
     let routes = fs::read_to_string(dir.join("out/php2rust/routes.rs")).expect("routes.rs");
     assert!(
-        routes.contains("pub const ROUTES: [(&str, &str, &str, &str); 5] = ["),
+        routes.contains("pub const ROUTES: [(&str, &str, &str, &str); 1] = ["),
         "{routes}"
     );
-    assert!(
-        routes.contains("(\n        \"PATCH\",\n        \"api/tasks/{task}\",\n        \"app\\\\http\\\\controllers\\\\taskcontroller\",\n        \"update\",\n    ),"),
-        "{routes}"
-    );
+    assert!(routes.contains("pub fn dispatch("), "{routes}");
     assert!(dir.join("out/php2rust/http.rs").is_file());
     fs::remove_dir_all(&dir).expect("clean up");
 }
@@ -239,13 +239,13 @@ fn bootstrap_with_two_middleware_and_trailing_commas_reads() {
             "[AddAppHeader::class, \\App\\Http\\Middleware\\Other::class,]",
         );
     });
+    // The file reads in its form, and each of its two middleware gets the stop of P2R-711.
     let out = php2rust(&dir, &["app", "-o", "out"]);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("(P2R-701)"), "{stderr}");
+    let middleware = "a middleware of bootstrap/app.php does not convert yet (P2R-711)";
+    assert_eq!(stderr.matches(middleware).count(), 2, "{stderr}");
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
@@ -436,6 +436,10 @@ fn an_app_model_keeps_its_rows_in_sqlite() {
                 "database/migrations/2025_01_01_000001_create_projects_table.php",
                 migration.as_str(),
             ),
+            // Each route names a controller of the app (P2R-711).
+            ("app/Http/Controllers/LiteralController.php", LITERAL),
+            ("routes/api.php", LITERAL_ROUTES),
+            ("bootstrap/app.php", &plain_bootstrap()),
         ] {
             let file = app.join(path);
             fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
@@ -543,7 +547,145 @@ fn a_json_response_gives_the_bytes_of_laravel() {
     let created = controller.created();
     assert_eq!((created.status, created.body.as_str()), (201, r#"{"id":7}"#));
 }
+
+/// P2R-711: the route's index gives its controller method's answer.
+#[test]
+fn a_route_dispatches_to_its_controller() {
+    let answer = app::php2rust::routes::dispatch(0);
+    assert_eq!((answer.status, answer.body.as_str()), (201, r#"{"id":7}"#));
+    assert_eq!(app::php2rust::routes::ROUTES[0].3, "created");
+}
 "##;
+
+/// The routes of the literal app, each in the form of P2R-711.
+const LITERAL_ROUTES: &str = "<?php
+
+declare(strict_types=1);
+
+use App\\Http\\Controllers\\LiteralController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::post('/literal', [LiteralController::class, 'created']);
+";
+
+/// `bootstrap/app.php` without the middleware, which no app converts yet (P2R-711).
+fn plain_bootstrap() -> String {
+    let start = BOOTSTRAP
+        .find("    ->withMiddleware")
+        .expect("a middleware block");
+    let end = BOOTSTRAP
+        .find("    ->withExceptions")
+        .expect("an exceptions block");
+    format!("{}{}", &BOOTSTRAP[..start], &BOOTSTRAP[end..])
+}
+
+/// An app named `app` whose code is `controller` and whose routes are `routes`, without
+/// middleware.
+fn served(test: &str, controller: &str, routes: &str) -> PathBuf {
+    app(test, |app| {
+        let file = app.join("app/Http/Controllers/LiteralController.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, controller).expect("write");
+        fs::write(app.join("routes/api.php"), routes).expect("write");
+        fs::write(app.join("bootstrap/app.php"), plain_bootstrap()).expect("write");
+        fs::remove_file(app.join("app/Support/Sums.php")).expect("rm");
+    })
+}
+
+const SHAPES: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Http\\Controllers;
+
+use Illuminate\\Http\\JsonResponse;
+
+final class LiteralController
+{
+    public function created(): JsonResponse
+    {
+        return new JsonResponse(['id' => 7], 201);
+    }
+
+    private function hidden(): JsonResponse
+    {
+        return new JsonResponse(['id' => 7]);
+    }
+
+    public static function shared(): JsonResponse
+    {
+        return new JsonResponse(['id' => 7]);
+    }
+
+    public function taking(int $id): JsonResponse
+    {
+        return new JsonResponse(['id' => $id]);
+    }
+
+    public function number(): int
+    {
+        return 7;
+    }
+}
+";
+
+/// P2R-711: a route outside the closed form, and a middleware, stop; a route in it does not.
+#[test]
+fn a_route_outside_its_form_stops() {
+    let Some(vendor) = demo_vendor("route stop") else {
+        return;
+    };
+    let routes = [
+        "Route::get('/a', [LiteralController::class, 'created']);",
+        "Route::get('/b', [LiteralController::class, 'hidden']);",
+        "Route::get('/c', [LiteralController::class, 'shared']);",
+        "Route::get('/d', [LiteralController::class, 'taking']);",
+        "Route::get('/e', [LiteralController::class, 'number']);",
+        "Route::get('/f', [LiteralController::class, 'missing']);",
+        "Route::get('/g', [LiteralController::class, 'Created']);",
+        "Route::get('/h/{id}', [LiteralController::class, 'created']);",
+        "Route::get('/i', [\\App\\Missing::class, 'created']);",
+    ];
+    let text = format!(
+        "{}\n{}\n",
+        LITERAL_ROUTES
+            .trim_end()
+            .rsplit_once('\n')
+            .expect("a route")
+            .0,
+        routes.join("\n")
+    );
+    let dir = served("route-stop", SHAPES, &text);
+    let bootstrap = BOOTSTRAP;
+    fs::write(dir.join("app/bootstrap/app.php"), bootstrap).expect("write");
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let mut expected: Vec<String> = routes[1..]
+        .iter()
+        .map(|route| {
+            let array = route.find('[').expect("an array");
+            let at = at(&text, route);
+            let (line, column) = at.split_once(':').expect("a line and a column");
+            let column: usize = column.parse().expect("a column");
+            format!(
+                "app/routes/api.php:{line}:{}: this route converts only to a public method without parameters that returns JsonResponse, of a class of the app (P2R-711)",
+                column + array
+            )
+        })
+        .collect();
+    expected.insert(
+        0,
+        format!(
+            "app/bootstrap/app.php:{}: a middleware of bootstrap/app.php does not convert yet (P2R-711)",
+            at(bootstrap, "AddAppHeader::class")
+        ),
+    );
+    assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
+    assert!(!dir.join("out").exists(), "a crate was written");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
 
 /// The demo app's `vendor/`, or `None` with a note when it is not installed.
 fn demo_vendor(test: &str) -> Option<PathBuf> {
@@ -559,23 +701,13 @@ fn demo_vendor(test: &str) -> Option<PathBuf> {
     None
 }
 
-/// An app named `app` that holds `controller` as its one code file.
-fn literal_app(test: &str, controller: &str) -> PathBuf {
-    app(test, |app| {
-        let file = app.join("app/Http/Controllers/LiteralController.php");
-        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
-        fs::write(file, controller).expect("write");
-        fs::remove_file(app.join("app/Support/Sums.php")).expect("rm");
-    })
-}
-
 /// P2R-710: `new JsonResponse` gives the answer PHP gives.
 #[test]
 fn a_json_response_converts() {
     let Some(vendor) = demo_vendor("JsonResponse") else {
         return;
     };
-    let dir = literal_app("literal", LITERAL);
+    let dir = served("literal", LITERAL, LITERAL_ROUTES);
     let include = vendor.to_str().expect("UTF-8");
     let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
     assert_eq!(
@@ -624,7 +756,7 @@ fn a_json_response_outside_its_form_stops() {
         })
         .collect();
     let text = format!("{}{methods}}}\n", LITERAL.trim_end().trim_end_matches('}'));
-    let dir = literal_app("literal-stop", &text);
+    let dir = served("literal-stop", &text, LITERAL_ROUTES);
     let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");

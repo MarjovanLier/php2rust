@@ -59,6 +59,8 @@ pub(super) struct ClassInfo {
     /// The headers an app's middleware sets, each name with the Rust of its value, read
     /// from `handle()` (P2R-717); `None` for any other class.
     pub(super) middleware: Option<Vec<(String, String)>>,
+    /// The resource of an app's JSON resource class (P2R-719); `None` for any other class.
+    pub(super) resource: Option<super::resources::Resource>,
     pub(super) constants: Vec<ConstantInfo>,
     /// The PHP names of the constants it declares that were refused, whose reads stop
     /// without a second problem.
@@ -83,6 +85,7 @@ impl ClassInfo {
             model: false,
             form: None,
             middleware: None,
+            resource: None,
             constants: Vec::new(),
             refused_constants: Vec::new(),
         }
@@ -158,9 +161,12 @@ impl Converter<'_> {
                 continue;
             }
             let key = self.name_key(&declaration.name, declaration.name.value);
-            // A form request is the request it validates (P2R-715).
+            // A form request is the request it validates (P2R-715), and a JSON resource the
+            // answer it gives (P2R-719).
             let ty = if self.is_form_request(declaration) {
                 RustType::FormRequest(rust_name.clone())
+            } else if self.is_resource(declaration) {
+                RustType::Response
             } else {
                 RustType::Class(rust_name.clone())
             };
@@ -201,6 +207,14 @@ impl Converter<'_> {
                     if let Some(index) = self.class_index(declaration) {
                         let rules = self.form_rules(declaration);
                         self.classes[index].form = Some(rules);
+                    }
+                    continue;
+                }
+                // A JSON resource holds the object of its `toArray()` (P2R-719).
+                Statement::Class(declaration) if self.is_resource(declaration) => {
+                    if let Some(index) = self.class_index(declaration) {
+                        let key = self.classes[index].key.clone();
+                        self.classes[index].resource = self.resource(declaration, &key);
                     }
                     continue;
                 }
@@ -2126,6 +2140,17 @@ impl Converter<'_> {
         let outer_class = self.current_class.replace(class);
         // A method has its own variables, as a function does.
         let statements: Vec<&Statement<'_>> = block.statements.iter().collect();
+        // `return new R($model);` as the whole body (P2R-719).
+        let outer_return = self.sole_return.take();
+        if let [
+            Statement::Return(Return {
+                value: Some(Expression::Instantiation(new)),
+                ..
+            }),
+        ] = statements.as_slice()
+        {
+            self.sole_return = Some(new.span());
+        }
         let of = BodyOf {
             name: &method.name,
             kind: "method",
@@ -2137,6 +2162,7 @@ impl Converter<'_> {
         let (body, parameters) = self.convert_body(&of, &statements, |_, _| {});
         self.current_method = outer_method;
         self.current_class = outer_class;
+        self.sole_return = outer_return;
         // A method of a trait impl takes the trait's visibility (P2R-371).
         let public = if self.trait_of(class, at).is_some() {
             ""
@@ -2192,6 +2218,9 @@ impl Converter<'_> {
         if self.classes[index].form.is_some() {
             self.refuse_expression(node, super::requests::FORM_USE);
             return None;
+        }
+        if self.classes[index].resource.is_some() {
+            return self.resource_instantiation(instantiation, node, index);
         }
         // The refused constructor parameter is the problem reported for the class.
         if !self.classes[index].complete {
@@ -2289,6 +2318,9 @@ impl Converter<'_> {
             return converted;
         }
         if let Some(converted) = self.model_save(call, node) {
+            return converted;
+        }
+        if let Some(converted) = self.resource_response(call, node) {
             return converted;
         }
         let Some((object, ty)) = self.expression(call.object) else {
@@ -2395,6 +2427,9 @@ impl Converter<'_> {
         if index.is_some_and(|index| self.classes[index].form.is_some()) {
             self.refuse_expression(node, super::requests::FORM_USE);
             return None;
+        }
+        if let Some(index) = index.filter(|&index| self.classes[index].resource.is_some()) {
+            return self.resource_static(call, node, index);
         }
         let found = match (index, &call.method) {
             (Some(index), ClassLikeMemberSelector::Identifier(name)) => {

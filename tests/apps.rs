@@ -563,7 +563,8 @@ fn a_json_response_gives_the_bytes_of_laravel() {
 /// P2R-711: the route's index gives its controller method's answer.
 #[test]
 fn a_route_dispatches_to_its_controller() {
-    let answer = app::php2rust::routes::dispatch(0);
+    let request = app::php2rust::http::Request::new("POST", "/api/literal", "", b"");
+    let answer = app::php2rust::routes::dispatch(0, &request);
     assert_eq!((answer.status, answer.body.as_str()), (201, r#"{"id":7}"#));
     assert_eq!(app::php2rust::routes::ROUTES[0].3, "created");
 }
@@ -742,7 +743,7 @@ fn a_route_outside_its_form_stops() {
             let (line, column) = at.split_once(':').expect("a line and a column");
             let column: usize = column.parse().expect("a column");
             format!(
-                "app/routes/api.php:{line}:{}: this route converts only to a public method without parameters that returns JsonResponse, of a class of the app (P2R-711)",
+                "app/routes/api.php:{line}:{}: this route converts only to a public method without parameters or with one Request, that returns JsonResponse, of a class of the app (P2R-711)",
                 column + array
             )
         })
@@ -754,6 +755,111 @@ fn a_route_outside_its_form_stops() {
             at(bootstrap, "AddAppHeader::class")
         ),
     );
+    assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
+    assert!(!dir.join("out").exists(), "a crate was written");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// A controller that reads its request through the typed reads of P2R-708.
+const ECHO: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Http\\Controllers;
+
+use Illuminate\\Http\\JsonResponse;
+use Illuminate\\Http\\Request;
+
+final class LiteralController
+{
+    public function echo(Request $request): JsonResponse
+    {
+        return new JsonResponse(['has' => $request->has('name'), 'name' => $request->string('name')->toString(), 'on' => $request->boolean('on')]);
+    }
+}
+";
+
+const ECHO_ROUTES: &str = "<?php
+
+declare(strict_types=1);
+
+use App\\Http\\Controllers\\LiteralController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::post('/echo', [LiteralController::class, 'echo']);
+";
+
+/// The answers PHP 8.3 to 8.6 gave on a copy of the demo app with this controller (P2R-713).
+const ECHO_TEST: &str = r##"use app::php2rust::http::handle;
+use app::php2rust::routes::{ROUTES, dispatch};
+
+fn answer(content_type: &str, query: &str, body: &[u8]) -> String {
+    let headers = vec![("content-type".to_owned(), content_type.as_bytes().to_vec())];
+    let target = format!("/api/echo{query}");
+    let answer = handle(&ROUTES, dispatch, "POST", &target, &headers, Some(body));
+    format!("{} {}", answer.status, answer.body)
+}
+
+#[test]
+fn a_request_reaches_its_controller() {
+    let json = "application/json";
+    assert_eq!(answer(json, "", br#"{"name":" a ","on":"yes"}"#), r#"200 {"has":true,"name":"a","on":true}"#);
+    assert_eq!(answer(json, "", b"{}"), r#"200 {"has":false,"name":"","on":false}"#);
+    let form = "application/x-www-form-urlencoded";
+    assert_eq!(answer(form, "", b"name=%20b%20&on=1"), r#"200 {"has":true,"name":"b","on":true}"#);
+    assert_eq!(answer("text/plain", "?name=q&on=on", b""), r#"200 {"has":true,"name":"q","on":true}"#);
+    assert_eq!(answer(json, "", br#"{"name":null,"on":false}"#), r#"200 {"has":true,"name":"","on":false}"#);
+    assert_eq!(answer(json, "", br#"{"name":["x"]}"#), "500 {\n    \"message\": \"Server Error\"\n}");
+}
+"##;
+
+/// P2R-713: a controller method that takes the request gets the server's request.
+#[test]
+fn a_request_parameter_converts() {
+    let Some(vendor) = demo_vendor("Request") else {
+        return;
+    };
+    let dir = served("request", ECHO, ECHO_ROUTES);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/echo.rs"), ECHO_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-713: a read outside the typed reads stops at its call.
+#[test]
+fn a_request_read_outside_its_form_stops() {
+    let Some(vendor) = demo_vendor("Request stop") else {
+        return;
+    };
+    let controller = ECHO.replace(
+        "'on' => $request->boolean('on')]);\n    }\n",
+        "'n' => $request->integer('n')]);\n    }\n\n    public function input(Request $request): JsonResponse\n    {\n        return new JsonResponse(['all' => $request->input('name')]);\n    }\n",
+    );
+    let dir = served("request-stop", &controller, ECHO_ROUTES);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let file = "app/app/Http/Controllers/LiteralController.php";
+    let expected = [
+        format!(
+            "{file}:{}: integer() converts only on a key that a rule of a form request validates (P2R-713)",
+            at(&controller, "$request->integer")
+        ),
+        format!(
+            "{file}:{}: a request is read only through has(), string()->toString() and boolean() (P2R-713)",
+            at(&controller, "$request->input")
+        ),
+    ];
     assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
     assert!(!dir.join("out").exists(), "a crate was written");
     fs::remove_dir_all(&dir).expect("clean up");

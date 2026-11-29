@@ -150,7 +150,7 @@ impl RouteTable {
                 start: self.arrays[index].0,
                 end: self.arrays[index].1,
                 origin: Origin::Tool,
-                message: "this route converts only to a public method without parameters that returns JsonResponse, of a class of the app (P2R-711)".to_owned(),
+                message: "this route converts only to a public method without parameters or with one Request, that returns JsonResponse, of a class of the app (P2R-711)".to_owned(),
             })
             .collect();
         problem::render_files(&[(self.shown.as_str(), &self.parsed)], problems)
@@ -163,8 +163,14 @@ impl RouteTable {
             .enumerate()
             .map(|(index, call)| format!("        {index} => {call},"))
             .collect();
+        // rustc warns of a parameter that no controller method takes (P2R-50).
+        let request = if calls.iter().any(|call| call.ends_with("(request)")) {
+            "request"
+        } else {
+            "_request"
+        };
         format!(
-            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711).\npub fn dispatch(route: usize) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n",
+            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711), given\n/// `request` when it takes it (P2R-713).\npub fn dispatch(route: usize, {request}: &crate::php2rust::http::Request) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n",
             self.text,
             arms.join("\n")
         )
@@ -920,7 +926,16 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
             .collect();
-        let dispatch = |route: usize| json_object(200, [("route", Json::from(route as i64))]);
+        let dispatch = |route: usize, request: &Request| {
+            let name = request.string("name").expect("a string");
+            json_object(
+                200,
+                [
+                    ("route", Json::from(route as i64)),
+                    ("name", Json::from(name)),
+                ],
+            )
+        };
         handle(&ROUTES, dispatch, method, target, &headers, body)
     }
 
@@ -929,7 +944,14 @@ mod tests {
     #[test]
     fn a_request_is_answered_in_laravels_order() {
         let found = handled("GET", "/api/projects", &[], Some(b""));
-        assert_eq!((found.status, found.body.as_str()), (200, "{\"route\":0}"));
+        let body = "{\"route\":0,\"name\":\"\"}";
+        assert_eq!((found.status, found.body.as_str()), (200, body));
+        // The controller gets the request's input (P2R-713).
+        let query = handled("GET", "/api/projects?name=a", &[], Some(b""));
+        assert_eq!(query.body, "{\"route\":0,\"name\":\"a\"}");
+        let json: [(&str, &[u8]); 1] = [("Content-Type", b"application/json")];
+        let posted = handled("POST", "/api/projects", &json, Some(b"{\"name\":\" b \"}"));
+        assert_eq!(posted.body, "{\"route\":1,\"name\":\"b\"}");
         let json = [
             ("Cache-Control", "no-cache, private"),
             ("Content-Type", "application/json"),
@@ -978,7 +1000,7 @@ mod tests {
     /// next request, measured on PHP 8.3 to 8.6 on 29 Nov 2026 (P2R-712).
     #[test]
     fn a_panic_of_the_app_answers_500() {
-        let broken = |_: usize| -> Response { panic!("a broken store") };
+        let broken = |_: usize, _: &Request| -> Response { panic!("a broken store") };
         let answer = handle(&ROUTES, broken, "GET", "/api/projects", &[], Some(b""));
         assert_eq!(
             (answer.status, answer.body.as_str()),

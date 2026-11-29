@@ -195,7 +195,7 @@ pub(super) fn refusal(
             Some("<, >, <= and >= on enums are not supported (P2R-112)")
         }
         RustType::Enum(_) => None,
-        RustType::Class(_) => Some("an object cannot be compared (P2R-136)"),
+        RustType::Class(_) | RustType::Request => Some("an object cannot be compared (P2R-136)"),
         RustType::Shape(_) => Some("an array shape cannot be compared (P2R-201)"),
         RustType::Union(_) => Some(UNION_COMPARED),
         RustType::Map(..) => Some("a comparison of maps is not supported (P2R-242)"),

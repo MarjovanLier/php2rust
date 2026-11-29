@@ -665,6 +665,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   nor by `--include`, a symbolic link below an include path, or an included file that
   is skipped): PHP calls that function, Rust calls the built-in or the input's global
   function of that name. Give a link's target as its own `--include`.
+- A request to a converted Laravel app with a form or query value that is not UTF-8
+  after decoding: Laravel reads its bytes, the Rust reads no input there.
 - The errors above that Rust turns into panics are not exceptions, so a
   `catch (Throwable $e)` does not catch them.
 - An uncaught exception writes a shorter message than PHP's (no file, line or stack

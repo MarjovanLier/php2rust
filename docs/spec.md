@@ -602,6 +602,9 @@ requirement IDs.
     an include path, or an included file that P2R-340 skips): PHP calls
     that function, Rust calls the built-in or the input's global function
     of that name. A link's target can be given as its own `--include`.
+  - A request to a converted app (P2R-708) with a form or query value that
+    is not UTF-8 after decoding: Laravel reads its bytes, the Rust reads no
+    input there.
   - The errors above that Rust turns into panics are not exceptions of
     P2R-210, so a `catch (Throwable $e)` (P2R-214) does not catch them.
   - Comments and docblocks are not copied (version 1).
@@ -5346,6 +5349,73 @@ and whitespace do not matter and anything else is a stop.
   Measured on PHP 8.3 to 8.6 on 28 Nov 2026. On a file system that ignores
   letter case `php -S` also takes `/INDEX.PHP` for the front controller,
   which is the server's lookup and not Laravel's; the module does not.
+- **P2R-708** The module `php2rust::http` MUST give an app's code the
+  request's input as Laravel 13 gives it, measured on a copy of the demo
+  app with probe routes under `php -S` on 28 Nov 2026:
+  - the input is the body when the `Content-Type` holds `/json` or
+    `+json`, as `(array) json_decode($body, true)` gives it (a blank body,
+    one that is not JSON, nests deeper than 512 or holds an unpaired
+    surrogate as no input; a scalar at the top under the key `0`; an int
+    beyond the int range as a float; a repeated key with its last value in
+    its first place); else nothing for `GET` and `HEAD`, the form body for
+    `application/x-www-form-urlencoded`, the fields of a
+    `multipart/form-data` body (a file part counts for `has` alone, under
+    its top-level name), and nothing for another type; and then each key of
+    the query string (the request target after its first `?`, up to the
+    first `#` of the target) that the body lacks;
+  - a multipart body is read as PHP reads it: a part starts at a line that
+    is exactly `--` and the boundary (LF or CRLF, text before it skipped),
+    its content ends at the next `\n--` and the boundary at a line start or
+    at the end of the body, and a part after the closing `--` line is read
+    too; the boundary is the first `boundary=` of the
+    `Content-Type`, in double quotes or up to `,` or `;`; the first
+    `Content-Disposition` (a line that starts with a space or has no `:`
+    continues the header before it) gives the last of its `name`s and
+    `filename`s, in single or double quotes (`;` kept, `\\` and the escaped
+    quote unescaped) or up to a space; a part without that header is
+    skipped, and one with neither a `name` nor a `filename` ends the
+    reading; a file without a `name` takes the next number from 0, and one
+    with an empty `filename` is no field and no upload; and, as PHP's
+    `max_file_uploads`, `max_input_vars` and `max_multipart_body_parts`
+    give it, the 21st file and the 1001st field are skipped, and the
+    reading ends after 1020 parts that have the header;
+  - a query string, a form body and the fields of a multipart body are read
+    as `parse_str` reads them:
+    pairs split by `&`, `+` and `%XX` decoded, a leading space dropped from
+    a key, `.` and a space in its base name as `_`, `[x]` and `[]` as
+    nested keys, a repeated key with its last value, and, as PHP's
+    `max_input_vars` and `max_input_nesting_level` give it, only the first
+    1000 pairs, no key nested deeper than 64, and no append whose next
+    index would pass the int range;
+  - before the app's code reads it, every string value is trimmed of the
+    characters `Str::trim` removes (PHP's `\s` with `u`, Laravel's
+    `INVISIBLE_CHARACTERS` and ` \n\r\t\v\0`), apart from the top-level
+    values of `password`, `password_confirmation` and `current_password`,
+    and an empty string then becomes `null`, as Laravel's `TrimStrings` and
+    `ConvertEmptyStringsToNull` do;
+  - the typed reads of ADR 0015 give, for the value under a top-level key:
+    `has` true when the key is there, a `null` value included;
+    `string(..)->toString()` the value as PHP's `(string)` writes it
+    (`null` and `false` as `""`, `true` as `"1"`, an int in decimal, a
+    float rounded to 14 significant digits without trailing zeros, in the
+    form `1.2345678901234E+14`, with `.0` after a mantissa of one digit,
+    when its decimal exponent is 14 or more or below -4, and `-0` for minus
+    zero), and 500 `Server Error` for an array; `integer(..)` the value as
+    `(int)` gives it (a string's leading number, with a fraction or an
+    exponent read as a float, saturating at the int range otherwise; a
+    float cut towards zero; `true` as 1; `null`, `false` and a missing key
+    as 0; an array as 0 when it is empty and 1 otherwise); and `boolean(..)`
+    true for `true`, `1`, `1.0` and the strings `1`, `true`, `on` and `yes`
+    in any letter case after trimming, false otherwise.
+
+  `integer(..)` of a float outside the int range wraps modulo 2^64 on PHP
+  8.3 and 8.4 and answers 500 on PHP 8.5 and 8.6, so `integer('<key>')`
+  converts only on a key that an `integer` rule of the request's form
+  request validates, which answers 422 for such a float on every version
+  (`1e20`, `9223372036854775808` and `5.5` are refused; `1.0` and `-0.0`
+  pass as 1 and 0), and stops elsewhere. A form or query value that is not
+  UTF-8 after decoding reads as no input, where Laravel keeps its bytes: a
+  known difference (P2R-60), which the owner accepted on 28 Nov 2026.
 - **P2R-709** The module `php2rust::http` MUST write the JSON body of an
   answer that an app's code builds as PHP's `json_encode` writes it with no
   flags, as Laravel's `JsonResponse` and its JSON resources do, measured

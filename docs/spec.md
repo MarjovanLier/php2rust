@@ -188,7 +188,9 @@ parent's key. Section 42 (creating and finding models) was written on 16
 Oct 2026; it changes P2R-07, P2R-75, P2R-401, P2R-404, the checklist
 and the roadmap of section 10. Section 56 (`min` and `max` over ints)
 was written on 29 Nov 2026; it changes P2R-48, P2R-75, the checklist
-and the roadmap of section 10.
+and the roadmap of section 10. Section 57 (named arguments of built-in
+functions) was written on 29 Nov 2026; it changes P2R-169 and the
+roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -817,13 +819,16 @@ Each milestone gets its own requirements in this file when its work starts.
 - **Version 3 of `StringManipulation`**, set on 29 Nov 2026 under Marjo's
   direction of that day: a run on its `src/` stopped 14 times, so the
   sections from 56 on convert what it adds, one form per section:
-  `min` and `max` over ints (section 56); then named arguments of
-  built-in functions, a class constant as a parameter default, and the
-  patterns that its private `regexReplace` passes on. Look-around
-  converts on the `fancy-regex` crate, which Marjo chose on that day;
-  its section follows the library's v3.0.3 tag, as does
-  `date_create_immutable_from_format`. Strings stay `String`, so input
-  that is not valid UTF-8 stays a known difference (P2R-60).
+  `min` and `max` over ints (section 56); named arguments of built-in
+  functions (section 57); then a class constant as a parameter default,
+  the patterns and replacements that its private `regexReplace` passes
+  on with `?? $subject`, look-around on the `fancy-regex` crate, which
+  Marjo chose on that day, `preg_split` with
+  `PREG_SPLIT_DELIM_CAPTURE`, a `match` as the right side of `.=`, and
+  `date_create_immutable_from_format` with the interpolated format
+  `"e\\#{$format}"`, as the library's v3.0.3 tag (4e3b5a8) writes them.
+  Strings stay `String`, so input that is not valid UTF-8 stays a known
+  difference (P2R-60).
 - **Milestone 3:** test conversion, PHPUnit and Pest together, into Rust
   `#[test]` functions with the standard assert macros. Needs milestone 2
   (PHPUnit tests are classes, Pest tests are closures).
@@ -1681,8 +1686,9 @@ small helper function that copies PHP's rules.
   These stop the conversion: named arguments in another order, because PHP
   evaluates them in the written order and Rust in parameter order; a
   positional argument after a named one, which PHP rejects and Mago does
-  not report; a named argument of a built-in function or of `E::from()`
-  and `E::tryFrom()` (P2R-114); a spread argument; and a name the function
+  not report; a named argument of a built-in function other than one of
+  P2R-530, of a built-in method, or of `E::from()` and `E::tryFrom()`
+  (P2R-114); a spread argument; and a name the function
   does not have, which PHP rejects when it runs and Mago does not report.
 
 ## 18. Several files as one crate (milestone 2, slice 8)
@@ -5750,6 +5756,29 @@ converts the int form only.
   argument, which PHP reads as an array; an argument of another type, a
   float included; a value that may be null or is a union (P2R-106,
   P2R-232); and a named or spread argument (P2R-169).
+
+## 57. Named arguments of built-in functions (milestone 2, slice 45)
+
+Version 3 of `StringManipulation` writes
+`str_replace('m', replace: 'M', subject: $part)`. A named argument that
+names the parameter at its own position means what a positional argument
+there means, so the call converts as the positional call. The names come
+from Mago's stubs: for the 45 built-in functions that the tool converts or
+that the library calls, PHP 8.3 to 8.6 give the same parameter names under
+Reflection as Mago 1.61.0's stubs do, and Mago reports a name its stub does
+not have (`invalid-named-argument`), measured on 29 Nov 2026.
+
+- **P2R-530** In a call of a built-in function that converts by P2R-48,
+  an argument MAY be named when its name is the name of the parameter at
+  the argument's position, in letter case too, as Mago's stub of the
+  function declares it. The call MUST convert as the call with that
+  argument written positionally. These stop the conversion: a named
+  argument at another position, which leaves out an earlier parameter or
+  changes the order, with `a named argument of a built-in function
+  converts only at the position of its parameter (P2R-530)`; the name of
+  a variadic parameter, with the same message; a positional argument
+  after a named one, which PHP rejects; and, by P2R-169, a spread
+  argument and a named argument of a built-in method.
 
 ## Spec checklist
 

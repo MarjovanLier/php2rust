@@ -17,6 +17,16 @@ final class Text
     {
         return $around . $text . $around;
     }
+
+    public static function marked(string $text, string $prefix = Later::MARK): string
+    {
+        return $prefix . $text;
+    }
+}
+
+final class Later
+{
+    public const string MARK = '#';
 }
 
 enum Mark: string
@@ -32,4 +42,4 @@ function mark(string $text, string $bar = Mark::BAR, Mark $case = Mark::Star): s
 }
 
 echo '[', Text::trim("\t x \n"), '][', Text::trim('xxaxx', 'x'), "]\n";
-echo Text::wrap('a'), ' ', Text::wrap('a', '-'), ' ', mark('b'), ' ', mark('b', '+'), "\n";
+echo Text::wrap('a'), ' ', Text::wrap('a', '-'), ' ', mark('b'), ' ', mark('b', '+'), ' ', Text::marked('c'), "\n";

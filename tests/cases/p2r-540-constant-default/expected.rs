@@ -18,6 +18,21 @@ impl Text {
     pub fn wrap(text: &str, around: &str) -> String {
         return format!("{}{}{}", around, text, around);
     }
+
+    pub fn marked(text: &str, prefix: &str) -> String {
+        return format!("{}{}", prefix, text);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Later {}
+
+impl Later {
+    pub const MARK: &str = "#";
+
+    pub fn new() -> Later {
+        Later {}
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,5 +106,7 @@ fn main() {
     print!("{}", mark("b", "|", Mark::Star));
     print!(" ");
     print!("{}", mark("b", "+", Mark::Star));
+    print!(" ");
+    print!("{}", Text::marked("c", "#"));
     print!("\n");
 }

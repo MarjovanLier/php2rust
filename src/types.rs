@@ -890,6 +890,30 @@ pub fn only_null(union: &TUnion) -> bool {
     !union.types.is_empty() && union.types.iter().all(|a| matches!(a, TAtomic::Null))
 }
 
+/// True when `union` is a list of strings or `false`, as Mago types `preg_split()`, whose
+/// `false` the output never gives (P2R-580).
+pub fn strings_or_false(union: &TUnion) -> bool {
+    let is_false = |atomic: &TAtomic| {
+        matches!(
+            atomic,
+            TAtomic::Scalar(TScalar::Bool(TBool { value: Some(false) }))
+        )
+    };
+    let lists: Vec<TAtomic> = union
+        .types
+        .iter()
+        .filter(|a| !is_false(a))
+        .cloned()
+        .collect();
+    union.types.iter().any(is_false)
+        && list_elements(&TUnion::from_vec(lists)).is_some_and(|elements| {
+            elements
+                .types
+                .iter()
+                .all(|a| matches!(a, TAtomic::Scalar(TScalar::String(_))))
+        })
+}
+
 /// True when `union` is `mixed`, or `scalar` after `is_scalar()`: what Mago knows of a
 /// parameter that the `ArrayAccess` template types (P2R-220).
 pub fn mixed_or_scalar(union: &TUnion) -> bool {

@@ -1392,6 +1392,16 @@ impl Converter<'_> {
             (Err(_), Some(value @ RustType::Shape(name))) if name == dates::DATE_PARTS => {
                 Ok(value.clone())
             }
+            // Mago types `preg_split()` as `list<string>|false`, and its helper always gives
+            // the list (P2R-580).
+            (Err(_), Some(value @ RustType::Vec(element)))
+                if **element == RustType::String
+                    && self
+                        .expression_type(node)
+                        .is_some_and(types::strings_or_false) =>
+            {
+                Ok(value.clone())
+            }
             (found, _) => found,
         };
         let (var, declared) = self.record_write(variable);

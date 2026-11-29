@@ -115,7 +115,7 @@ impl Converter<'_> {
             return false;
         };
         let (
-            AssignmentOperator::Assign(_),
+            operator @ (AssignmentOperator::Assign(_) | AssignmentOperator::Concat(_)),
             Expression::Variable(Variable::Direct(variable)),
             Expression::Match(node),
         ) = (
@@ -126,6 +126,10 @@ impl Converter<'_> {
         else {
             return false;
         };
+        if matches!(operator, AssignmentOperator::Concat(_)) {
+            self.match_concat(expression, variable, node, depth, body);
+            return true;
+        }
         // A `null` or `[]` arm takes the variable's type, or the type Mago gives the whole
         // `match` for a new variable (P2R-21, P2R-102).
         let expected = self
@@ -200,6 +204,64 @@ impl Converter<'_> {
         };
         push_match(open, lines, depth, "};", body);
         true
+    }
+
+    /// `$v .= match (...) {...};` on a `String` variable as `v += &match .. {..};`, each arm
+    /// an owned `String`. PHP runs the `match` before it joins, as Rust does before it adds
+    /// (P2R-581).
+    fn match_concat(
+        &mut self,
+        expression: &Expression<'_>,
+        variable: &DirectVariable<'_>,
+        node: &Match<'_>,
+        depth: usize,
+        body: &mut Vec<String>,
+    ) {
+        let converted = self.match_arms(node, Some(&RustType::String));
+        let current = self.variable(variable);
+        let (Some(converted), Some((_, current))) = (converted, current) else {
+            self.record_write(variable);
+            return;
+        };
+        if current != RustType::String {
+            self.record_write(variable);
+            let message = if matches!(current, RustType::Option(_)) {
+                nulls::NULL_JOINED
+            } else {
+                "a match after .= converts only on a string variable (P2R-581)"
+            };
+            self.refuse(expression, message);
+            return;
+        }
+        let mut lines = Vec::new();
+        for arm in converted.arms {
+            // A `throw` arm (P2R-215).
+            if let RExpr::Raw(text) = arm.expr {
+                lines.push((arm.pattern, text));
+                continue;
+            }
+            if arm.ty != RustType::String {
+                self.record_write(variable);
+                self.refuse(
+                    arm.node,
+                    "the arms of a match after .= must give strings (P2R-581)",
+                );
+                return;
+            }
+            let Some(stored) = self.stored(arm.node, arm.expr, &arm.ty, expression.span()) else {
+                return;
+            };
+            lines.push((arm.pattern, printer::expr(&stored, false)));
+        }
+        let Some((var, _)) = self.write(variable, expression, None) else {
+            return;
+        };
+        let open = format!(
+            "{} += &match {} {{",
+            self.variables.name_of(var),
+            converted.subject
+        );
+        push_match(emit(depth, open), lines, depth, "};", body);
     }
 
     /// Converts the subject and the arms, with `expected` as the type of a `null` or `[]`

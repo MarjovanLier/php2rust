@@ -104,6 +104,9 @@ impl Converter<'_> {
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"fdiv") => {
                 self.fdiv(call, expression)
             }
+            Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"preg_split") => {
+                self.preg_split(call, expression)
+            }
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"min") => {
                 self.min_max(call, expression, "min")
             }

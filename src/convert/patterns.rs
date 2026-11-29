@@ -73,6 +73,100 @@ impl Converter<'_> {
         replaced
     }
 
+    /// `preg_split(P, S)`, `preg_split(P, S, -1, PREG_SPLIT_DELIM_CAPTURE)` or
+    /// `preg_split(P, S, flags: PREG_SPLIT_DELIM_CAPTURE)` with a `u` pattern, as
+    /// `php_preg_split(r"..", s, captures)` (P2R-580).
+    pub(super) fn preg_split(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        let captured = |value: &Expression<'_>| {
+            matches!(
+                unparenthesized(value),
+                Expression::ConstantAccess(constant)
+                    if constant.name.value().strip_prefix(b"\\").unwrap_or(constant.name.value())
+                        == b"PREG_SPLIT_DELIM_CAPTURE"
+            )
+        };
+        let no_limit = |value: &Expression<'_>| match unparenthesized(value) {
+            Expression::UnaryPrefix(unary) => {
+                matches!(unary.operator, UnaryPrefixOperator::Negation(_))
+                    && matches!(
+                        unparenthesized(unary.operand),
+                        Expression::Literal(Literal::Integer(LiteralInteger {
+                            value: Some(1),
+                            ..
+                        }))
+                    )
+            }
+            _ => false,
+        };
+        let arguments = call.argument_list.arguments.as_slice();
+        let positional = |argument: &Argument<'_>| {
+            matches!(argument, Argument::Positional(_)) && !argument.is_unpacked()
+        };
+        let captures = match arguments {
+            [pattern, subject] if positional(pattern) && positional(subject) => Some(false),
+            [pattern, subject, limit, flags]
+                if [pattern, subject, limit, flags].into_iter().all(positional)
+                    && no_limit(limit.value())
+                    && captured(flags.value()) =>
+            {
+                Some(true)
+            }
+            [pattern, subject, Argument::Named(flags)]
+                if positional(pattern)
+                    && positional(subject)
+                    && flags.name.value == b"flags"
+                    && captured(flags.value) =>
+            {
+                Some(true)
+            }
+            _ => None,
+        };
+        let Some(captures) = captures else {
+            self.refuse_expression(
+                node,
+                "preg_split() converts as preg_split(P, S), preg_split(P, S, -1, PREG_SPLIT_DELIM_CAPTURE) or preg_split(P, S, flags: PREG_SPLIT_DELIM_CAPTURE) only (P2R-580)",
+            );
+            return None;
+        };
+        let pattern = match self.literal_text(arguments[0].value()) {
+            Some(text) => unicode_pattern(text.as_bytes()),
+            None => Err(
+                "a pattern converts only as a string literal or a constant of the file whose value is one (P2R-260)"
+                    .to_owned(),
+            ),
+        };
+        let pattern = match pattern {
+            Ok(pattern) if pattern.empty => {
+                self.refuse(
+                    arguments[0].value(),
+                    "a pattern that can match the empty string is not supported in preg_split(), because PCRE then splits where fancy-regex does not (P2R-580)",
+                );
+                None
+            }
+            Ok(pattern) => Some(pattern),
+            Err(message) => {
+                self.refuse(arguments[0].value(), message);
+                None
+            }
+        };
+        let subject = self.typed_argument(
+            arguments[1].value(),
+            &RustType::String,
+            "preg_split() converts on a string subject only (P2R-580)",
+        );
+        let (pattern, subject) = (pattern?, subject?);
+        let subject = self.borrowed(subject, &RustType::String);
+        let arguments = vec![raw(&pattern.text), subject, RExpr::Bool(captures)];
+        Some((
+            self.helper_call(Helper::PhpPregSplit, arguments),
+            RustType::Vec(Box::new(RustType::String)),
+        ))
+    }
+
     /// A call of a private wrapper of `preg_replace` as the `preg_replace` it makes with the
     /// call's arguments (P2R-570).
     pub(super) fn wrapper_call(
@@ -466,6 +560,9 @@ fn raw(text: &str) -> RExpr {
     RExpr::Path(format!("r{hashes}\"{text}\"{hashes}"))
 }
 
+/// The problem of a class that the `u` flag reads with Unicode's tables (P2R-580).
+const UNICODE_CLASS: &str = r"a pattern with the u flag converts without \d, \w, \s, \b, their capitals and the POSIX classes, which u reads with Unicode's tables (P2R-580)";
+
 /// The POSIX classes PCRE and `regex` both read alike inside a class (P2R-260).
 const POSIX: [&str; 14] = [
     "alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph", "lower", "print", "punct",
@@ -521,19 +618,48 @@ pub(super) fn rust_pattern(php: &[u8], around: bool) -> Result<Pattern, String> 
             prefix.push_str(text);
         }
     }
-    let (body, arounds) = translate(body, flags.contains(&b'm'), around)?;
+    let (body, arounds) = translate(body, flags.contains(&b'm'), around, false)?;
+    checked(&body, &arounds, &prefix, false)
+}
+
+/// The Rust pattern of a `preg_split` pattern with the `u` flag and no other, or the problem
+/// that stops it (P2R-580).
+pub(super) fn unicode_pattern(php: &[u8]) -> Result<Pattern, String> {
+    printable(php)?;
+    let (body, flags) = split(php)?;
+    if flags.is_empty() || !flags.iter().all(|&flag| flag == b'u') {
+        return Err(
+            "preg_split() converts a pattern with the flag u and no other flag (P2R-580)"
+                .to_owned(),
+        );
+    }
+    let (body, arounds) = translate(body, false, true, true)?;
+    checked(&body, &arounds, "", true)
+}
+
+/// The checks of a translated `body` after its flags `prefix`: it compiles, it repeats no
+/// part that can match empty, and each look-behind has one length; then the pattern for
+/// `regex` in `(?-u)` mode, or for `fancy-regex` when it holds look-around or reads
+/// `unicode` text (P2R-260, P2R-550, P2R-580).
+fn checked(body: &str, arounds: &[Around], prefix: &str, unicode: bool) -> Result<Pattern, String> {
     // The `regex` checks read each look-around as the empty group it matches.
-    let mut plain = body.clone();
+    let mut plain = body.to_owned();
     for group in arounds.iter().rev() {
         plain.replace_range(group.start..group.end, "(?:)");
     }
-    let checked = format!("(?-u){prefix}{plain}");
-    if regex::bytes::Regex::new(&checked).is_err() {
+    let mode = if unicode { "" } else { "(?-u)" };
+    let checked = format!("{mode}{prefix}{plain}");
+    let compiles = if unicode {
+        regex::Regex::new(&checked).is_ok()
+    } else {
+        regex::bytes::Regex::new(&checked).is_ok()
+    };
+    if !compiles {
         return Err("this pattern does not compile in Rust's regex crate (P2R-260)".to_owned());
     }
     let parse = |text: &str| {
         regex_syntax::ParserBuilder::new()
-            .utf8(false)
+            .utf8(unicode)
             .build()
             .parse(text)
             .map_err(|_| "this pattern does not compile in Rust's regex crate (P2R-260)".to_owned())
@@ -548,19 +674,23 @@ pub(super) fn rust_pattern(php: &[u8], around: bool) -> Result<Pattern, String> 
     for group in arounds.iter().filter(|group| group.behind) {
         // The body after `(?<=` or `(?<!` and before `)`.
         let inner = parse(&format!(
-            "(?-u){prefix}{}",
+            "{mode}{prefix}{}",
             &body[group.start + 4..group.end - 1]
         ))?;
-        let properties = inner.properties();
-        if properties.maximum_len() != Some(properties.minimum_len().unwrap_or(0)) {
+        if fixed_length(&inner).is_none() {
             return Err(
-                "a look-behind converts only when its body matches one fixed number of bytes (P2R-550)"
+                "a look-behind converts only when its body matches one fixed length, in characters with u and in bytes without (P2R-550)"
                     .to_owned(),
             );
         }
     }
     let empty = hir.properties().minimum_len() == Some(0);
-    let text = if arounds.is_empty() {
+    let text = if unicode {
+        if fancy_regex::Regex::new(body).is_err() {
+            return Err("this pattern does not compile in fancy-regex (P2R-580)".to_owned());
+        }
+        body.to_owned()
+    } else if arounds.is_empty() {
         checked
     } else {
         // `fancy-regex` refuses `(?-u)`; its ASCII bytes mode reads the subject as PCRE
@@ -633,6 +763,32 @@ fn printable(php: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The one number of characters, or of bytes without `u`, that `hir` always matches, as
+/// PCRE counts a look-behind; `None` when it can match two lengths (P2R-550, P2R-580).
+fn fixed_length(hir: &Hir) -> Option<usize> {
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => Some(0),
+        HirKind::Literal(literal) => Some(
+            std::str::from_utf8(&literal.0).map_or(literal.0.len(), |text| text.chars().count()),
+        ),
+        HirKind::Class(_) => Some(1),
+        HirKind::Capture(capture) => fixed_length(&capture.sub),
+        HirKind::Repetition(repetition) if Some(repetition.min) == repetition.max => {
+            Some(fixed_length(&repetition.sub)? * usize::try_from(repetition.min).ok()?)
+        }
+        HirKind::Repetition(_) => None,
+        HirKind::Concat(parts) => parts.iter().map(fixed_length).sum(),
+        HirKind::Alternation(parts) => {
+            let lengths: Option<Vec<usize>> = parts.iter().map(fixed_length).collect();
+            let lengths = lengths?;
+            lengths
+                .iter()
+                .all(|length| *length == lengths[0])
+                .then(|| lengths[0])
+        }
+    }
+}
+
 /// True when the pattern can match a byte above `7F`, which may be one byte of a character
 /// of more than one (P2R-302).
 fn wide(hir: &Hir) -> bool {
@@ -687,8 +843,15 @@ fn split(php: &[u8]) -> Result<(&[u8], &[u8]), String> {
 }
 
 /// The Rust body of the PCRE `body`, checked against the allow-list, with its look-around
-/// groups, which only `around` allows (P2R-550).
-fn translate(body: &[u8], multiline: bool, around: bool) -> Result<(String, Vec<Around>), String> {
+/// groups, which only `around` allows (P2R-550). With `unicode`, for a pattern with `u`,
+/// `\p{L}` and `\P{L}` convert, and the classes that `u` reads with Unicode's tables stop
+/// (P2R-580).
+fn translate(
+    body: &[u8],
+    multiline: bool,
+    around: bool,
+    unicode: bool,
+) -> Result<(String, Vec<Around>), String> {
     let mut out = String::new();
     let mut last = Last::Open;
     let mut at = 0;
@@ -698,6 +861,26 @@ fn translate(body: &[u8], multiline: bool, around: bool) -> Result<(String, Vec<
     while at < body.len() {
         let byte = body[at];
         match byte {
+            b'\\' if unicode => {
+                let rest = &body[at..];
+                if let Some(letter) = [&br"\p{L}"[..], br"\P{L}"]
+                    .into_iter()
+                    .find(|letter| rest.starts_with(letter))
+                {
+                    out.push_str(std::str::from_utf8(letter).unwrap_or_default());
+                    last = Last::Atom;
+                    at += letter.len();
+                    continue;
+                }
+                if rest.get(1).is_some_and(|next| b"dDwWsSbB".contains(next)) {
+                    return Err(UNICODE_CLASS.to_owned());
+                }
+                let (text, kind, used) = escape(rest, false)?;
+                out.push_str(&text);
+                last = kind;
+                at += used;
+                continue;
+            }
             b'\\' => {
                 let (text, kind, used) = escape(&body[at..], false)?;
                 out.push_str(&text);
@@ -706,7 +889,16 @@ fn translate(body: &[u8], multiline: bool, around: bool) -> Result<(String, Vec<
                 continue;
             }
             b'[' => {
+                let start = out.len();
                 let used = class(&body[at..], &mut out)?;
+                // An escaped backslash before one of these letters stops too, which is safe.
+                if unicode
+                    && ["[:", r"\d", r"\D", r"\w", r"\W", r"\s", r"\S"]
+                        .iter()
+                        .any(|class| out[start..].contains(class))
+                {
+                    return Err(UNICODE_CLASS.to_owned());
+                }
                 last = Last::Atom;
                 at += used;
                 continue;

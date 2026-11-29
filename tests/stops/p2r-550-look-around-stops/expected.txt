@@ -1,6 +1,6 @@
 input.php:7:23: a look-around inside a look-around is not supported (P2R-550)
-input.php:8:23: a look-behind converts only when its body matches one fixed number of bytes (P2R-550)
-input.php:9:23: a look-behind converts only when its body matches one fixed number of bytes (P2R-550)
+input.php:8:23: a look-behind converts only when its body matches one fixed length, in characters with u and in bytes without (P2R-550)
+input.php:9:23: a look-behind converts only when its body matches one fixed length, in characters with u and in bytes without (P2R-550)
 input.php:10:23: a pattern that can match the empty string is not supported in preg_replace(), because PCRE also matches empty right after a match where regex does not (P2R-261)
 input.php:11:23: a pattern converts with a quantifier only after a literal, ., a class or a group (P2R-260)
 input.php:12:23: a pattern converts with the flags i, m and s only (P2R-260)

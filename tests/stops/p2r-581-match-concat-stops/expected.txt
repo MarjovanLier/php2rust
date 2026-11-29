@@ -1,0 +1,4 @@
+input.php:10:20: the arms of a match after .= must give strings (P2R-581)
+input.php:12:5: a value that may be null cannot be joined into a string (P2R-106)
+input.php:17:15: a match converts only as the whole value of a return or an assignment (P2R-120)
+input.php:21:19: a value that may be null cannot be joined into a string (P2R-106)

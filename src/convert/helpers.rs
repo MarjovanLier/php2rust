@@ -32,10 +32,11 @@ pub(super) enum Helper {
     PhpDateCreateFromFormat,
     PhpDateFormat,
     PhpPregReplaceAround,
+    PhpPregSplit,
 }
 
 impl Helper {
-    const ALL: [Helper; 25] = [
+    const ALL: [Helper; 26] = [
         Helper::CtypeDigit,
         Helper::PhpInt,
         Helper::PhpOffset,
@@ -61,6 +62,7 @@ impl Helper {
         Helper::PhpDateCreateFromFormat,
         Helper::PhpDateFormat,
         Helper::PhpPregReplaceAround,
+        Helper::PhpPregSplit,
     ];
 
     fn name(self) -> &'static str {
@@ -90,6 +92,7 @@ impl Helper {
             Helper::PhpDateCreateFromFormat => "php_date_create_from_format",
             Helper::PhpDateFormat => "php_date_format",
             Helper::PhpPregReplaceAround => "php_preg_replace_around",
+            Helper::PhpPregSplit => "php_preg_split",
         }
     }
 
@@ -130,6 +133,7 @@ impl Helper {
             Helper::PhpDateCreateFromFormat => PHP_DATE_CREATE_FROM_FORMAT,
             Helper::PhpDateFormat => PHP_DATE_FORMAT,
             Helper::PhpPregReplaceAround => PHP_PREG_REPLACE_AROUND,
+            Helper::PhpPregSplit => PHP_PREG_SPLIT,
         }
     }
 
@@ -314,6 +318,32 @@ const PHP_PREG_REPLACE_AROUND: &str = r#"fn php_preg_replace_around(pattern: &st
     }
     out.extend_from_slice(&bytes[last..]);
     String::from_utf8_lossy(&out).into_owned()
+}"#;
+
+/// `preg_split()` of a pattern with `u` on `fancy-regex` in its Unicode mode: the text
+/// before each match, then with `captures` each group up to the last one that took part,
+/// and the text after the last match; a search past the backtrack limit panics (P2R-580).
+const PHP_PREG_SPLIT: &str = r#"fn php_preg_split(pattern: &str, subject: &str, captures: bool) -> Vec<String> {
+    let regex = ::fancy_regex::Regex::new(pattern).expect("php2rust checked this pattern");
+    let mut parts = Vec::new();
+    let mut last = 0;
+    for groups in regex.captures_iter(subject) {
+        let groups = groups.expect("the pattern passed the backtrack limit");
+        let whole = groups.get(0).expect("a match has group 0");
+        parts.push(subject[last..whole.start()].to_string());
+        if captures {
+            let used = (1..groups.len())
+                .rev()
+                .find(|&group| groups.get(group).is_some())
+                .unwrap_or(0);
+            for group in 1..=used {
+                parts.push(groups.get(group).map_or("", |m| m.as_str()).to_string());
+            }
+        }
+        last = whole.end();
+    }
+    parts.push(subject[last..].to_string());
+    parts
 }"#;
 
 /// `preg_match()` of a pattern of P2R-260 or P2R-320 where its result is read as a bool

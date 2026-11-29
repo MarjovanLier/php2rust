@@ -191,6 +191,20 @@ impl Converter<'_> {
         equal: bool,
     ) -> Option<Option<(RExpr, RustType)>> {
         let value = beside_false(binary)?;
+        // The list of `preg_split()` is never `false`. The check reads nothing, so a variable
+        // that only it reads stops by P2R-35 instead of leaving an unread Rust variable
+        // (P2R-580).
+        if let Expression::Variable(Variable::Direct(variable)) = unparenthesized(value)
+            && self
+                .lookup(variable)
+                .and_then(|var| self.variables.ty(var))
+                .is_some_and(|ty| *ty == RustType::Vec(Box::new(RustType::String)))
+            && self
+                .expression_type(value)
+                .is_some_and(crate::types::strings_or_false)
+        {
+            return Some(Some((RExpr::Bool(!equal), RustType::Bool)));
+        }
         let date = RustType::Option(Box::new(RustType::DateTime));
         if self.site_type(value).ok()? != date {
             return None;

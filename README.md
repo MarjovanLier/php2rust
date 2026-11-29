@@ -228,7 +228,8 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   in PHP.
 - `if`, `elseif`, `else`, `while`, `for`, `foreach` (value only and `key => value`),
   `break`, `continue` and `return`. `while (true)` and `for (;;)` become `loop`.
-- `match` as the whole value of a `return` or of `$v = match (...) {...}`: a Rust
+- `match` as the whole value of a `return`, of `$v = match (...) {...}`, or of
+  `$v .= match (...) {...}` on a string variable (as `v += &match .. {..}`): a Rust
   `match` on an int, bool, string or enum, whose conditions are literals or enum cases.
   Several conditions in one arm become `a | b`, and `default` becomes `_`, or is left
   out when the other arms already cover every enum case or both `true` and `false`.
@@ -341,6 +342,11 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   in turn, as PHP does. A private static method whose whole body is
   `return preg_replace($p, $r, $s) ?? $s;` is left out of the output, and each call
   converts as that `preg_replace` with the call's own patterns and replacements.
+  `preg_split(P, $s)` and `preg_split(P, $s, flags: PREG_SPLIT_DELIM_CAPTURE)` (or with
+  the limit `-1`) convert for a pattern with `u` and no other flag, without `\d \w \s \b`,
+  their capitals and POSIX classes, and with `\p{L}`, `\P{L}` and look-around, to the
+  helper `php_preg_split` on `fancy-regex`, which gives a `Vec<String>`; a check of its
+  result against `false` is always false.
 - traits that hold only constants: `use T;` in a class or enum copies the trait's
   constants into it, and the trait itself writes nothing. A constant whose value is an
   array of string keys and string values becomes a slice of pairs
@@ -645,10 +651,12 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - A pattern that runs past PCRE's backtrack, recursion or JIT stack limit: PHP's
   `preg_replace()` and `preg_replace_callback()` give `null`, so `??` gives the
   default, and `preg_match()` gives `false`. Rust's `regex` has no such limit and gives
-  the full result. A `preg_replace()` pattern with look-around runs on `fancy-regex`,
-  which panics past its own backtrack limit of 1,000,000 steps.
-- The `u` form of `preg_match()` where a letter that only one Unicode version has
-  stands right before the word: Rust's `\p{L}` follows Unicode 16.0 (`regex-syntax`
+  the full result. A `preg_replace()` pattern with look-around and a `preg_split()`
+  pattern run on `fancy-regex`, which panics past its own backtrack limit of 1,000,000
+  steps.
+- The `u` form of `preg_match()`, and a `preg_split()` pattern with `\p{L}` or `\P{L}`,
+  where a letter that only one Unicode version has stands where the pattern reads it:
+  Rust's `\p{L}` follows Unicode 16.0 (`regex-syntax`
   0.8.11, which the tests build), PHP's follows the PCRE2 it links (17.0 for PCRE2
   10.48, 14.0 for 10.42), so that occurrence can count in one and not in the other.
 - The `u` form of `preg_match()` on a subject that is not valid UTF-8 in PHP (after a

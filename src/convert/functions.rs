@@ -250,7 +250,8 @@ impl Converter<'_> {
     /// The default value of `parameter`, whose type is `ty`, converted at its
     /// declaration, with its Rust type: an int or float literal with or without unary
     /// minus, a bool or string literal, `null` for a nullable declared type, `[]` for a
-    /// list type, or a case of an enum of the file (P2R-168).
+    /// list type, or a case of an enum of the file (P2R-168), or a class constant whose
+    /// value is a string literal (P2R-540).
     pub(super) fn parameter_default(
         &mut self,
         parameter: &FunctionLikeParameter<'_>,
@@ -275,14 +276,14 @@ impl Converter<'_> {
             // report it.
             Expression::Access(Access::ClassConstant(access)) => {
                 !matches!(access.class, Expression::Static(_))
-                    && self.enum_case_of(access).is_some()
+                    && (self.enum_case_of(access).is_some() || self.constant_text(access).is_some())
             }
             _ => false,
         };
         if !form {
             self.refuse_expression(
                 value,
-                "a parameter default must be a literal, null, [] or an enum case (P2R-168)",
+                "a parameter default must be a literal, null, [], an enum case or a string constant (P2R-168)",
             );
             return None;
         }
@@ -320,6 +321,14 @@ impl Converter<'_> {
                     "a parameter default must have the parameter's type (P2R-168)",
                 );
                 return None;
+            }
+            // The literal, as a private constant cannot be named from another module
+            // (P2R-540).
+            Expression::Access(Access::ClassConstant(access))
+                if self.enum_case_of(access).is_none()
+                    && let Some(text) = self.constant_text(access) =>
+            {
+                (RExpr::Str(text), RustType::String)
             }
             other => self.expression(other)?,
         };

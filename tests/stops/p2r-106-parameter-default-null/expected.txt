@@ -1,1 +1,1 @@
-input.php:5:29: a parameter default must be a literal, null, [] or an enum case (P2R-168)
+input.php:5:29: a parameter default must be a literal, null, [], an enum case or a string constant (P2R-168)

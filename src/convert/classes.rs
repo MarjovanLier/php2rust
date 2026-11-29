@@ -181,6 +181,36 @@ impl Converter<'_> {
         }
     }
 
+    /// Reads the constants of every registered class and enum whose members
+    /// `register_class_members` reads, before any signature takes one as a default
+    /// (P2R-156, P2R-540).
+    pub(super) fn register_class_constants(&mut self, program: &Program<'_>) {
+        for statement in program.statements.iter() {
+            let (name, members) = match statement {
+                Statement::Class(declaration)
+                    if self
+                        .class_index(declaration)
+                        .is_some_and(|index| self.classes[index].model)
+                        || self.is_form_request(declaration)
+                        || self.is_resource(declaration)
+                        || self.is_middleware(declaration) =>
+                {
+                    continue;
+                }
+                Statement::Class(declaration) => (&declaration.name, &declaration.members),
+                Statement::Enum(declaration) => (&declaration.name, &declaration.members),
+                _ => continue,
+            };
+            let key = self.name_key(name, name.value);
+            let Some(index) = self.classes.iter().position(|c| c.key == key) else {
+                continue;
+            };
+            let mut all = self.trait_members(program, members);
+            all.extend(members.iter());
+            self.constants(&all, index);
+        }
+    }
+
     /// Checks every registered class and reads its properties and method signatures,
     /// once the functions are known (P2R-130, P2R-131, P2R-135).
     pub(super) fn register_class_members(&mut self, program: &Program<'_>) {
@@ -244,9 +274,6 @@ impl Converter<'_> {
                 self.declared_properties(declaration, index);
             }
             self.method_signatures(name, members, index, &taken);
-            let mut all = self.trait_members(program, members);
-            all.extend(members.iter());
-            self.constants(&all, index);
         }
         self.interface_members(program, &taken);
         for index in 0..self.classes.len() {

@@ -1237,6 +1237,8 @@ impl<'c> Converter<'c> {
         // An exception class of the input takes no struct (P2R-390).
         self.register_exceptions(&program);
         self.register_class_names(&program);
+        // A parameter default may read a class constant (P2R-540).
+        self.register_class_constants(&program);
         self.register(&program);
         self.register_exception_functions(&program);
         self.register_class_members(&program);

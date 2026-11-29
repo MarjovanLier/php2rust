@@ -18,6 +18,9 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Map, Value};
 
+#[path = "support/output_crates.rs"]
+mod output_crates;
+
 // No `float`: php2rust converts no float to text, so the Rust driver could not print one
 // (P2R-602).
 const TYPES: [&str; 7] = [
@@ -541,9 +544,12 @@ fn convert(fixture: &Fixture, input: &Path, output: &Path) -> Result<(), String>
     }
 }
 
+/// rustc with the crates that output names: `indexmap`, `regex` and `fancy-regex`
+/// (P2R-243, P2R-263, P2R-551).
 fn rustc(args: &[&str], dir: &Path) -> Result<(), String> {
     let mut all = vec!["--edition", "2024"];
     all.extend(args);
+    all.extend(output_crates::crate_args().iter().map(String::as_str));
     let build = run("rustc", &all, dir);
     if build.status.success() {
         Ok(())

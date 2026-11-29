@@ -91,80 +91,9 @@ fn tool(args: &[&str], dir: &Path) -> Output {
     run(env!("CARGO_BIN_EXE_php2rust"), &args, dir)
 }
 
-/// The rustc arguments that give output its crates, indexmap 2.14.2 for maps, regex
-/// 1.13.1 for patterns and fancy-regex 0.20.2 for patterns with look-around, built once
-/// from the support project (P2R-243, P2R-263, P2R-551). An unused `--extern` loads nothing.
-fn crate_args() -> &'static [String] {
-    static ARGS: OnceLock<Vec<String>> = OnceLock::new();
-    ARGS.get_or_init(|| {
-        let target = root().join("target").join("output-crates");
-        let manifest = root().join("tests/support/crates/Cargo.toml");
-        let build = run(
-            "cargo",
-            &[
-                "build",
-                "--release",
-                "--locked",
-                "--manifest-path",
-                manifest.to_str().expect("UTF-8 path"),
-                "--target-dir",
-                target.to_str().expect("UTF-8 path"),
-            ],
-            &root(),
-        );
-        assert!(
-            build.status.success(),
-            "cannot build the crates of the map and pattern cases (P2R-243, P2R-263): {}",
-            text(&build.stderr)
-        );
-        // Cargo 1.100 puts each crate in `release/build/<crate>/<hash>/out`, with no
-        // shared `deps` folder, so rustc gets every `out` folder for the dependencies.
-        let read = |dir: &Path| -> Vec<PathBuf> {
-            fs::read_dir(dir)
-                .expect("readable build folder")
-                .map(|entry| entry.expect("readable build entry").path())
-                .collect()
-        };
-        let outs: Vec<PathBuf> = read(&target.join("release").join("build"))
-            .iter()
-            .flat_map(|krate| read(krate))
-            .map(|unit| unit.join("out"))
-            .filter(|out| out.is_dir())
-            .collect();
-        let mut args = Vec::new();
-        // Each package with the name its library takes in Rust.
-        for (package, name) in [
-            ("indexmap", "indexmap"),
-            ("regex", "regex"),
-            ("fancy-regex", "fancy_regex"),
-        ] {
-            let prefix = format!("lib{name}-");
-            let rlibs: Vec<PathBuf> = outs
-                .iter()
-                .filter(|out| {
-                    out.parent()
-                        .and_then(Path::parent)
-                        .and_then(Path::file_name)
-                        == Some(package.as_ref())
-                })
-                .flat_map(|out| read(out))
-                .filter(|path| {
-                    path.file_name()
-                        .and_then(|file| file.to_str())
-                        .is_some_and(|file| file.starts_with(&prefix) && file.ends_with(".rlib"))
-                })
-                .collect();
-            assert_eq!(rlibs.len(), 1, "expected one {name} rlib, found {rlibs:?}");
-            args.push("--extern".to_owned());
-            args.push(format!("{name}={}", rlibs[0].display()));
-        }
-        for out in &outs {
-            args.push("-L".to_owned());
-            args.push(format!("dependency={}", out.display()));
-        }
-        args
-    })
-}
+#[path = "support/output_crates.rs"]
+mod output_crates;
+use output_crates::crate_args;
 
 /// Fails loudly when a tool the checks need is missing or has the wrong version: a skipped
 /// behaviour check looks exactly like a pass.

@@ -1,0 +1,1 @@
+input.php:5:10: this name is the Rust name of a helper the output may hold, which it would hide (P2R-31)

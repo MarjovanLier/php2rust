@@ -31,10 +31,11 @@ pub(super) enum Helper {
     PhpStrReplace,
     PhpDateCreateFromFormat,
     PhpDateFormat,
+    PhpPregReplaceAround,
 }
 
 impl Helper {
-    const ALL: [Helper; 24] = [
+    const ALL: [Helper; 25] = [
         Helper::CtypeDigit,
         Helper::PhpInt,
         Helper::PhpOffset,
@@ -59,6 +60,7 @@ impl Helper {
         Helper::PhpStrReplace,
         Helper::PhpDateCreateFromFormat,
         Helper::PhpDateFormat,
+        Helper::PhpPregReplaceAround,
     ];
 
     fn name(self) -> &'static str {
@@ -87,6 +89,7 @@ impl Helper {
             Helper::PhpStrReplace => "php_str_replace",
             Helper::PhpDateCreateFromFormat => "php_date_create_from_format",
             Helper::PhpDateFormat => "php_date_format",
+            Helper::PhpPregReplaceAround => "php_preg_replace_around",
         }
     }
 
@@ -126,6 +129,7 @@ impl Helper {
             Helper::PhpStrReplace => PHP_STR_REPLACE,
             Helper::PhpDateCreateFromFormat => PHP_DATE_CREATE_FROM_FORMAT,
             Helper::PhpDateFormat => PHP_DATE_FORMAT,
+            Helper::PhpPregReplaceAround => PHP_PREG_REPLACE_AROUND,
         }
     }
 
@@ -290,6 +294,26 @@ const PHP_PREG_REPLACE: &str = r#"fn php_preg_replace(pattern: &str, replacement
     let regex = ::regex::bytes::Regex::new(pattern).expect("php2rust checked this pattern");
     let replacement = ::regex::bytes::NoExpand(replacement.as_bytes());
     String::from_utf8_lossy(&regex.replace_all(subject.as_bytes(), replacement)).into_owned()
+}"#;
+
+/// `preg_replace()` of a pattern with look-around, on `fancy-regex` in its ASCII bytes mode,
+/// as PCRE without `u` matches; a search past the backtrack limit panics (P2R-550).
+const PHP_PREG_REPLACE_AROUND: &str = r#"fn php_preg_replace_around(pattern: &str, replacement: &str, subject: &str) -> String {
+    let regex = ::fancy_regex::RegexBuilder::new(pattern)
+        .bytes_mode(::fancy_regex::BytesMode::Ascii)
+        .build()
+        .expect("php2rust checked this pattern");
+    let bytes = subject.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut last = 0;
+    for found in regex.find_iter(bytes) {
+        let found = found.expect("the pattern passed the backtrack limit");
+        out.extend_from_slice(&bytes[last..found.start()]);
+        out.extend_from_slice(replacement.as_bytes());
+        last = found.end();
+    }
+    out.extend_from_slice(&bytes[last..]);
+    String::from_utf8_lossy(&out).into_owned()
 }"#;
 
 /// `preg_match()` of a pattern of P2R-260 or P2R-320 where its result is read as a bool

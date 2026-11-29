@@ -33,6 +33,9 @@ mago-word = "=1.61.0"
 # were already in the lockfile through Mago.
 regex = "=1.13.1"
 regex-syntax = "=0.8.11"
+# The engine of the output's patterns with look-around, checked as the output runs them
+# (ADR 0017, P2R-550).
+fancy-regex = "=0.20.2"
 
 [dev-dependencies]
 # The differential harness reads its JSON fixtures (P2R-601); it was already in the

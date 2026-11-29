@@ -1,5 +1,5 @@
 //! Every Mago crate, direct and transitive, resolves to the one pinned version (P2R-81), and
-//! the tool and the tests lock one `regex` version (P2R-263).
+//! the tool and the tests lock one `regex` and one `fancy-regex` version (P2R-263, P2R-551).
 
 const PIN: &str = "1.61.0";
 
@@ -46,15 +46,19 @@ fn locked_version(lock: &str, wanted: &str) -> Option<String> {
     None
 }
 
-/// The tool checks patterns with the `regex` version the tests build output with (P2R-263).
+/// The tool checks patterns with the `regex` and `fancy-regex` versions the tests build
+/// output with (P2R-263, P2R-551).
 #[test]
 fn the_tool_and_the_tests_use_one_regex_version() {
     let read = |path: &str| {
         std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))
             .unwrap_or_else(|err| panic!("{path}: {err}"))
     };
-    let tool = locked_version(&read("Cargo.lock"), "regex");
-    let tests = locked_version(&read("tests/support/crates/Cargo.lock"), "regex");
-    assert!(tool.is_some(), "no regex in Cargo.lock");
-    assert_eq!(tool, tests);
+    // fancy-regex runs the patterns with look-around (P2R-551).
+    for name in ["regex", "fancy-regex"] {
+        let tool = locked_version(&read("Cargo.lock"), name);
+        let tests = locked_version(&read("tests/support/crates/Cargo.lock"), name);
+        assert!(tool.is_some(), "no {name} in Cargo.lock");
+        assert_eq!(tool, tests, "{name}");
+    }
 }

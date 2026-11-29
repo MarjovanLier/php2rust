@@ -130,7 +130,11 @@ Output that calls `preg_replace()`, `preg_match()` or `preg_replace_callback()` 
 features in the same way (`--extern regex=<path to libregex.rlib>` with plain `rustc`);
 its patterns keep escapes that older versions reject, and the `u` form below needs the
 Unicode tables of the default features. `preg_replace_callback()` also needs `indexmap`, because
-its callback takes the matches as an `IndexMap`.
+its callback takes the matches as an `IndexMap`. A `preg_replace()` pattern with look-ahead
+or look-behind runs on the `fancy-regex` crate through `::fancy_regex::` paths, and needs
+`fancy-regex = "0.20"` in the same way (`--extern fancy_regex=<path to
+libfancy_regex.rlib>`); a search past its backtrack limit of 1,000,000 steps panics where
+PHP gives `null` (ADR 0017).
 
 | Exit code | Meaning |
 |---|---|
@@ -634,7 +638,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - A pattern that runs past PCRE's backtrack, recursion or JIT stack limit: PHP's
   `preg_replace()` and `preg_replace_callback()` give `null`, so `??` gives the
   default, and `preg_match()` gives `false`. Rust's `regex` has no such limit and gives
-  the full result.
+  the full result. A `preg_replace()` pattern with look-around runs on `fancy-regex`,
+  which panics past its own backtrack limit of 1,000,000 steps.
 - The `u` form of `preg_match()` where a letter that only one Unicode version has
   stands right before the word: Rust's `\p{L}` follows Unicode 16.0 (`regex-syntax`
   0.8.11, which the tests build), PHP's follows the PCRE2 it links (17.0 for PCRE2

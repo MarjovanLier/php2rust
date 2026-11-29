@@ -24,8 +24,13 @@ impl Converter<'_> {
 
     /// The pattern argument `node` converted, or `None` with a problem recorded (P2R-260).
     /// `as_bool` is true for `preg_match`, the one function that also takes the form of
-    /// P2R-320.
-    fn pattern_argument(&mut self, node: &Expression<'_>, as_bool: bool) -> Option<Pattern> {
+    /// P2R-320, and `around` for `preg_replace`, the one that takes look-around (P2R-550).
+    fn pattern_argument(
+        &mut self,
+        node: &Expression<'_>,
+        as_bool: bool,
+        around: bool,
+    ) -> Option<Pattern> {
         let Some(text) = self.literal_text(node) else {
             self.refuse_expression(
                 node,
@@ -34,7 +39,7 @@ impl Converter<'_> {
             return None;
         };
         let converted = as_bool.then(|| lookaround(text.as_bytes())).flatten();
-        match converted.unwrap_or_else(|| rust_pattern(text.as_bytes())) {
+        match converted.unwrap_or_else(|| rust_pattern(text.as_bytes(), around)) {
             Ok(pattern) => Some(pattern),
             Err(message) => {
                 self.refuse(node, message);
@@ -57,7 +62,7 @@ impl Converter<'_> {
             (3, 3),
             "preg_replace() converts with three arguments only (P2R-261)",
         )?;
-        let pattern = self.pattern_argument(arguments[0], false);
+        let pattern = self.pattern_argument(arguments[0], false, true);
         let replacement = match self.literal_text(arguments[1]) {
             Some(text) if !text.contains(['$', '\\']) => Some(text),
             found => {
@@ -88,10 +93,12 @@ impl Converter<'_> {
         }
         let subject = self.borrowed(subject, &RustType::String);
         let arguments = vec![raw(&pattern.text), RExpr::Str(replacement), subject];
-        Some((
-            self.helper_call(Helper::PhpPregReplace, arguments),
-            RustType::String,
-        ))
+        let helper = if pattern.around {
+            Helper::PhpPregReplaceAround
+        } else {
+            Helper::PhpPregReplace
+        };
+        Some((self.helper_call(helper, arguments), RustType::String))
     }
 
     /// True when the default of `??` after the call of `name` is a string literal, which the
@@ -128,7 +135,7 @@ impl Converter<'_> {
             (3, 3),
             "preg_replace_callback() converts with three arguments only (P2R-302)",
         )?;
-        let pattern = self.pattern_argument(arguments[0], false);
+        let pattern = self.pattern_argument(arguments[0], false, false);
         let matches = RustType::Map(Box::new(RustType::String), Box::new(RustType::String));
         let callback = match unparenthesized(arguments[1]) {
             Expression::ArrowFunction(arrow)
@@ -192,7 +199,7 @@ impl Converter<'_> {
             (2, 2),
             "preg_match() converts with two arguments only (P2R-262)",
         )?;
-        let pattern = self.pattern_argument(arguments[0], true);
+        let pattern = self.pattern_argument(arguments[0], true, false);
         let subject = self.typed_argument(
             arguments[1],
             &RustType::String,
@@ -263,12 +270,22 @@ const POSIX: [&str; 14] = [
     "space", "upper", "word", "xdigit",
 ];
 
-/// A converted pattern: the Rust pattern text, whether it can match the empty string, and
-/// whether it can match a byte above `7F`.
+/// A converted pattern: the Rust pattern text, whether it can match the empty string,
+/// whether it can match a byte above `7F`, and whether it holds look-around, so that it runs
+/// on `fancy-regex` (P2R-550).
 pub(super) struct Pattern {
     pub(super) text: String,
     pub(super) empty: bool,
     pub(super) wide: bool,
+    pub(super) around: bool,
+}
+
+/// A look-around group of a translated body: where it starts and ends in the Rust text,
+/// with its parentheses, and whether it looks behind (P2R-550).
+struct Around {
+    start: usize,
+    end: usize,
+    behind: bool,
 }
 
 /// What the last part of the body was, for the quantifier rules (P2R-260).
@@ -288,39 +305,79 @@ enum Last {
     Lazy,
 }
 
-/// The Rust pattern of the PHP pattern `php`, or the problem that stops it (P2R-260).
-pub(super) fn rust_pattern(php: &[u8]) -> Result<Pattern, String> {
+/// The Rust pattern of the PHP pattern `php`, or the problem that stops it (P2R-260). With
+/// `around`, it may hold look-around groups, and then runs on `fancy-regex` (P2R-550).
+pub(super) fn rust_pattern(php: &[u8], around: bool) -> Result<Pattern, String> {
     printable(php)?;
     let (body, flags) = split(php)?;
     if !flags.iter().all(|flag| b"ims".contains(flag)) {
         return Err(problem("the flags i, m and s only"));
     }
-    let mut prefix = String::from("(?-u)");
+    let mut prefix = String::new();
     for (flag, text) in [(b'i', "(?i)"), (b'm', "(?m)"), (b's', "(?s)")] {
         if flags.contains(&flag) {
             prefix.push_str(text);
         }
     }
-    let text = format!("{prefix}{}", translate(body, flags.contains(&b'm'))?);
-    if regex::bytes::Regex::new(&text).is_err() {
+    let (body, arounds) = translate(body, flags.contains(&b'm'), around)?;
+    // The `regex` checks read each look-around as the empty group it matches.
+    let mut plain = body.clone();
+    for group in arounds.iter().rev() {
+        plain.replace_range(group.start..group.end, "(?:)");
+    }
+    let checked = format!("(?-u){prefix}{plain}");
+    if regex::bytes::Regex::new(&checked).is_err() {
         return Err("this pattern does not compile in Rust's regex crate (P2R-260)".to_owned());
     }
-    let hir = regex_syntax::ParserBuilder::new()
-        .utf8(false)
-        .build()
-        .parse(&text)
-        .map_err(|_| "this pattern does not compile in Rust's regex crate (P2R-260)".to_owned())?;
+    let parse = |text: &str| {
+        regex_syntax::ParserBuilder::new()
+            .utf8(false)
+            .build()
+            .parse(text)
+            .map_err(|_| "this pattern does not compile in Rust's regex crate (P2R-260)".to_owned())
+    };
+    let hir = parse(&checked)?;
     if empty_repeat(&hir) {
         return Err(
             "a repeat other than ? of a part that can match the empty string is not supported, because PCRE ends the loop where regex goes on (P2R-260)"
                 .to_owned(),
         );
     }
+    for group in arounds.iter().filter(|group| group.behind) {
+        // The body after `(?<=` or `(?<!` and before `)`.
+        let inner = parse(&format!(
+            "(?-u){prefix}{}",
+            &body[group.start + 4..group.end - 1]
+        ))?;
+        let properties = inner.properties();
+        if properties.maximum_len() != Some(properties.minimum_len().unwrap_or(0)) {
+            return Err(
+                "a look-behind converts only when its body matches one fixed number of bytes (P2R-550)"
+                    .to_owned(),
+            );
+        }
+    }
     let empty = hir.properties().minimum_len() == Some(0);
+    let text = if arounds.is_empty() {
+        checked
+    } else {
+        // `fancy-regex` refuses `(?-u)`; its ASCII bytes mode reads the subject as PCRE
+        // without `u` does (ADR 0017).
+        let text = format!("{prefix}{body}");
+        if fancy_regex::RegexBuilder::new(&text)
+            .bytes_mode(fancy_regex::BytesMode::Ascii)
+            .build()
+            .is_err()
+        {
+            return Err("this pattern does not compile in fancy-regex (P2R-550)".to_owned());
+        }
+        text
+    };
     Ok(Pattern {
         text,
         empty,
         wide: wide(&hir),
+        around: !arounds.is_empty(),
     })
 }
 
@@ -349,6 +406,7 @@ fn lookaround(php: &[u8]) -> Option<Result<Pattern, String>> {
             ),
             empty: false,
             wide: true,
+            around: false,
         }),
         _ => Err(
             r"a pattern with the u flag converts only in preg_match() read as a bool, as (?<!\p{L}) then ASCII letters and digits then (?! ), with no other flag (P2R-320)"
@@ -426,11 +484,15 @@ fn split(php: &[u8]) -> Result<(&[u8], &[u8]), String> {
     Err(problem("a closing delimiter"))
 }
 
-/// The Rust body of the PCRE `body`, checked against the allow-list.
-fn translate(body: &[u8], multiline: bool) -> Result<String, String> {
+/// The Rust body of the PCRE `body`, checked against the allow-list, with its look-around
+/// groups, which only `around` allows (P2R-550).
+fn translate(body: &[u8], multiline: bool, around: bool) -> Result<(String, Vec<Around>), String> {
     let mut out = String::new();
     let mut last = Last::Open;
     let mut at = 0;
+    // One entry per open group: the start and direction of a look-around, or `None`.
+    let mut groups: Vec<Option<(usize, bool)>> = Vec::new();
+    let mut arounds = Vec::new();
     while at < body.len() {
         let byte = body[at];
         match byte {
@@ -448,20 +510,47 @@ fn translate(body: &[u8], multiline: bool) -> Result<String, String> {
                 continue;
             }
             b'(' => {
-                if body.get(at + 1) == Some(&b'?') {
+                let rest = &body[at..];
+                let look = [&b"(?="[..], b"(?!", b"(?<=", b"(?<!"]
+                    .into_iter()
+                    .find(|open| rest.starts_with(open));
+                if let Some(open) = look.filter(|_| around) {
+                    if groups.iter().any(Option::is_some) {
+                        return Err(
+                            "a look-around inside a look-around is not supported (P2R-550)"
+                                .to_owned(),
+                        );
+                    }
+                    groups.push(Some((out.len(), open.len() == 4)));
+                    out.push_str(std::str::from_utf8(open).unwrap_or_default());
+                    at += open.len();
+                } else if body.get(at + 1) == Some(&b'?') {
                     if body.get(at + 2) != Some(&b':') {
                         return Err(problem("groups ( ) and (?: ) only"));
                     }
+                    groups.push(None);
                     out.push_str("(?:");
                     at += 3;
                 } else {
+                    groups.push(None);
                     out.push('(');
                     at += 1;
                 }
                 last = Last::Open;
                 continue;
             }
-            b')' => last = Last::Group,
+            // An unbalanced `)` fails the compile check after this.
+            b')' => match groups.pop().flatten() {
+                Some((start, behind)) => {
+                    arounds.push(Around {
+                        start,
+                        end: out.len() + 1,
+                        behind,
+                    });
+                    last = Last::Assertion;
+                }
+                None => last = Last::Group,
+            },
             b'|' => last = Last::Open,
             b'*' | b'+' | b'?' => {
                 last = match (last, byte) {
@@ -514,7 +603,7 @@ fn translate(body: &[u8], multiline: bool) -> Result<String, String> {
         out.push(char::from(byte));
         at += 1;
     }
-    Ok(out)
+    Ok((out, arounds))
 }
 
 /// The Rust text of the escape at the start of `rest`, what it is, and how many bytes it
@@ -704,7 +793,7 @@ mod tests {
     use super::*;
 
     fn text(php: &str) -> Result<String, String> {
-        rust_pattern(php.as_bytes()).map(|pattern| pattern.text)
+        rust_pattern(php.as_bytes(), false).map(|pattern| pattern.text)
     }
 
     #[test]
@@ -791,7 +880,39 @@ mod tests {
 
     #[test]
     fn a_pattern_that_can_match_empty_says_so() {
-        assert!(rust_pattern(b"#a*#").is_ok_and(|pattern| pattern.empty));
-        assert!(rust_pattern(br"#\D#").is_ok_and(|pattern| !pattern.empty));
+        assert!(rust_pattern(b"#a*#", false).is_ok_and(|pattern| pattern.empty));
+        assert!(rust_pattern(br"#\D#", false).is_ok_and(|pattern| !pattern.empty));
+        // A look-around matches empty (P2R-550).
+        assert!(rust_pattern(b"#(?=a)#", true).is_ok_and(|pattern| pattern.empty));
+        assert!(rust_pattern(b"#b(?=a)#", true).is_ok_and(|pattern| !pattern.empty));
+    }
+
+    #[test]
+    fn look_around_runs_on_fancy_regex_without_u() {
+        let around = |php: &str| rust_pattern(php.as_bytes(), true);
+        for (php, rust) in [
+            (r"#\bV(?=(?:an|on)\b)#", r"\bV(?=(?:an|on)\b)"),
+            (r"#\bD(?=(?:e[nrs]?|u)\b)#i", r"(?i)\bD(?=(?:e[nrs]?|u)\b)"),
+            ("#(?<=ab|cd)x(?!y)#", "(?<=ab|cd)x(?!y)"),
+            ("#(?<![a-z])x#", "(?<![a-z])x"),
+        ] {
+            let pattern = around(php).unwrap_or_else(|message| panic!("{php}: {message}"));
+            assert_eq!(pattern.text, rust);
+            assert!(pattern.around);
+        }
+        // Without look-around the pattern stays on regex.
+        assert!(around(r"#\D#").is_ok_and(|pattern| !pattern.around && pattern.text == r"(?-u)\D"));
+        for php in [
+            "#(?=a(?=b))x#",
+            "#(?<=a|bc)x#",
+            "#(?<=a+)x#",
+            "#(?=a)*x#",
+            "#(?<x>a)#",
+            r"#(?=\p{L})x#",
+        ] {
+            assert!(around(php).is_err(), "{php} converted");
+        }
+        // Outside preg_replace a look-around stops as before (P2R-260).
+        assert!(rust_pattern(b"#a(?=b)#", false).is_err());
     }
 }

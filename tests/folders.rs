@@ -91,9 +91,9 @@ fn tool(args: &[&str], dir: &Path) -> Output {
     run(env!("CARGO_BIN_EXE_php2rust"), &args, dir)
 }
 
-/// The rustc arguments that give output its crates, indexmap 2.14.2 for maps and regex
-/// 1.13.1 for patterns, built once from the support project (P2R-243, P2R-263). An unused
-/// `--extern` loads nothing.
+/// The rustc arguments that give output its crates, indexmap 2.14.2 for maps, regex
+/// 1.13.1 for patterns and fancy-regex 0.20.2 for patterns with look-around, built once
+/// from the support project (P2R-243, P2R-263, P2R-551). An unused `--extern` loads nothing.
 fn crate_args() -> &'static [String] {
     static ARGS: OnceLock<Vec<String>> = OnceLock::new();
     ARGS.get_or_init(|| {
@@ -132,7 +132,12 @@ fn crate_args() -> &'static [String] {
             .filter(|out| out.is_dir())
             .collect();
         let mut args = Vec::new();
-        for name in ["indexmap", "regex"] {
+        // Each package with the name its library takes in Rust.
+        for (package, name) in [
+            ("indexmap", "indexmap"),
+            ("regex", "regex"),
+            ("fancy-regex", "fancy_regex"),
+        ] {
             let prefix = format!("lib{name}-");
             let rlibs: Vec<PathBuf> = outs
                 .iter()
@@ -140,7 +145,7 @@ fn crate_args() -> &'static [String] {
                     out.parent()
                         .and_then(Path::parent)
                         .and_then(Path::file_name)
-                        == Some(name.as_ref())
+                        == Some(package.as_ref())
                 })
                 .flat_map(|out| read(out))
                 .filter(|path| {

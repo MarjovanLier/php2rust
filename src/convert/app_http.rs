@@ -1,6 +1,6 @@
-//! Laravel's routing over the table of `routes`, the answers its router gives itself, and
-//! the JSON of the answers an app's code builds, as measured on Laravel 13 under `php -S`
-//! (P2R-707, P2R-709).
+//! Laravel's routing over the table of `routes`, the answers its router gives itself, a
+//! request's input with its typed reads, and the JSON of the answers an app's code builds,
+//! as measured on Laravel 13 under `php -S` (P2R-707 to P2R-709).
 
 /// An answer: its status code, its headers in order, and its body.
 #[derive(Clone, Debug, PartialEq)]
@@ -330,4 +330,803 @@ pub fn raw_url_decode(text: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// A value of a request's input, as PHP holds it after `json_decode(.., true)` or
+/// `parse_str`; an array keeps its keys in order, an int key in decimal (P2R-708).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Array(Vec<(String, Input)>),
+}
+
+/// A typed read that Laravel answers with 500 `Server Error` (P2R-708).
+#[derive(Debug, PartialEq)]
+pub struct ServerError;
+
+/// A request as an app's code reads it: its input after Laravel's `TrimStrings` and
+/// `ConvertEmptyStringsToNull` (P2R-708).
+#[derive(Debug)]
+pub struct Request {
+    input: Vec<(String, Input)>,
+    /// The top-level names of a multipart body's file parts.
+    files: Vec<String>,
+}
+
+impl Request {
+    /// The input of a request with `method`, the request target `target`, its
+    /// `Content-Type` (empty when it has none) and its `body`.
+    pub fn new(method: &str, target: &str, content_type: &str, body: &[u8]) -> Request {
+        let target = target.split('#').next().unwrap_or_default();
+        let query = target.split_once('?').map_or("", |(_, query)| query);
+        let query = cleaned(parse_str(query.as_bytes()));
+        let kind = content_type
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let mut files = Vec::new();
+        let source = if content_type.contains("/json") || content_type.contains("+json") {
+            json_input(body)
+        } else if method == "GET" || method == "HEAD" {
+            Vec::new()
+        } else if kind == "application/x-www-form-urlencoded" {
+            parse_str(body)
+        } else if kind == "multipart/form-data" {
+            let (fields, uploads) = multipart(body, content_type);
+            files = uploads;
+            fields
+        } else {
+            Vec::new()
+        };
+        // PHP's `+`: the body's keys first, then each query key the body lacks.
+        let mut input = cleaned(source);
+        for (key, value) in query {
+            if !input.iter().any(|(other, _)| *other == key) {
+                input.push((key, value));
+            }
+        }
+        Request { input, files }
+    }
+
+    fn value(&self, key: &str) -> Option<&Input> {
+        self.input
+            .iter()
+            .find(|(other, _)| other == key)
+            .map(|(_, value)| value)
+    }
+
+    /// `$request->has('<key>')`: the key is there, also with a null value, or is the name
+    /// of a file part, which the other reads do not see.
+    pub fn has(&self, key: &str) -> bool {
+        self.value(key).is_some() || self.files.iter().any(|file| file == key)
+    }
+
+    /// `$request->string('<key>')->toString()`: the value as PHP's `(string)` writes it.
+    pub fn string(&self, key: &str) -> Result<String, ServerError> {
+        Ok(match self.value(key) {
+            None | Some(Input::Null) | Some(Input::Bool(false)) => String::new(),
+            Some(Input::Bool(true)) => "1".to_owned(),
+            Some(Input::Int(value)) => value.to_string(),
+            Some(Input::Float(value)) => float_string(*value),
+            Some(Input::Text(text)) => text.clone(),
+            // "Array to string conversion", which Laravel turns into a 500.
+            Some(Input::Array(_)) => return Err(ServerError),
+        })
+    }
+
+    /// `$request->integer('<key>')`: the value as PHP's `(int)` gives it. A float outside
+    /// the int range wraps before PHP 8.5 and is an error from PHP 8.5 on, which
+    /// `fails_on_overflow` says.
+    pub fn integer(&self, key: &str, fails_on_overflow: bool) -> Result<i64, ServerError> {
+        Ok(match self.value(key) {
+            None | Some(Input::Null) | Some(Input::Bool(false)) => 0,
+            Some(Input::Bool(true)) => 1,
+            Some(Input::Int(value)) => *value,
+            Some(Input::Float(value)) => float_int(*value, fails_on_overflow)?,
+            Some(Input::Text(text)) => text_int(text, fails_on_overflow)?,
+            Some(Input::Array(items)) => i64::from(!items.is_empty()),
+        })
+    }
+
+    /// `$request->boolean('<key>')`: `filter_var(.., FILTER_VALIDATE_BOOLEAN)`.
+    pub fn boolean(&self, key: &str) -> bool {
+        match self.value(key) {
+            Some(Input::Bool(value)) => *value,
+            Some(Input::Int(value)) => *value == 1,
+            Some(Input::Float(value)) => *value == 1.0,
+            Some(Input::Text(text)) => matches!(
+                text.trim_matches([' ', '\t', '\n', '\r', '\u{b}', '\0'])
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "1" | "true" | "on" | "yes"
+            ),
+            None | Some(Input::Null) | Some(Input::Array(_)) => false,
+        }
+    }
+}
+
+/// `(string)` of a float: 14 significant digits without trailing zeros, in the form
+/// `1.2345678901234E+14` when the decimal exponent is 14 or more or below -4.
+pub fn float_string(value: f64) -> String {
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_owned();
+    }
+    let written = format!("{value:.13e}");
+    let (mantissa, exponent) = written.split_once('e').unwrap_or((&written, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let negative = mantissa.starts_with('-');
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_end_matches('0');
+    let sign = if negative { "-" } else { "" };
+    if !(-4..14).contains(&exponent) {
+        let (first, rest) = digits.split_at(1);
+        let rest = if rest.is_empty() { "0" } else { rest };
+        let direction = if exponent < 0 { '-' } else { '+' };
+        return format!("{sign}{first}.{rest}E{direction}{}", exponent.abs());
+    }
+    let point = exponent + 1;
+    let text = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize))
+    } else {
+        let point = point as usize;
+        if digits.len() <= point {
+            format!("{digits}{}", "0".repeat(point - digits.len()))
+        } else {
+            format!("{}.{}", &digits[..point], &digits[point..])
+        }
+    };
+    format!("{sign}{text}")
+}
+
+/// `(int)` of a float: cut towards zero; outside the int range modulo 2^64 before PHP 8.5,
+/// an error from PHP 8.5 on.
+fn float_int(value: f64, fails_on_overflow: bool) -> Result<i64, ServerError> {
+    let cut = value.trunc();
+    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&cut) {
+        return Ok(cut as i64);
+    }
+    if fails_on_overflow || !cut.is_finite() {
+        return Err(ServerError);
+    }
+    let modulus = 18_446_744_073_709_551_616.0;
+    let mut wrapped = cut % modulus;
+    if wrapped < 0.0 {
+        wrapped += modulus;
+    }
+    Ok(wrapped as u64 as i64)
+}
+
+/// `(int)` of a string: its leading number after whitespace, an int prefix saturating at
+/// the int range, one with a fraction or an exponent read as a float; 0 without one.
+fn text_int(text: &str, fails_on_overflow: bool) -> Result<i64, ServerError> {
+    let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
+    let bytes = trimmed.as_bytes();
+    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let digits_start = end;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    let mut float_end = end;
+    if bytes.get(float_end) == Some(&b'.') {
+        float_end += 1;
+        while bytes.get(float_end).is_some_and(u8::is_ascii_digit) {
+            float_end += 1;
+        }
+    }
+    let whole = end > digits_start || float_end > end + 1;
+    if whole && matches!(bytes.get(float_end), Some(b'e' | b'E')) {
+        let mut at = float_end + 1;
+        if matches!(bytes.get(at), Some(b'+' | b'-')) {
+            at += 1;
+        }
+        if bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+                at += 1;
+            }
+            float_end = at;
+        }
+    }
+    if float_end > end && whole {
+        let value: f64 = trimmed[..float_end].parse().unwrap_or(0.0);
+        return float_int(value, fails_on_overflow);
+    }
+    if end == digits_start {
+        return Ok(0);
+    }
+    Ok(trimmed[..end]
+        .parse::<i64>()
+        .unwrap_or(if bytes[0] == b'-' { i64::MIN } else { i64::MAX }))
+}
+
+/// The input of a JSON body: `(array) json_decode($body, true)`, with a blank body as `[]`.
+fn json_input(body: &[u8]) -> Vec<(String, Input)> {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Vec::new();
+    };
+    if text
+        .trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}'])
+        .is_empty()
+    {
+        return Vec::new();
+    }
+    match decode_json(text) {
+        Some(Input::Array(items)) => items,
+        Some(Input::Null) | None => Vec::new(),
+        Some(scalar) => vec![("0".to_owned(), scalar)],
+    }
+}
+
+/// `json_decode($text, true)`: `None` for text that is not JSON, nests deeper than 512, or
+/// holds an unpaired surrogate.
+pub fn decode_json(text: &str) -> Option<Input> {
+    let mut parser = JsonParser {
+        text,
+        bytes: text.as_bytes(),
+        at: 0,
+    };
+    let value = parser.value(0)?;
+    parser.space();
+    (parser.at == parser.bytes.len()).then_some(value)
+}
+
+struct JsonParser<'t> {
+    text: &'t str,
+    bytes: &'t [u8],
+    at: usize,
+}
+
+impl JsonParser<'_> {
+    fn space(&mut self) {
+        while matches!(self.bytes.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, text: &[u8]) -> bool {
+        let found = self.bytes[self.at..].starts_with(text);
+        if found {
+            self.at += text.len();
+        }
+        found
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Input> {
+        // PHP's default depth of 512 counts each array or object.
+        if depth >= 512 {
+            return None;
+        }
+        self.space();
+        match self.bytes.get(self.at)? {
+            b'{' => {
+                self.at += 1;
+                let mut items: Vec<(String, Input)> = Vec::new();
+                let mut places: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                self.space();
+                if self.eat(b"}") {
+                    return Some(Input::Array(items));
+                }
+                loop {
+                    self.space();
+                    let key = self.string()?;
+                    self.space();
+                    if !self.eat(b":") {
+                        return None;
+                    }
+                    let value = self.value(depth + 1)?;
+                    // A repeated key keeps its first place and takes the last value.
+                    match places.get(&key) {
+                        Some(&at) => items[at].1 = value,
+                        None => {
+                            places.insert(key.clone(), items.len());
+                            items.push((key, value));
+                        }
+                    }
+                    self.space();
+                    if self.eat(b"}") {
+                        return Some(Input::Array(items));
+                    }
+                    if !self.eat(b",") {
+                        return None;
+                    }
+                }
+            }
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                self.space();
+                if self.eat(b"]") {
+                    return Some(Input::Array(items));
+                }
+                loop {
+                    let value = self.value(depth + 1)?;
+                    items.push((items.len().to_string(), value));
+                    self.space();
+                    if self.eat(b"]") {
+                        return Some(Input::Array(items));
+                    }
+                    if !self.eat(b",") {
+                        return None;
+                    }
+                }
+            }
+            b'"' => self.string().map(Input::Text),
+            b't' => self.eat(b"true").then_some(Input::Bool(true)),
+            b'f' => self.eat(b"false").then_some(Input::Bool(false)),
+            b'n' => self.eat(b"null").then_some(Input::Null),
+            _ => self.number(),
+        }
+    }
+
+    fn number(&mut self) -> Option<Input> {
+        let start = self.at;
+        self.eat(b"-");
+        match self.bytes.get(self.at)? {
+            b'0' => self.at += 1,
+            b'1'..=b'9' => {
+                while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                    self.at += 1;
+                }
+            }
+            _ => return None,
+        }
+        let mut float = false;
+        if self.eat(b".") {
+            float = true;
+            let digits = self.at;
+            while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                self.at += 1;
+            }
+            if self.at == digits {
+                return None;
+            }
+        }
+        if matches!(self.bytes.get(self.at), Some(b'e' | b'E')) {
+            float = true;
+            self.at += 1;
+            if matches!(self.bytes.get(self.at), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            let digits = self.at;
+            while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                self.at += 1;
+            }
+            if self.at == digits {
+                return None;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.at]).ok()?;
+        // An int that does not fit the int range becomes a float, as PHP decodes it.
+        if !float && let Ok(value) = text.parse::<i64>() {
+            return Some(Input::Int(value));
+        }
+        text.parse().ok().map(Input::Float)
+    }
+
+    fn string(&mut self) -> Option<String> {
+        if !self.eat(b"\"") {
+            return None;
+        }
+        let mut out = String::new();
+        loop {
+            let byte = *self.bytes.get(self.at)?;
+            match byte {
+                b'"' => {
+                    self.at += 1;
+                    return Some(out);
+                }
+                b'\\' => {
+                    self.at += 1;
+                    let escape = *self.bytes.get(self.at)?;
+                    self.at += 1;
+                    match escape {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let unit = self.hex4()?;
+                            let character = if (0xD800..0xDC00).contains(&unit) {
+                                if !self.eat(b"\\u") {
+                                    return None;
+                                }
+                                let low = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&low) {
+                                    return None;
+                                }
+                                char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))?
+                            } else {
+                                char::from_u32(unit)?
+                            };
+                            out.push(character);
+                        }
+                        _ => return None,
+                    }
+                }
+                0..0x20 => return None,
+                _ => {
+                    // Up to the next quote, backslash or control byte, in one piece; `at`
+                    // stays on a character boundary, as each of those is one ASCII byte.
+                    let end = self.bytes[self.at..]
+                        .iter()
+                        .position(|byte| matches!(byte, b'"' | b'\\' | 0..0x20))
+                        .map_or(self.bytes.len(), |length| self.at + length);
+                    out.push_str(&self.text[self.at..end]);
+                    self.at = end;
+                }
+            }
+        }
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let digits = self.bytes.get(self.at..self.at + 4)?;
+        let text = std::str::from_utf8(digits).ok()?;
+        let value = u32::from_str_radix(text, 16).ok()?;
+        self.at += 4;
+        Some(value)
+    }
+}
+
+/// `parse_str` of a query string or a form body: `&` between pairs, `+` and `%XX` decoded,
+/// a leading space dropped from a key, `.` and a space in its base name as `_`, and
+/// `[x]` and `[]` as nested keys (P2R-708).
+pub fn parse_str(text: &[u8]) -> Vec<(String, Input)> {
+    // PHP's `max_input_vars` at its default: the pairs after the first 1000 are dropped.
+    const MAX_VARS: usize = 1000;
+    let mut input: Vec<(String, Input)> = Vec::new();
+    for pair in text
+        .split(|byte| *byte == b'&')
+        .filter(|pair| !pair.is_empty())
+        .take(MAX_VARS)
+    {
+        let (key, value) = match pair.iter().position(|byte| *byte == b'=') {
+            Some(at) => (&pair[..at], &pair[at + 1..]),
+            None => (pair, &b""[..]),
+        };
+        let (Some(key), Some(value)) = (form_decode(key), form_decode(value)) else {
+            continue;
+        };
+        register(&mut input, &key, value);
+    }
+    input
+}
+
+/// The base name and the nested path of a variable's `key`, as PHP's
+/// `php_register_variable_ex` reads them: a leading space dropped, `.` and a space in the
+/// base name as `_`, `[x]` and `[]` as nested keys.
+fn variable_name(key: &str) -> (String, Vec<Option<String>>) {
+    let key = key.trim_start_matches(' ');
+    let (base, mut rest) = match key.find('[') {
+        Some(at) => (&key[..at], &key[at..]),
+        None => (key, ""),
+    };
+    let mut path: Vec<Option<String>> = Vec::new();
+    let mut base = base.replace(['.', ' '], "_");
+    while let Some(inner) = rest.strip_prefix('[') {
+        match inner.find(']') {
+            Some(close) => {
+                let index = &inner[..close];
+                path.push((!index.is_empty()).then(|| index.to_owned()));
+                rest = &inner[close + 1..];
+            }
+            None => {
+                // An unclosed `[` turns into `_` and the rest of the key stays as it is.
+                if path.is_empty() {
+                    base = format!("{base}_{}", inner.replace(['.', ' '], "_"));
+                }
+                break;
+            }
+        }
+    }
+    (base, path)
+}
+
+/// Writes `value` under the variable `key` of a form, a query string or a multipart body.
+fn register(input: &mut Vec<(String, Input)>, key: &str, value: String) {
+    let (base, path) = variable_name(key);
+    // PHP's `max_input_nesting_level` at its default of 64 drops a deeper key.
+    if !base.is_empty() && path.len() <= 64 {
+        put(input, &base, &path, Input::Text(value));
+    }
+}
+
+/// The fields of a `multipart/form-data` body, read as `parse_str` reads them, and the
+/// top-level names of its file parts, as PHP and Laravel take them (P2R-708).
+fn multipart(body: &[u8], content_type: &str) -> (Vec<(String, Input)>, Vec<String>) {
+    let mut input = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    // The first `boundary=`, in double quotes or up to `,` or `;`.
+    let boundary = content_type
+        .to_ascii_lowercase()
+        .find("boundary")
+        .and_then(|at| content_type[at..].split_once('='))
+        .and_then(|(_, value)| match value.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').map(|(value, _)| value),
+            None => value.split([',', ';']).next(),
+        });
+    let Some(boundary) = boundary.filter(|boundary| !boundary.is_empty()) else {
+        return (input, files);
+    };
+    let delimiter = format!("--{boundary}");
+    // The next line at `at`, without its line ending, and the place after it.
+    let line = |at: usize| -> Option<(&[u8], usize)> {
+        if at >= body.len() {
+            return None;
+        }
+        let end = body[at..].iter().position(|byte| *byte == b'\n');
+        let (stop, next) = match end {
+            Some(end) => (at + end, at + end + 1),
+            None => (body.len(), body.len()),
+        };
+        let text = body[at..stop]
+            .strip_suffix(b"\r")
+            .unwrap_or(&body[at..stop]);
+        Some((text, next))
+    };
+    // A part starts at a line that is exactly the delimiter; what PHP skips before it and
+    // between parts is not read.
+    let mut at = 0;
+    let boundary_line = |at: &mut usize| -> bool {
+        while let Some((text, next)) = line(*at) {
+            *at = next;
+            if text == delimiter.as_bytes() {
+                return true;
+            }
+        }
+        false
+    };
+    if !boundary_line(&mut at) {
+        return (input, files);
+    }
+    let ends_part = format!("\n{delimiter}");
+    let (mut parts, mut vars, mut uploads, mut nameless) = (0, 0, 0, 0);
+    loop {
+        let mut headers: Vec<(String, String)> = Vec::new();
+        while let Some((text, next)) = line(at) {
+            at = next;
+            if text.is_empty() {
+                break;
+            }
+            let text = String::from_utf8_lossy(text);
+            let continued = text.starts_with(|first: char| first.is_ascii_whitespace());
+            match (
+                text.split_once(':').filter(|_| !continued),
+                headers.last_mut(),
+            ) {
+                (Some((name, value)), _) => headers.push((name.to_owned(), value.to_owned())),
+                (None, Some((_, value))) => value.push_str(&text),
+                (None, None) => {}
+            }
+        }
+        let disposition = headers
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-disposition"));
+        // The content ends at the next delimiter at a line start, or at the end of the
+        // body, where an unclosed part still counts.
+        let (content, after) = match find(&body[at..], ends_part.as_bytes()) {
+            Some(end) => {
+                let content = &body[at..at + end];
+                (content.strip_suffix(b"\r").unwrap_or(content), at + end + 1)
+            }
+            None => (&body[at..], body.len()),
+        };
+        at = after;
+        if let Some((_, disposition)) = disposition {
+            // PHP's `max_multipart_body_parts` at its default: `max_input_vars` plus
+            // `max_file_uploads`.
+            parts += 1;
+            if parts > 1020 {
+                break;
+            }
+            let mut parameters = parameters(&disposition);
+            match (parameters.remove("name"), parameters.remove("filename")) {
+                (None, None) => break,
+                (Some(name), None) => {
+                    // PHP's `max_input_vars` counts the fields of a multipart body too.
+                    vars += 1;
+                    if vars <= 1000
+                        && let Ok(value) = String::from_utf8(content.to_vec())
+                    {
+                        register(&mut input, &name, value);
+                    }
+                }
+                (name, Some(file)) => {
+                    let name = name.unwrap_or_else(|| {
+                        nameless += 1;
+                        (nameless - 1).to_string()
+                    });
+                    // An empty file name is no upload; PHP's `max_file_uploads` is 20.
+                    if !file.is_empty() {
+                        uploads += 1;
+                        let (base, _) = variable_name(&name);
+                        if uploads <= 20 && !base.is_empty() && !files.contains(&base) {
+                            files.push(base);
+                        }
+                    }
+                }
+            }
+        }
+        if at >= body.len() || !boundary_line(&mut at) {
+            break;
+        }
+    }
+    (input, files)
+}
+
+/// The parameters of a `Content-Disposition` such as `form-data; name="a"`: each
+/// `name=value` split at `;` outside quotes, the name in lower case, and the last of two
+/// parameters of one name, as PHP reads them.
+fn parameters(header: &str) -> std::collections::HashMap<String, String> {
+    let mut found = std::collections::HashMap::new();
+    let bytes = header.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let start = at;
+        while at < bytes.len() && bytes[at] != b';' {
+            let quote = bytes[at];
+            at += 1;
+            if matches!(quote, b'"' | b'\'') {
+                while at < bytes.len() && bytes[at] != quote {
+                    let escaped = bytes[at] == b'\\' && bytes.get(at + 1) == Some(&quote);
+                    at += if escaped { 2 } else { 1 };
+                }
+                at += 1;
+            }
+        }
+        let pair = &header[start..at.min(bytes.len())];
+        at += 1;
+        if let Some((name, value)) = pair.split_once('=') {
+            let name = name.trim_ascii_start().to_ascii_lowercase();
+            found.insert(name, parameter_value(value.trim_ascii_start()));
+        }
+    }
+    found
+}
+
+/// A parameter's value: in single or double quotes, or up to a space, with `\\` and the
+/// escaped quote unescaped.
+fn parameter_value(text: &str) -> String {
+    let quote = text
+        .chars()
+        .next()
+        .filter(|first| matches!(first, '"' | '\''));
+    let mut characters = text.chars().skip(usize::from(quote.is_some())).peekable();
+    let mut value = String::new();
+    while let Some(character) = characters.next() {
+        let next = characters.peek().copied();
+        if character == '\\' && next.is_some() && (next == Some('\\') || next == quote) {
+            value.extend(characters.next());
+        } else if quote.map_or(character.is_ascii_whitespace(), |quote| character == quote) {
+            break;
+        } else {
+            value.push(character);
+        }
+    }
+    value
+}
+
+/// The first place of `needle` in `bytes`.
+fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Writes `value` under `key` and the nested `path` (`None` appends), as PHP's
+/// `php_register_variable_ex` does.
+fn put(items: &mut Vec<(String, Input)>, key: &str, path: &[Option<String>], value: Input) {
+    let Some((first, rest)) = path.split_first() else {
+        match items.iter_mut().find(|(other, _)| other == key) {
+            Some(item) => item.1 = value,
+            None => items.push((key.to_owned(), value)),
+        }
+        return;
+    };
+    let at = match items.iter().position(|(other, _)| other == key) {
+        Some(at) => at,
+        None => {
+            items.push((key.to_owned(), Input::Array(Vec::new())));
+            items.len() - 1
+        }
+    };
+    if !matches!(items[at].1, Input::Array(_)) {
+        items[at].1 = Input::Array(Vec::new());
+    }
+    let Input::Array(inner) = &mut items[at].1 else {
+        return;
+    };
+    let next = match first {
+        Some(index) => index.clone(),
+        None => {
+            let largest = inner
+                .iter()
+                .filter_map(|(other, _)| other.parse::<i64>().ok())
+                .max();
+            // PHP drops an append whose next index would pass the int range.
+            match largest.map_or(Some(0), |largest| largest.checked_add(1)) {
+                Some(next) => next.to_string(),
+                None => return,
+            }
+        }
+    };
+    put(inner, &next, rest, value);
+}
+
+/// `urldecode`: `+` as a space and `%XX` as its byte; `None` when the bytes are not UTF-8.
+fn form_decode(bytes: &[u8]) -> Option<String> {
+    let spaced: Vec<u8> = bytes
+        .iter()
+        .map(|byte| if *byte == b'+' { b' ' } else { *byte })
+        .collect();
+    raw_url_decode(std::str::from_utf8(&spaced).ok()?)
+}
+
+/// The keys whose values `TrimStrings` leaves as they are.
+const UNTRIMMED: [&str; 3] = ["current_password", "password", "password_confirmation"];
+
+/// The input after `TrimStrings` and then `ConvertEmptyStringsToNull`.
+fn cleaned(items: Vec<(String, Input)>) -> Vec<(String, Input)> {
+    items
+        .into_iter()
+        .map(|(key, value)| {
+            let untrimmed = UNTRIMMED.contains(&key.as_str());
+            let value = clean(value, untrimmed);
+            (key, value)
+        })
+        .collect()
+}
+
+fn clean(value: Input, untrimmed: bool) -> Input {
+    match value {
+        Input::Text(text) => {
+            let text = if untrimmed {
+                text
+            } else {
+                trimmed(&text).to_owned()
+            };
+            if text.is_empty() {
+                Input::Null
+            } else {
+                Input::Text(text)
+            }
+        }
+        // A nested key is never one of `UNTRIMMED`, which names top-level keys.
+        Input::Array(items) => Input::Array(
+            items
+                .into_iter()
+                .map(|(key, value)| (key, clean(value, false)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// `Str::trim`: PHP's `\s` with `u` (which also matches Unicode's spaces), Laravel's
+/// `INVISIBLE_CHARACTERS` and ` \n\r\t\v\0`, from both ends.
+fn trimmed(text: &str) -> &str {
+    const INVISIBLE: [u32; 56] = [
+        0x0009, 0x0020, 0x00A0, 0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180E,
+        0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200A,
+        0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202F, 0x205F, 0x2060, 0x2061, 0x2062, 0x2063,
+        0x2064, 0x2065, 0x206A, 0x206B, 0x206C, 0x206D, 0x206E, 0x206F, 0x3000, 0x2800, 0x3164,
+        0xFEFF, 0xFFA0, 0x1D159, 0x1D173, 0x1D174, 0x1D175, 0x1D176, 0x1D177, 0x1D178, 0x1D179,
+        0x1D17A, 0xE0020,
+    ];
+    let space = |c: char| {
+        c.is_whitespace() || c == '\0' || c == '\u{b}' || INVISIBLE.contains(&u32::from(c))
+    };
+    text.trim_matches(space)
 }

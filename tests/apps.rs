@@ -965,6 +965,36 @@ fn a_route_parameter_of_another_name_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-714: a route does not bind a SoftDeletes model, whose binding skips deleted rows.
+#[test]
+fn a_route_does_not_bind_a_soft_deleted_model() {
+    let Some(vendor) = demo_vendor("soft deletes") else {
+        return;
+    };
+    let dir = bound_app("bound-soft", BOUND_ROUTES);
+    let model = PROJECT.replace(
+        "{\n    protected",
+        "{\n    use \\Illuminate\\Database\\Eloquent\\SoftDeletes;\n\n    protected",
+    );
+    fs::write(dir.join("app/app/Models/Project.php"), model).expect("write");
+    replace(
+        &dir.join("app"),
+        "database/migrations/2025_01_01_000001_create_projects_table.php",
+        "$table->integer('budget');",
+        "$table->integer('budget');\n            $table->softDeletes();",
+    );
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with("app/routes/api.php:") && stderr.contains("(P2R-711)\n"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-714: a route's path parameter binds the controller's model.
 #[test]
 fn a_route_binds_its_model() {

@@ -122,12 +122,13 @@ impl Converter<'_> {
     }
 
     /// The Rust path and the PHP name of the model at `index` when a route can bind it: a
-    /// model with the SQLite store, no `getRouteKeyName` and no observer (P2R-714).
+    /// model with the SQLite store, no `getRouteKeyName`, no observer and no `SoftDeletes`,
+    /// whose binding skips a deleted row (P2R-714).
     fn bound_model(&self, index: usize) -> Option<(String, String)> {
         let class = &self.classes[index];
         let model = self.models.iter().find(|model| model.key == class.key)?;
         let binds = class.model
-            && model.store.is_ok()
+            && model.store.as_ref().is_ok_and(|rules| !rules.soft_deletes)
             && model.fields.is_ok()
             && model.observers.is_empty()
             && !model.relations.contains_key(b"getroutekeyname".as_slice());

@@ -1640,6 +1640,8 @@ pub(super) struct StoreRules {
     /// (`'1.0'` as `'1'`) and an `i64` field of a REAL column (2^53 + 1 as 2^53).
     pub(super) retyped: HashMap<String, &'static str>,
     pub(super) create: Result<CreateRules, String>,
+    /// True for a model that uses `SoftDeletes`, which a route does not bind (P2R-714).
+    pub(super) soft_deletes: bool,
 }
 
 /// What `create` needs of a model (P2R-411).
@@ -1696,6 +1698,7 @@ fn store_rules(
         table: table.to_owned(),
         retyped,
         create: create_rules(class, table, columns, fields, timestamps),
+        soft_deletes,
     })
 }
 

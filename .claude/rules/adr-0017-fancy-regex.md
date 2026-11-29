@@ -12,9 +12,9 @@ Rationale: `docs/adr/0017-look-around-on-fancy-regex.md`. The ADR wins on confli
 
 The owner chose `fancy-regex` and a panic at its backtrack limit on 29 Nov 2026.
 
-- A pattern without look-around stays on the `regex` crate. Only a pattern with `(?=`, `(?!`, `(?<=` or `(?<!` goes to `fancy-regex`, so no other output changes.
+- A `preg_replace` pattern without look-around stays on the `regex` crate. Only a pattern with `(?=`, `(?!`, `(?<=` or `(?<!` goes to `fancy-regex`, so no other output changes. Every `preg_split` pattern has `u` and runs on `fancy-regex` in Unicode mode (P2R-580).
 - A pattern without `u` runs in `BytesMode::Ascii` on the subject's bytes. Never write `(?-u)` into a `fancy-regex` pattern: the crate refuses it.
-- The tool checks a look-around pattern with the same `fancy-regex` version and mode as the output, so the output's `expect` on the compile holds.
+- The tool checks each `fancy-regex` pattern with the same version and mode as the output, so the output's `expect` on the compile holds.
 - Pin `fancy-regex` with `=x.y.z` in `Cargo.toml` and in `tests/support/crates/Cargo.toml`; `tests/lockfile.rs` checks that both locks hold one version.
 - A search that reaches the backtrack limit panics (P2R-60). Do not turn it into PHP's `null` or `false`.
-- Before a new look-around form converts, compare it with PHP 8.3 to 8.6 over a corpus with a control case.
+- Before a new look-around or `u` form converts, compare it with PHP 8.3 to 8.6 over a corpus with a control case, and record the counts in the ADR.

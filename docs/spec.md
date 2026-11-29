@@ -194,7 +194,8 @@ roadmap of section 10. Section 58 (a string class constant as a
 parameter default) was written on 29 Nov 2026; it changes P2R-168 and
 the roadmap of section 10. Section 59 (look-around in patterns without
 the `u` flag) was written on 29 Nov 2026 after ADR 0017; it changes
-P2R-60 and P2R-260.
+P2R-60 and P2R-260. Section 60 (lists of patterns in `preg_replace`) was
+written on 29 Nov 2026; it changes P2R-261.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -2824,7 +2825,8 @@ those patterns; section 33 rewrites the two of them for `regex`.
   empty right after a match where `regex` does not
   (`preg_replace('#x*#', '-', 'xab')` gives `--a-b-` in PHP and `-a-b-`
   in Rust). These also stop: `preg_replace` without `??`, with a fourth
-  or fifth argument, with an array, named or spread argument, and a
+  or fifth argument, with an array other than the lists of P2R-560, with a
+  named argument other than by P2R-530 or a spread argument, and a
   replacement with `$` or `\`, which PHP reads as a group reference.
 - **P2R-262** `preg_match(P, S)`, where `P` converts by P2R-260 or P2R-320 and `S` is
   a string, MUST convert to `php_preg_match(r"..", s)`, which gives a
@@ -5851,6 +5853,27 @@ look-around keeps the `regex` crate, so no other output changes.
   README MUST say that such output needs `fancy-regex = "0.20"`. A
   function, variable or parameter named `php_preg_replace_around` stops
   by P2R-31.
+
+## 60. Lists of patterns in preg_replace (milestone 2, slice 48)
+
+Version 3.0.3 of `StringManipulation` passes its three particle patterns
+and their three replacements to one `preg_replace` as two list literals.
+PHP applies the patterns in turn, each to the result of the one before,
+and pairs each with the replacement at the same place in the list:
+`preg_replace(['#a#', '#b#'], ['b', 'c'], 'ab')` gives `cc`, measured on
+PHP 8.3 to 8.6 on 29 Nov 2026. So the call is the same as one call per
+pattern, nested in list order.
+
+- **P2R-560** `preg_replace([P1, .., Pn], [R1, .., Rn], S) ?? $d`, with
+  two list literals of the same length of one or more, whose elements
+  have no key, `&` or `...`, MUST convert as
+  `preg_replace(Pn, Rn, .. preg_replace(P1, R1, S) ..)`: each pattern and
+  replacement converts by P2R-261 or P2R-550, the innermost call takes
+  `S`, and `$d` is dropped as P2R-261 says. These stop the conversion:
+  lists of different lengths, where PHP gives `""` for a missing
+  replacement; an empty list; a key, `&` or `...` in either list; a list
+  of patterns with a string replacement, or the reverse; and a list
+  that is not a literal.
 
 ## Spec checklist
 

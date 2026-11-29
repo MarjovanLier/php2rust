@@ -158,6 +158,9 @@ pub enum RustType {
     /// An app's request, `Illuminate\Http\Request`, as the `Request` of the module
     /// `php2rust::http`, borrowed as a class is (P2R-713).
     Request,
+    /// An app's form request, by the Rust name of its class: the same request, whose
+    /// `rules()` `dispatch` validates (P2R-715).
+    FormRequest(String),
 }
 
 impl RustType {
@@ -177,7 +180,7 @@ impl RustType {
             Self::DateTime => DATE_TIME.into(),
             Self::Optional(inner) => format!("{OPTIONAL}<{}>", inner.owned()),
             Self::Response => "crate::php2rust::http::Response".into(),
-            Self::Request => "crate::php2rust::http::Request".into(),
+            Self::Request | Self::FormRequest(_) => "crate::php2rust::http::Request".into(),
         }
     }
 
@@ -188,7 +191,9 @@ impl RustType {
             Self::String => "&str".into(),
             Self::Vec(element) | Self::Collection(element) => format!("&[{}]", element.owned()),
             Self::Class(name) | Self::Shape(name) | Self::Union(name) => format!("&{name}"),
-            Self::Map(..) | Self::Optional(_) | Self::Request => format!("&{}", self.owned()),
+            Self::Map(..) | Self::Optional(_) | Self::Request | Self::FormRequest(_) => {
+                format!("&{}", self.owned())
+            }
             Self::Option(inner) => format!("Option<{}>", inner.parameter()),
             other => other.owned(),
         }
@@ -206,6 +211,7 @@ impl RustType {
                 | Self::Map(..)
                 | Self::Optional(_)
                 | Self::Request
+                | Self::FormRequest(_)
         )
     }
 
@@ -235,7 +241,7 @@ impl RustType {
             Self::I64 | Self::F64 | Self::Bool | Self::Enum(_) | Self::DateTime => true,
             Self::String | Self::Vec(_) | Self::Class(_) | Self::Shape(_) | Self::Union(_) => false,
             Self::Map(..) | Self::Optional(_) | Self::Collection(_) => false,
-            Self::Response | Self::Request => false,
+            Self::Response | Self::Request | Self::FormRequest(_) => false,
             Self::Option(inner) => inner.is_copy(),
         }
     }
@@ -262,6 +268,7 @@ pub fn built(ty: &RustType) -> bool {
         RustType::I64 | RustType::F64 | RustType::Bool | RustType::String => true,
         RustType::Enum(_) | RustType::Class(_) | RustType::Shape(_) | RustType::Union(_) => true,
         RustType::DateTime | RustType::Response | RustType::Request => true,
+        RustType::FormRequest(_) => true,
         RustType::Optional(inner) => built(inner),
         // A list or map of `PhpOptional` waits for a later slice (P2R-360).
         RustType::Vec(element) | RustType::Map(_, element) | RustType::Collection(element) => {
@@ -503,7 +510,7 @@ pub fn variant(ty: &RustType) -> String {
         // No union holds a collection (P2R-440).
         RustType::Collection(_) => "Collection".to_owned(),
         RustType::Response => "Response".to_owned(),
-        RustType::Request => "Request".to_owned(),
+        RustType::Request | RustType::FormRequest(_) => "Request".to_owned(),
     }
 }
 

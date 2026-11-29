@@ -53,6 +53,9 @@ pub(super) struct ClassInfo {
     data: bool,
     /// True for an Eloquent model, a struct of its columns with no `impl` block (P2R-401).
     pub(super) model: bool,
+    /// The rules of an app's form request, each key with the Rust of its rules, read from
+    /// `rules()` (P2R-715); `None` for any other class.
+    pub(super) form: Option<Vec<(String, Vec<String>)>>,
     pub(super) constants: Vec<ConstantInfo>,
     /// The PHP names of the constants it declares that were refused, whose reads stop
     /// without a second problem.
@@ -75,6 +78,7 @@ impl ClassInfo {
             interfaces: Vec::new(),
             data: false,
             model: false,
+            form: None,
             constants: Vec::new(),
             refused_constants: Vec::new(),
         }
@@ -150,8 +154,13 @@ impl Converter<'_> {
                 continue;
             }
             let key = self.name_key(&declaration.name, declaration.name.value);
-            self.type_names
-                .insert(key.clone(), RustType::Class(rust_name.clone()));
+            // A form request is the request it validates (P2R-715).
+            let ty = if self.is_form_request(declaration) {
+                RustType::FormRequest(rust_name.clone())
+            } else {
+                RustType::Class(rust_name.clone())
+            };
+            self.type_names.insert(key.clone(), ty);
             let mut class = ClassInfo::new(key, rust_name, false);
             // A model's properties are the columns of its table (P2R-401).
             if let Some(fields) = self.model_fields(&class.key) {
@@ -181,6 +190,14 @@ impl Converter<'_> {
                         .is_some_and(|index| self.classes[index].model) =>
                 {
                     self.model_shape(declaration);
+                    continue;
+                }
+                // A form request holds its rules only (P2R-715).
+                Statement::Class(declaration) if self.is_form_request(declaration) => {
+                    if let Some(index) = self.class_index(declaration) {
+                        let rules = self.form_rules(declaration);
+                        self.classes[index].form = Some(rules);
+                    }
                     continue;
                 }
                 Statement::Class(declaration) => {
@@ -2144,6 +2161,10 @@ impl Converter<'_> {
             );
             return None;
         }
+        if self.classes[index].form.is_some() {
+            self.refuse_expression(node, super::requests::FORM_USE);
+            return None;
+        }
         // The refused constructor parameter is the problem reported for the class.
         if !self.classes[index].complete {
             self.record_refused(node);
@@ -2340,6 +2361,10 @@ impl Converter<'_> {
         let index = self
             .class_key(call.class)
             .and_then(|key| self.classes.iter().position(|c| c.key == key));
+        if index.is_some_and(|index| self.classes[index].form.is_some()) {
+            self.refuse_expression(node, super::requests::FORM_USE);
+            return None;
+        }
         let found = match (index, &call.method) {
             (Some(index), ClassLikeMemberSelector::Identifier(name)) => {
                 Some((index, self.method_index(index, name.value)))

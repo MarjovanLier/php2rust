@@ -508,6 +508,187 @@ impl Request {
     }
 }
 
+/// A rule of a form request's `rules()` (P2R-715).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rule {
+    Required,
+    Nullable,
+    String,
+    Integer,
+    Min(u64),
+    Max(u64),
+}
+
+/// Validates `request` by `rules`, each key's rules in their order, as Laravel 13's
+/// validator does; `Err` is the 422 with every message (P2R-715).
+pub fn validate(request: &Request, rules: &[(&str, &[Rule])]) -> Result<(), Response> {
+    let mut errors: Vec<(String, Json)> = Vec::new();
+    let mut all: Vec<String> = Vec::new();
+    for (key, key_rules) in rules {
+        let value = request.value(key);
+        let numeric = key_rules.contains(&Rule::Integer);
+        let nullable = key_rules.contains(&Rule::Nullable);
+        let shown = key.replace('_', " ");
+        let mut messages = Vec::new();
+        for rule in key_rules.iter() {
+            let implicit = *rule == Rule::Required;
+            // Laravel runs a rule other than `required` only on a present, non-blank value,
+            // and not on `null` when the key is nullable.
+            let skipped = match value {
+                None => !implicit,
+                Some(Input::Text(text)) if php_trim(text).is_empty() => !implicit,
+                Some(Input::Null) => !implicit && nullable,
+                Some(_) => false,
+            };
+            if skipped || *rule == Rule::Nullable {
+                continue;
+            }
+            let size = || size(value, numeric);
+            let unit = if numeric { "" } else { " characters" };
+            let (passes, message) = match rule {
+                Rule::Required => (required(value), format!("The {shown} field is required.")),
+                Rule::String => (
+                    matches!(value, Some(Input::Text(_))),
+                    format!("The {shown} field must be a string."),
+                ),
+                Rule::Integer => (
+                    integer(value),
+                    format!("The {shown} field must be an integer."),
+                ),
+                Rule::Min(least) => (
+                    size() >= *least as f64,
+                    format!("The {shown} field must be at least {least}{unit}."),
+                ),
+                Rule::Max(most) => (
+                    size() <= *most as f64,
+                    format!("The {shown} field must not be greater than {most}{unit}."),
+                ),
+                Rule::Nullable => continue,
+            };
+            if !passes {
+                messages.push(message);
+                // The key's other rules have nothing to check once `required` fails.
+                if implicit {
+                    break;
+                }
+            }
+        }
+        if !messages.is_empty() {
+            all.extend(messages.iter().cloned());
+            let list = messages.into_iter().map(Json::Text).collect();
+            errors.push(((*key).to_owned(), Json::List(list)));
+        }
+    }
+    let Some((first, rest)) = all.split_first() else {
+        return Ok(());
+    };
+    let message = match rest.len() {
+        0 => first.clone(),
+        1 => format!("{first} (and 1 more error)"),
+        more => format!("{first} (and {more} more errors)"),
+    };
+    let body = Json::Object(vec![
+        ("message".to_owned(), Json::Text(message)),
+        ("errors".to_owned(), Json::Object(errors)),
+    ]);
+    Err(json_response(422, &body))
+}
+
+/// PHP's `trim` without a mask.
+fn php_trim(text: &str) -> &str {
+    text.trim_matches([' ', '\t', '\n', '\r', '\u{b}', '\0'])
+}
+
+/// Laravel's `required`: not missing, `null`, blank or an empty array.
+fn required(value: Option<&Input>) -> bool {
+    match value {
+        None | Some(Input::Null) => false,
+        Some(Input::Text(text)) => !php_trim(text).is_empty(),
+        Some(Input::Array(items)) => !items.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// `filter_var($value, FILTER_VALIDATE_INT) !== false`, which Laravel's `integer` is.
+fn integer(value: Option<&Input>) -> bool {
+    match value {
+        Some(Input::Int(_) | Input::Bool(true)) => true,
+        Some(Input::Float(number)) => filter_int(&float_string(*number)),
+        Some(Input::Text(text)) => filter_int(text),
+        _ => false,
+    }
+}
+
+/// PHP's integer filter of a string: its default trim, an optional sign, then `0` or
+/// digits without a leading zero, inside the int range.
+fn filter_int(text: &str) -> bool {
+    let text = text.trim_matches([' ', '\t', '\r', '\u{b}', '\n']);
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", text.strip_prefix('+').unwrap_or(text)),
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && format!("{sign}{digits}").parse::<i64>().is_ok()
+}
+
+/// PHP 8's `is_numeric` of a string: whitespace, an optional sign, a decimal number with an
+/// optional exponent, whitespace.
+fn is_numeric(text: &str) -> bool {
+    let space = [' ', '\t', '\n', '\r', '\u{b}', '\u{c}'];
+    let text = text.trim_matches(space);
+    let bytes = text.strip_prefix(['+', '-']).unwrap_or(text).as_bytes();
+    let digits = |from: usize| {
+        bytes[from.min(bytes.len())..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count()
+    };
+    let whole = digits(0);
+    let mut at = whole;
+    let mut fraction = 0;
+    if bytes.get(at) == Some(&b'.') {
+        fraction = digits(at + 1);
+        at += 1 + fraction;
+    }
+    if whole + fraction == 0 {
+        return false;
+    }
+    if matches!(bytes.get(at), Some(b'e' | b'E')) {
+        let mut exponent = at + 1;
+        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
+            exponent += 1;
+        }
+        let count = digits(exponent);
+        if count == 0 {
+            return false;
+        }
+        at = exponent + count;
+    }
+    at == bytes.len()
+}
+
+/// The size that `min` and `max` compare: the number of a numeric value when the key's
+/// rules hold `integer`, the count of an array, else the characters of `(string)`.
+fn size(value: Option<&Input>, numeric: bool) -> f64 {
+    let characters = |text: &str| text.chars().count() as f64;
+    match value {
+        Some(Input::Int(number)) if numeric => *number as f64,
+        Some(Input::Float(number)) if numeric => *number,
+        Some(Input::Text(text)) if numeric && is_numeric(text) => text
+            .trim_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}'])
+            .parse()
+            .unwrap_or(0.0),
+        Some(Input::Array(items)) => items.len() as f64,
+        Some(Input::Int(number)) => characters(&number.to_string()),
+        Some(Input::Float(number)) => characters(&float_string(*number)),
+        Some(Input::Bool(true)) => 1.0,
+        Some(Input::Text(text)) => characters(text),
+        None | Some(Input::Null | Input::Bool(false)) => 0.0,
+    }
+}
+
 /// `(string)` of a float: 14 significant digits without trailing zeros, in the form
 /// `1.2345678901234E+14` when the decimal exponent is 14 or more or below -4.
 pub fn float_string(value: f64) -> String {

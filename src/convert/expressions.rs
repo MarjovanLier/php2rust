@@ -371,7 +371,7 @@ impl Converter<'_> {
             RustType::String => "string",
             RustType::Vec(_) | RustType::Shape(_) | RustType::Map(..) => "array",
             RustType::Enum(_) | RustType::Class(_) | RustType::DateTime => "object",
-            RustType::Response | RustType::Request => "object",
+            RustType::Response | RustType::Request | RustType::FormRequest(_) => "object",
             RustType::Option(_) => {
                 self.refuse(arguments[0], nulls::NULL_BUILT_IN);
                 return None;

@@ -5443,6 +5443,23 @@ and whitespace do not matter and anything else is a stop.
   array of string keys and int, bool or string values, and the status 200
   or 201 (P2R-710)`. A comparison of an answer stops with `an answer
   cannot be compared (P2R-710)`. Outside an app the class stops as before.
+- **P2R-711** The module `php2rust::routes` of an app's crate MUST hold
+  `dispatch(route)`, which gives the answer of the controller method of the
+  route at that index of `ROUTES`, through a new object of its class, as
+  Laravel makes one for each request. When the rest of the app converts,
+  each route MUST name a class of the app that converts to a struct, with
+  no constructor parameter, and a method of the exact name the route
+  gives that is public, not static, takes no parameter, returns
+  `JsonResponse` and does not throw, and its path MUST have no parameter;
+  the first token of the route's array of any other route stops with
+  `this route converts only to a public method without parameters that
+  returns JsonResponse, of a class of the app (P2R-711)`, and a
+  middleware that `bootstrap/app.php` appends stops at its class with
+  `a middleware of bootstrap/app.php does not convert yet (P2R-711)`. A
+  route whose class or method has a stop of its own gives no second line,
+  and neither of these lines appears while another file stops. A route
+  with a parameter, a request parameter and middleware convert in later
+  requirements.
 
 ## Spec checklist
 

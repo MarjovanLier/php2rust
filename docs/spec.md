@@ -5673,6 +5673,44 @@ and whitespace do not matter and anything else is a stop.
   A model whose fields an app's code writes is thus a changing type
   (P2R-141), so one object keeps every write as in PHP, and a route's
   model that the controller changes is lent to it as `&mut`.
+- **P2R-719** In an app, a class that extends
+  `Illuminate\Http\Resources\Json\JsonResource` MUST convert when it is
+  `final` or has no modifier, has no attribute and no `implements`, names
+  one model of the app with the SQLite store in one `@mixin` of its
+  docblock, and holds only `public function toArray(Request $request):
+  array` (a docblock allowed) whose body is one `return [..];` of entries
+  `'<key>' => <value>` with distinct keys that PHP keeps as strings
+  (P2R-710), where `<value>` is `$this-><field>` of a field of the
+  model's struct, `$this-><relation>()->count()` or
+  `$this-><relation>()->where('<column>', <literal>)->count()` of a
+  relation of P2R-718, with an int, bool or string literal. The first
+  token outside this form MUST stop with `a JSON resource converts only
+  as one public toArray() that returns an array of the model's fields
+  and counts of its relations (P2R-719)`. A count is Laravel's `select
+  count(*) as aggregate from "<table>" where "<table>"."<key>" = ? and
+  "<table>"."<key>" is not null`, with `and "<column>" = ?` for the
+  `where`, a `bool` bound as `1` or `0`. These MUST convert to an answer
+  (P2R-709) whose body is `{"data":<the toArray() object>}`, or for a
+  collection `{"data":[<each object>, ..]}`, measured on the demo app
+  under `php -S` on PHP 8.3 to 8.6 on 29 Nov 2026:
+  - `R::collection(<collection of the model>)`, with the status 200;
+  - `(new R(<model>))->response()->setStatusCode(<status>)`, with the
+    literal status 200 or 201;
+  - `return new R($<parameter>);` as the whole body of a route's
+    controller method (P2R-711), whose parameter is a model that the
+    route binds (P2R-714), with the status 200, because Laravel answers
+    201 for a model that the request created and a bound model is none.
+
+  The types `R` and `Illuminate\Http\Resources\Json\AnonymousResourceCollection`
+  convert to the answer of P2R-710 in an app. Any other use of `R`
+  MUST stop with `a JSON resource is used only as R::collection(..),
+  (new R(..))->response()->setStatusCode(..) or the return of new R(..)
+  of a bound model (P2R-719)`. `M::query()->orderBy('id')->get()` and
+  `M::query()->orderBy('id', 'desc')->get()` (`asc` or `desc` in any
+  letter case) MUST give the rows in the order of their `id`, which is
+  unique, so SQLite's order of equal values does not arise; `orderBy` of
+  another column stops with `orderBy converts only of the column id
+  (P2R-719)`.
 
 ## Spec checklist
 

@@ -5165,8 +5165,15 @@ own tests check them (P2R-609).
   the whole body, first PHP against the case; a header the case does not
   name is not compared. When the app's `vendor/` is missing, the harness
   MUST skip the fixture and print one line that names `composer install`
-  in that directory, as P2R-606 does. Until a requirement adds the Rust
-  server of a converted app, the harness compares the PHP side only.
+  in that directory, as P2R-606 does. Then the harness MUST run the Rust
+  side the same way: php2rust converts the app's directory for the
+  fixture's targets, cargo builds the binary `app` of its crate (P2R-712)
+  in the target directory `target/differential-apps`, which no other test
+  shares, and the binary serves a new SQLite file that `artisan migrate
+  --force` made, with `DB_DATABASE` naming it, on a free port of
+  `127.0.0.1`, where the cases are sent in order and compared as for PHP.
+  An app that does not convert or a crate that does not build fails the
+  fixture with php2rust's or cargo's output.
 
 ## 54. The WordPress corpus (ADR 0011)
 

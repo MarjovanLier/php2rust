@@ -11,6 +11,22 @@ pub struct Response {
     pub body: String,
 }
 
+impl Response {
+    /// `$response->headers->set('<name>', <value>)`: the header of that name, in any letter
+    /// case, takes the name and value in its place, or the header is added last, as
+    /// Symfony's `HeaderBag` does (P2R-717).
+    pub fn set(&mut self, name: &'static str, value: Vec<u8>) {
+        match self
+            .headers
+            .iter_mut()
+            .find(|(other, _)| other.eq_ignore_ascii_case(name))
+        {
+            Some(header) => *header = (name, value),
+            None => self.headers.push((name, value)),
+        }
+    }
+}
+
 /// Where a request goes: the index of its route in the table with each parameter decoded,
 /// or the answer the router gives itself.
 #[derive(Debug, PartialEq)]
@@ -151,6 +167,21 @@ pub fn handle(
     if method == "HEAD" {
         answer.body.clear();
     }
+    // PHP's `header()` drops a value's trailing whitespace; hyper sends no control byte
+    // other than a tab, a known difference (P2R-60, P2R-717).
+    for (_, value) in &mut answer.headers {
+        while value
+            .last()
+            .is_some_and(|byte| b" \t\n\x0b\x0c\r".contains(byte))
+        {
+            value.pop();
+        }
+    }
+    answer.headers.retain(|(_, value)| {
+        value
+            .iter()
+            .all(|&byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
+    });
     answer
 }
 

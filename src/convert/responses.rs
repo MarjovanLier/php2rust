@@ -108,24 +108,25 @@ impl Converter<'_> {
             ));
             arguments.push(format!("&bound{at}"));
         }
-        // Laravel validates once the models are bound, before the controller runs
-        // (P2R-715).
-        if let Some(form) = form {
-            reads.push(format!(
-                "if let Err(answer) = crate::php2rust::http::validate(request, {form}::RULES) {{ return answer; }}"
-            ));
-        }
+        // Laravel validates once the models are bound, inside the middleware and before the
+        // controller runs (P2R-715, P2R-717).
+        let validation = form.map_or_else(String::new, |form| {
+            format!(
+                "if let Err(answer) = crate::php2rust::http::validate(request, {form}::RULES) {{ return answer; }} "
+            )
+        });
         let call = format!(
             "{}::new().{}({})",
             self.rust_path(index)?,
             method.signature.rust_name,
             arguments.join(", ")
         );
+        let piped = format!("piped(|| {{ {validation}{call} }})");
         Some(super::app::RouteCall {
             text: if reads.is_empty() {
-                call
+                piped
             } else {
-                format!("{{ {} {call} }}", reads.join(" "))
+                format!("{{ {} {piped} }}", reads.join(" "))
             },
             request: arguments.first().is_some_and(|first| first == "request"),
             parameters: !route.parameters.is_empty(),
@@ -147,7 +148,7 @@ impl Converter<'_> {
     }
 
     /// `crate::<module>::<Name>` of the class at `index`.
-    fn rust_path(&self, index: usize) -> Option<String> {
+    pub(super) fn rust_path(&self, index: usize) -> Option<String> {
         let mut path = vec!["crate".to_owned()];
         path.extend(
             self.module_paths[*self.class_modules.get(&index)?]

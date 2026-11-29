@@ -55,6 +55,7 @@ mod lists;
 mod maps;
 mod matching;
 mod members;
+mod middleware;
 mod models;
 mod modes;
 mod nulls;
@@ -122,34 +123,28 @@ pub fn convert(
         name: path.to_owned(),
         source,
     };
-    let (mut written, _) = analyse(
+    let (mut written, _, _) = analyse(
         vec![input],
         (false, false),
         &included,
         migrations,
-        (targets, &[]),
+        (targets, &app::Parts::default()),
     )?;
     Ok(written.remove(0).1)
 }
 
 /// Converts the PHP files of a directory into the module files of one library crate, each
 /// with its path inside the crate (P2R-170 to P2R-175). The files of a Laravel `app` keep
-/// their models' rows in SQLite (P2R-704), and each of its `routes` gets the Rust call of
-/// its controller method (P2R-711).
+/// their models' rows in SQLite (P2R-704), each of its routes gets the Rust call of its
+/// controller method (P2R-711), and each middleware its Rust path (P2R-717).
 pub fn convert_crate(
     inputs: Vec<Input>,
     included: Vec<Included>,
     migrations: Option<Vec<Migration>>,
     targets: &[PHPVersion],
-    (app, routes): (bool, &[app::Route]),
+    (app, parts): (bool, &app::Parts),
 ) -> Result<Converted, Failure> {
-    analyse(
-        inputs,
-        (true, app),
-        &included,
-        migrations,
-        (targets, routes),
-    )
+    analyse(inputs, (true, app), &included, migrations, (targets, parts))
 }
 
 /// `8.3` for PHP 8.3, as `--php` names it (P2R-01).
@@ -166,7 +161,7 @@ fn analyse(
     (library, app): (bool, bool),
     included: &[Included],
     migrations: Option<Vec<Migration>>,
-    (targets, routes): (&[PHPVersion], &[app::Route]),
+    (targets, parts): (&[PHPVersion], &app::Parts),
 ) -> Result<Converted, Failure> {
     let shown: Vec<String> = inputs.iter().map(|input| input.shown.clone()).collect();
     let files: Vec<File> = inputs
@@ -205,7 +200,7 @@ fn analyse(
             (&arena, &files, &programs, &resolved, &flats, &shown),
             (library, app, &prelude),
             included,
-            (migrations.as_deref(), routes),
+            (migrations.as_deref(), parts),
         )?;
         outcomes.push((version, outcome));
     }
@@ -216,9 +211,14 @@ fn analyse(
 /// a route outside P2R-711; or the problems it finds.
 type Outcome = Result<Converted, Vec<Problem>>;
 
-/// The Rust files of a conversion, each with its path, and the call of each route of an
-/// app, `None` for a route outside the form of P2R-711.
-pub type Converted = (Vec<(String, String)>, Vec<Option<app::RouteCall>>);
+/// The Rust files of a conversion, each with its path; the call of each route of an app,
+/// `None` for a route outside the form of P2R-711; and the Rust path of each middleware,
+/// `None` for one that is no class of the app (P2R-717).
+pub type Converted = (
+    Vec<(String, String)>,
+    Vec<Option<app::RouteCall>>,
+    Vec<Option<String>>,
+);
 
 /// The parsed input: its arena, files, programs, resolved names, flattened statements and
 /// the paths its problems print.
@@ -237,7 +237,7 @@ fn analyse_for(
     (arena, files, programs, resolved, flats, shown): Parsed<'_, '_>,
     (library, app, prelude): (bool, bool, &CodebaseMetadata),
     included: &[Included],
-    (migrations, routes): (Option<&[Migration]>, &[app::Route]),
+    (migrations, parts): (Option<&[Migration]>, &app::Parts),
 ) -> Result<Outcome, Failure> {
     let mut screened: Vec<Problem> = programs
         .iter()
@@ -369,12 +369,20 @@ fn analyse_for(
     converter.built_in_functions = built_in_functions;
     converter.library = library;
     converter.app = app;
+    converter.middleware = parts.middleware.clone();
+    converter.config_keys = parts.config.iter().map(|(key, _)| key.clone()).collect();
     converter.type_names.app = app;
     converter.php = version;
     let written = converter.program(&units);
-    let calls = routes
+    let calls = parts
+        .routes
         .iter()
         .map(|route| converter.route_call(route))
+        .collect();
+    let middleware = parts
+        .middleware
+        .iter()
+        .map(|class| converter.middleware_path(class))
         .collect();
     let mut problems: Vec<Problem> = found
         .into_iter()
@@ -391,7 +399,7 @@ fn analyse_for(
     problems.append(&mut converter.problems);
     problems.append(&mut screened);
     Ok(if problems.is_empty() {
-        Ok((written, calls))
+        Ok((written, calls, middleware))
     } else {
         Err(problems)
     })
@@ -961,6 +969,10 @@ struct Converter<'c> {
     library: bool,
     /// True for a Laravel app, whose models keep their rows in SQLite (P2R-704).
     app: bool,
+    /// The resolved lowercase names of the middleware that an app appends (P2R-717).
+    middleware: Vec<String>,
+    /// The `<file>.<key>` of each entry of an app's config files (P2R-716).
+    config_keys: Vec<String>,
     /// The module of each class of the input, by the class's index (P2R-711).
     class_modules: HashMap<usize, usize>,
     /// The module whose items are converting (P2R-172).
@@ -1041,6 +1053,8 @@ impl<'c> Converter<'c> {
             helpers: BTreeSet::new(),
             library: false,
             app: false,
+            middleware: Vec::new(),
+            config_keys: Vec::new(),
             class_modules: HashMap::new(),
             current_module: 0,
             module_paths: vec![Vec::new()],
@@ -1355,6 +1369,8 @@ impl<'c> Converter<'c> {
                                         model_slots.push((module, items.len() - 1, index));
                                     } else if self.classes[index].form.is_some() {
                                         items.push(self.form_item(index));
+                                    } else if self.classes[index].middleware.is_some() {
+                                        items.push(self.middleware_item(index));
                                     } else {
                                         let item = self.class_item(declaration, index);
                                         items.push(item);
@@ -1495,7 +1511,11 @@ mod tests {
     }
 
     fn rust(text: &str) -> Outcome {
-        Ok((vec![(String::new(), text.to_owned())], Vec::new()))
+        Ok((
+            vec![(String::new(), text.to_owned())],
+            Vec::new(),
+            Vec::new(),
+        ))
     }
 
     fn refused(result: Result<Converted, Failure>) -> String {
@@ -1549,7 +1569,8 @@ mod tests {
         let f = file();
         let outcomes = vec![(TARGETS[0], rust("a")), (TARGETS[3], rust("a"))];
         let written = merged(&[("t.php", &f)], outcomes).ok().expect("converts");
-        assert_eq!(written, (vec![(String::new(), "a".to_owned())], Vec::new()));
+        let rust = vec![(String::new(), "a".to_owned())];
+        assert_eq!(written, (rust, Vec::new(), Vec::new()));
     }
 
     #[test]

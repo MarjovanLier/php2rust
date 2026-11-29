@@ -147,8 +147,9 @@ fn convert_directory(
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
-    let converted = convert::convert_crate(inputs, included, migrations, targets, (false, &[]));
-    written_crate(output, &shown, converted.map(|(files, _)| files))
+    let parts = convert::app::Parts::default();
+    let converted = convert::convert_crate(inputs, included, migrations, targets, (false, &parts));
+    written_crate(output, &shown, converted.map(|(files, _, _)| files))
 }
 
 /// The files at the paths `relative` below `input`, each named by its path's parts and
@@ -289,7 +290,8 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             source: file.source,
         })
         .partition(|file| file.name == "routes/api.php");
-    let (mut problems, middleware) = convert::app::read(read);
+    let read = convert::app::read(read);
+    let mut problems = read.problems.clone();
     let table = match routes.into_iter().next() {
         Some(file) => match convert::app::route_table(file) {
             Ok(table) => Some(table),
@@ -323,19 +325,41 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
-    let routes = table
-        .as_ref()
-        .map_or(&[][..], |table| table.routes.as_slice());
-    let converted = convert::convert_crate(inputs, included, migrations, targets, (true, routes));
-    if let (true, Some(table), Ok((files, calls))) = (problems.is_empty(), &table, &converted) {
-        // The routes and the middleware count once the rest of the app converts (P2R-711).
+    let parts = convert::app::Parts {
+        routes: table
+            .as_ref()
+            .map_or_else(Vec::new, |table| table.routes.clone()),
+        middleware: read
+            .middleware
+            .iter()
+            .map(|(class, _)| class.clone())
+            .collect(),
+        config: read.config.clone(),
+    };
+    let converted = convert::convert_crate(inputs, included, migrations, targets, (true, &parts));
+    if let (true, Some(table), Ok((files, calls, middleware))) =
+        (problems.is_empty(), &table, &converted)
+    {
+        // The routes and the middleware count once the rest of the app converts (P2R-711,
+        // P2R-717).
         let refused: Vec<usize> = (0..calls.len()).filter(|&at| calls[at].is_none()).collect();
-        if !refused.is_empty() || !middleware.is_empty() {
-            eprint!("{middleware}{}", table.stops(&refused));
+        let foreign: String = middleware
+            .iter()
+            .zip(&read.middleware)
+            .filter(|(path, _)| path.is_none())
+            .map(|(_, (_, line))| line.as_str())
+            .collect();
+        if !refused.is_empty() || !foreign.is_empty() {
+            eprint!("{foreign}{}", table.stops(&refused));
             return ExitCode::from(1);
         }
         let calls: Vec<convert::app::RouteCall> = calls.iter().flatten().cloned().collect();
-        let modules = convert::app::with_modules(files.clone(), &table.with_dispatch(&calls));
+        let paths: Vec<String> = middleware.iter().flatten().cloned().collect();
+        let modules = convert::app::with_modules(
+            files.clone(),
+            &table.with_dispatch(&calls, &paths),
+            &convert::app::config_module(&read.config),
+        );
         let modules = modules.ok_or_else(|| {
             Failure::Refused(format!(
                 "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"
@@ -344,7 +368,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         return written_crate(&output, &shown, modules);
     }
     if problems.is_empty() {
-        return written_crate(&output, &shown, converted.map(|(files, _)| files));
+        return written_crate(&output, &shown, converted.map(|(files, _, _)| files));
     }
     eprint!("{problems}");
     match converted {

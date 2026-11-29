@@ -3398,7 +3398,8 @@ read takes the current date or time.
   hour 24 the next day, day 0 the last day of the month before, month
   13 January of the next year), which can give a year from -1 to 10007.
   The helper panics, before it reads the text, where the format holds
-  an ASCII letter other than those above and the `e` of P2R-591, `*` or `+` outside a `\`
+  an ASCII letter other than those above, the `e` of P2R-591 and the
+  12-hour letters of P2R-592, `*` or `+` outside a `\`
   escape, and it panics where the text holds a NUL byte, where PHP
   throws a `ValueError` (P2R-60); where the format is a string literal
   or a constant as in P2R-260, such a byte stops the conversion
@@ -3411,7 +3412,8 @@ read takes the current date or time.
   of the year by 100 in two digits (`-1` for the year -1, as PHP gives),
   the byte after `\` as it is, a NUL byte for a `\` that ends the format,
   as PHP writes the end of its format string, and every other byte that
-  is not an ASCII letter as it is (`*` and `+` too). It panics at another
+  is not an ASCII letter as it is (`*` and `+` too), and the 12-hour
+  letters of P2R-592. It panics at another
   ASCII letter (P2R-60); where the
   format is a string literal or a constant as in P2R-260, such a letter
   stops the conversion instead. `format()` on `Option<PhpDateTime>`
@@ -6000,6 +6002,19 @@ methods that change a date, and none of them converts.
   gives `false`; and any other run panics (P2R-60), where PHP reads that
   zone or gives `false`. A literal format with `e` therefore converts in
   P2R-331, while `format()` still stops or panics at `e` by P2R-332.
+- **P2R-592** The helpers of P2R-331 and P2R-332 MUST read and write the
+  12-hour letters as PHP 8.3 to 8.6 do, measured on 29 Nov 2026 over 40
+  formats and texts, which the golden calls of the library's
+  `isValidDate` pass at run time (`g:i a`, `h:i A`). Reading: `h` and
+  `g` read the hour as `H` and `G` do, and give `None` above 12; `A` and
+  `a` read `am`, `pm`, `a.m.` or `p.m.` in any letter case, and give
+  `None` for any other text and where no hour is set yet (`!` and `|`
+  set one); `pm` adds 12 to an hour other than 12, and `am` makes 12 into
+  0, at the place where the letter stands, so a later hour replaces the
+  result and `13 PM` carries into the next day. Writing: `h` writes the
+  hour of a 12-hour clock with two digits (`12` for 0 and 12), `g` the
+  same without a leading zero, `A` `AM` or `PM` and `a` `am` or `pm`
+  (`PM` from 12 on). A literal format with these letters converts.
 
 ## Spec checklist
 

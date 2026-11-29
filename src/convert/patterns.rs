@@ -1309,4 +1309,114 @@ mod tests {
         // Outside preg_replace a look-around stops as before (P2R-260).
         assert!(rust_pattern(b"#a(?=b)#", false).is_err());
     }
+
+    #[test]
+    fn a_u_pattern_of_preg_split_runs_on_fancy_regex_in_unicode_mode() {
+        for (php, rust) in [
+            (
+                r"#(?<!\p{L})((?:[Mm]a?c)+)(?! )([a-z]?)#u",
+                r"(?<!\p{L})((?:[Mm]a?c)+)(?! )([a-z]?)",
+            ),
+            (r"/[,;]\P{L}?/u", r"[,;]\P{L}?"),
+            ("/(a)|(b)/uu", "(a)|(b)"),
+            // `\p{L}` matches one character of up to four bytes, and a look-behind is
+            // counted in characters with `u` (P2R-580).
+            (r"/(?<=\p{L})-/u", r"(?<=\p{L})-"),
+        ] {
+            let pattern = unicode_pattern(php.as_bytes()).unwrap_or_else(|m| panic!("{php}: {m}"));
+            assert_eq!(pattern.text, rust);
+            assert!(!pattern.empty);
+        }
+        for php in [
+            "/a/",
+            "/a/ui",
+            r"/\w/u",
+            r"/\b/u",
+            r"/[\d]/u",
+            "/[[:alpha:]]/u",
+            r"/(?<=\p{L}+)a/u",
+            r"/[\p{L}]/u",
+            r"/\p{Lu}/u",
+        ] {
+            assert!(unicode_pattern(php.as_bytes()).is_err(), "{php} converted");
+        }
+        assert!(unicode_pattern(b"/a*/u").is_ok_and(|pattern| pattern.empty));
+    }
+
+    #[test]
+    fn a_fixed_length_counts_characters_and_bytes() {
+        let length = |text: &str, utf8: bool| {
+            let hir = regex_syntax::ParserBuilder::new()
+                .utf8(utf8)
+                .build()
+                .parse(text)
+                .expect("parses");
+            fixed_length(&hir)
+        };
+        assert_eq!(length(r"\p{L}", true), Some(1));
+        assert_eq!(length("ab|cd", true), Some(2));
+        assert_eq!(length("é", true), Some(1));
+        assert_eq!(length("(?:ab){3}", true), Some(6));
+        assert_eq!(length(r"\bx", true), Some(1));
+        assert_eq!(length("a|bc", true), None);
+        assert_eq!(length("a+", true), None);
+        assert_eq!(length("a?", true), None);
+        assert_eq!(length(r"(?-u)\xFF.", false), Some(2));
+    }
+
+    /// The seeded pseudo-random stream of the fuzz test, so a failure repeats.
+    fn next(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    /// Fuzzes both readers with 50000 seeded patterns built from the bytes their grammars
+    /// read: neither panics, a pattern they accept builds in the engine its helper uses, so
+    /// the output's `expect` holds, and `around` says whether the pattern holds look-around
+    /// (P2R-260, P2R-550, P2R-580).
+    #[test]
+    fn seeded_patterns_never_panic_and_always_build_when_they_convert() {
+        const PIECES: [&str; 34] = [
+            "a", "b", "M", "c", " ", "-", ".", "x", "(", ")", "(?:", "(?=", "(?!", "(?<=", "(?<!",
+            "|", "*", "+", "?", "{2}", "{1,3}", "[a-z]", "[^ ]", r"\d", r"\w", r"\s", r"\b",
+            r"\p{L}", r"\P{L}", "^", "$", r"\A", r"\z", r"\.",
+        ];
+        let mut state = 20261130;
+        let (mut converted, mut around, mut split) = (0, 0, 0);
+        for _ in 0..50000 {
+            let mut body = String::new();
+            for _ in 0..(next(&mut state) % 8) {
+                body.push_str(PIECES[(next(&mut state) % PIECES.len() as u64) as usize]);
+            }
+            let flags = ["", "i", "m", "s", "u", "ui"][(next(&mut state) % 6) as usize];
+            let php = format!("#{body}#{flags}");
+            if let Ok(pattern) = rust_pattern(php.as_bytes(), true) {
+                converted += 1;
+                let lookaround = ["(?=", "(?!", "(?<=", "(?<!"]
+                    .iter()
+                    .any(|o| body.contains(o));
+                assert_eq!(pattern.around, lookaround, "{php}");
+                if pattern.around {
+                    around += 1;
+                    let built = fancy_regex::RegexBuilder::new(&pattern.text)
+                        .bytes_mode(fancy_regex::BytesMode::Ascii)
+                        .build();
+                    assert!(built.is_ok(), "{php} gave {}", pattern.text);
+                } else {
+                    assert!(regex::bytes::Regex::new(&pattern.text).is_ok(), "{php}");
+                }
+            }
+            if let Ok(pattern) = unicode_pattern(php.as_bytes()) {
+                split += 1;
+                assert!(fancy_regex::Regex::new(&pattern.text).is_ok(), "{php}");
+            }
+        }
+        // The stream reaches each kind of pattern, so the asserts above ran.
+        assert!(
+            converted > 500 && around > 100 && split > 100,
+            "{converted} {around} {split}"
+        );
+    }
 }

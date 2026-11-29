@@ -5498,7 +5498,11 @@ and whitespace do not matter and anything else is a stop.
     of exactly 8388608 bytes is read;
   - else the router of P2R-707 answers, or, for a route it finds,
     `dispatch` of P2R-711 does, with the CORS headers of P2R-707 for its
-    path after the answer's own headers (P2R-709);
+    path after the answer's own headers (P2R-709); a panic of `dispatch`
+    answers 500 with the body `{"message": "Server Error"}` and the headers
+    of the 413, as Laravel answers an uncaught error under
+    `APP_DEBUG=false` (measured on PHP 8.3 to 8.6), and the server answers
+    the next request;
   - an answer to `HEAD` has the headers that it has for `GET` and no body.
 
   A request header's value reaches the answer as its bytes, so the

@@ -174,6 +174,18 @@ fn an_app_in_the_closed_forms_converts() {
     );
     assert!(routes.contains("pub fn dispatch("), "{routes}");
     assert!(dir.join("out/php2rust/http.rs").is_file());
+    // The server of P2R-712 and the crates it names at exact versions.
+    assert!(dir.join("out/php2rust/main.rs").is_file());
+    let cargo = fs::read_to_string(dir.join("out/Cargo.toml")).expect("a Cargo.toml");
+    for line in [
+        "[[bin]]\nname = \"app\"\npath = \"php2rust/main.rs\"\n",
+        "hyper = { version = \"=1.13.0\", features = [\"server\", \"http1\"] }\n",
+        "hyper-util = { version = \"=0.1.21\", features = [\"tokio\"] }\n",
+        "http-body-util = \"=0.1.5\"\n",
+        "tokio = { version = \"=1.54.1\", features = [\"rt\", \"net\"] }\n",
+    ] {
+        assert!(cargo.contains(line), "{cargo}");
+    }
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
@@ -539,8 +551,8 @@ fn a_json_response_gives_the_bytes_of_laravel() {
     assert_eq!(
         map.headers,
         [
-            ("Cache-Control", "no-cache, private".to_owned()),
-            ("Content-Type", "application/json".to_owned()),
+            ("Cache-Control", b"no-cache, private".to_vec()),
+            ("Content-Type", b"application/json".to_vec()),
         ]
     );
     assert!(controller.map(7, "a", Some(3)).body.ends_with(r#""hours":3}"#));
@@ -554,6 +566,66 @@ fn a_route_dispatches_to_its_controller() {
     let answer = app::php2rust::routes::dispatch(0);
     assert_eq!((answer.status, answer.body.as_str()), (201, r#"{"id":7}"#));
     assert_eq!(app::php2rust::routes::ROUTES[0].3, "created");
+}
+"##;
+
+/// P2R-712: the binary `app` serves the literal app over a socket, as the harness runs
+/// `php -S`.
+const SERVER_TEST: &str = r##"use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+
+/// The whole answer to `request`, sent on a new connection to `port`.
+fn send(port: u16, request: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(request).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    answer
+}
+
+fn has(answer: &[u8], text: &[u8]) -> bool {
+    answer.windows(text.len()).any(|window| window.eq_ignore_ascii_case(text))
+}
+
+#[test]
+fn the_server_answers_as_the_app_does() {
+    let app = env!("CARGO_BIN_EXE_app");
+    let alone = Command::new(app).env_remove("DB_DATABASE").output().unwrap();
+    assert_eq!(alone.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&alone.stderr).lines().count(), 1);
+    let path = std::env::temp_dir().join(format!("php2rust-server-{}.sqlite", std::process::id()));
+    std::fs::write(&path, b"").unwrap();
+    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    let mut server = Command::new(app)
+        .arg(format!("127.0.0.1:{port}"))
+        .env("DB_DATABASE", &path)
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let up = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    assert!(up, "the server did not listen");
+    let created = send(port, b"POST /api/literal HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}");
+    assert!(created.starts_with(b"HTTP/1.1 201 Created\r\n"), "{}", String::from_utf8_lossy(&created));
+    assert!(created.ends_with(b"\r\n\r\n{\"id\":7}"));
+    for header in [&b"\r\nconnection: close\r\n"[..], b"\r\naccess-control-allow-origin: *\r\n", b"\r\ncontent-type: application/json\r\n"] {
+        assert!(has(&created, header), "{}", String::from_utf8_lossy(&created));
+    }
+    let missing = send(port, b"GET /api/none HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(missing.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
+    assert!(missing.ends_with(b"\r\n\r\n{\n    \"message\": \"The route api/none could not be found.\"\n}"));
+    let preflight = send(port, b"OPTIONS /api/literal HTTP/1.1\r\nHost: x\r\nAccess-Control-Request-Method: post\r\nAccess-Control-Request-Headers: X-\xe9\r\n\r\n");
+    assert!(preflight.starts_with(b"HTTP/1.1 204 No Content\r\n"));
+    assert!(has(&preflight, b"\r\naccess-control-allow-headers: X-\xe9\r\n"), "{}", String::from_utf8_lossy(&preflight));
+    let head = send(port, b"HEAD /api/none HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(head.starts_with(b"HTTP/1.1 404 Not Found\r\n"));
+    assert!(head.ends_with(b"\r\n\r\n"), "{}", String::from_utf8_lossy(&head));
+    server.kill().unwrap();
+    let _ = server.wait();
+    let _ = std::fs::remove_file(&path);
 }
 "##;
 
@@ -718,6 +790,7 @@ fn a_json_response_converts() {
     );
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/literal.rs"), LITERAL_TEST).expect("write");
+    fs::write(dir.join("out/tests/server.rs"), SERVER_TEST).expect("write");
     cargo_test(&dir);
     fs::remove_dir_all(&dir).expect("clean up");
 }

@@ -41,7 +41,10 @@ whole or not at all (ADR 0015, P2R-700 to P2R-703). php2rust reads its `vendor/`
 `database/migrations/` on its own, reads `bootstrap/app.php`, `config/*.php` and
 `public/index.php` in the closed forms the spec gives without converting them, and converts
 `app/` and `routes/api.php`. Any other PHP file outside `vendor/`, `storage/`,
-`bootstrap/cache/`, `database/` and `tests/` stops the conversion.
+`bootstrap/cache/`, `database/` and `tests/` stops the conversion. The crate builds the
+server `app`, which serves the app with hyper 1.13.0, hyper-util 0.1.21, http-body-util
+0.1.5 and tokio 1.54.1 as `php -S` would: `DB_DATABASE=<sqlite file> app <address>`,
+on the database that `php artisan migrate` made (P2R-712).
 
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
 behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all
@@ -667,6 +670,15 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   function of that name. Give a link's target as its own `--include`.
 - A request to a converted Laravel app with a form or query value that is not UTF-8
   after decoding: Laravel reads its bytes, the Rust reads no input there.
+- A request with a body over 8 MiB to a converted Laravel app, on PHP 8.6: `php -S`
+  answers 413 with its own HTML page, the Rust with Laravel's JSON 413 of PHP 8.3 to 8.5.
+- A request that `php -S` and hyper parse apart: hyper answers 400 for `<`, a backtick,
+  DEL, a tab or a raw byte above `7F` in the path, `"` or such a byte in the query, a
+  target without a leading `/` and `http:///x`, some of which `php -S` passes to
+  Laravel; hyper passes raw UTF-8 in the path, an absolute target without a path, a
+  target with a user and a method in lower case, where `php -S` closes the connection;
+  and `php -S` answers an unknown method with a 501 page, the Rust with the router's
+  answer.
 - The errors above that Rust turns into panics are not exceptions, so a
   `catch (Throwable $e)` does not catch them.
 - An uncaught exception writes a shorter message than PHP's (no file, line or stack

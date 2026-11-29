@@ -12,7 +12,7 @@ Recommended forms, for the spec to fix one slice at a time:
 - A form request's `rules()` becomes validation code over the request's JSON for a closed list of rules (`required`, `nullable`, `string`, `integer`, `boolean`, `min`, `max` to start), with Laravel's English messages and its 422 body: `message`, the first error with `(and N more error)` or `errors`, and `errors` by field.
 - A JSON resource's `toArray()` becomes a function to a JSON object, wrapped in `data`; a collection wraps a list.
 - A middleware's `handle()` becomes a function around the next handler, in the order `bootstrap/app.php` appends them. Which answers pass it follows Laravel's pipeline, as measured below: the 422 of a form request does, and the 404 of an unknown path, the 405 of a wrong method and the 404 of a missing bound model do not.
-- JSON is written by php2rust's own helper (P2R-160), not a library, because the bytes must be those of PHP's `json_encode` with the flags Laravel uses for each kind of answer: a `JsonResponse` escapes `/` as `\/` and a non-ASCII letter as `é`, and the exception handler pretty-prints with four spaces; a library such as `serde_json` writes neither form by default.
+- JSON is written by php2rust's own helper (P2R-160), not a library, because the bytes must be those of PHP's `json_encode` with the flags Laravel uses for each kind of answer: a `JsonResponse` escapes `/` as `\/` and a non-ASCII letter as `\u00e9`, and the exception handler pretty-prints with four spaces; a library such as `serde_json` writes neither form by default.
 
 Facts this rests on, checked on 28 Nov 2026 on macOS with rustc 1.100.0, each a server that answers `GET /api/projects` with `{"data":[]}` and 404 otherwise, built from a clean target after `cargo fetch`:
 
@@ -28,7 +28,7 @@ The demo app under PHP 8.5.13, from a clean export of the committed app (ADR 001
 
 | Request | Status | `X-Demo-App` | Body |
 |---|---|---|---|
-| `POST /api/projects` with the name `a/b é` | 201 | yes | `{"data":{"id":1,"name":"a\/b é","budget":5,"open_tasks":0}}` |
+| `POST /api/projects` with the name `a/b é` | 201 | yes | `{"data":{"id":1,"name":"a\/b \u00e9","budget":5,"open_tasks":0}}` |
 | `GET /api/nothing` | 404, status line `HTTP/1.0` | no | `{"message": "The route api/nothing could not be found."}`, pretty-printed |
 | `DELETE /api/projects` | 405, status line `HTTP/1.0`, `Allow: GET, HEAD, POST` | no | `{"message": "The DELETE method is not supported for route api/projects. Supported methods: GET, HEAD, POST."}`, pretty-printed |
 | `POST /api/projects/1/tasks` with `{"hours":0}` | 422 | yes | `{"message":"The title field is required. (and 1 more error)","errors":{"title":["The title field is required."],"hours":["The hours field must be at least 1."]}}` |
@@ -36,7 +36,7 @@ The demo app under PHP 8.5.13, from a clean export of the committed app (ADR 001
 
 Not checked: the flags of `json_encode` for each kind of answer beyond the five above (floats, empty objects against empty lists); keep-alive and chunked request bodies under `php -S`; and the build cost of a converted app with many routes.
 
-This ADR is not implemented yet.
+Implemented so far: the route table and Laravel's routing (P2R-706, P2R-707), the JSON of an answer (P2R-709, P2R-710), the dispatch to a controller (P2R-711) and the hyper server (P2R-712). The rest of the forms above come in later requirements.
 
 ## Considered Options
 

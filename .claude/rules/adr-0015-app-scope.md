@@ -8,7 +8,7 @@ paths:
 
 Rationale: `docs/adr/0015-what-a-converted-app-leaves-out.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
-Not implemented yet; the owner chose the whole-app scope on 28 Nov 2026. These checks apply to the work that converts an app.
+Implemented (P2R-700 to P2R-719); the owner chose the whole-app scope on 28 Nov 2026. These checks apply to the work that converts an app.
 
 - Blade, sessions, cookies, auth, queues, events beyond P2R-460, mail, the cache, artisan, scheduling, broadcasting, storage and other service providers stop the conversion with a message that names the part. Never convert one without its own decision.
 - A config file of literals and `env()` calls becomes a struct read at start; any other code in it stops.

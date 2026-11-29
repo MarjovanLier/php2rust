@@ -46,7 +46,7 @@ Ranked by the files they block:
 
 Not checked: the demo app under PHP 8.3, 8.4 and 8.6 (its lock allows 8.3 and later; only 8.5.13 ran it), and Laravel's behaviour under `php -S` against a server such as nginx with PHP-FPM.
 
-This ADR is not implemented yet: no `http` case, runner or Rust server exists until the implementing work lands.
+Implemented: the `http` case runs both sides (P2R-610), and the demo app converts whole, so its stop report shows 15 of 15 and its fixture passes against `php -S` and the converted server (P2R-700 to P2R-719).
 
 ## Considered Options
 

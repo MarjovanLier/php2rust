@@ -22,7 +22,7 @@ Facts this rests on, checked on 28 Nov 2026: Laravel 13.44.1's `Illuminate\Suppo
 
 Not checked: which of the excluded parts the owner's own apps use most, and `config:cache`, which makes Laravel read a cached PHP file in place of `config/*.php`.
 
-This ADR is not implemented yet.
+Implemented: an app converts only whole (P2R-700), its read files count as done when they read without a stop (P2R-701 to P2R-703), a config file of literals and `env()` calls becomes the module `php2rust::config` (P2R-716), and request input converts only through the typed reads (P2R-708, P2R-713, P2R-715).
 
 ## Considered Options
 

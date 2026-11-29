@@ -21,7 +21,7 @@ The demo app's tasks table stores `done` as `tinyint(1)`, and the model's `boole
 
 Not checked: rusqlite's bundled SQLite version against the one PHP 8.3 to 8.6 link (`SQLite3::version()`), which decides features such as `RETURNING`; how rusqlite's synchronous calls sit inside hyper's async handlers (one connection behind a mutex, or `spawn_blocking`); and MySQL at all.
 
-This ADR is not implemented yet.
+Implemented for the closed forms of the spec: the store of an app reads and writes SQLite through rusqlite (P2R-704, P2R-705), binds a route's model (P2R-714), creates through a relation, saves a model and counts a relation (P2R-718, P2R-719).
 
 ## Considered Options
 

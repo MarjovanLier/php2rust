@@ -251,12 +251,13 @@ fn bootstrap_with_two_middleware_and_trailing_commas_reads() {
             "[AddAppHeader::class, \\App\\Http\\Middleware\\Other::class,]",
         );
     });
-    // The file reads in its form, and each of its two middleware gets the stop of P2R-711.
+    // The file reads in its form, and each of its two middleware, which are no classes of
+    // the app, gets the stop of P2R-717.
     let out = php2rust(&dir, &["app", "-o", "out"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(!stderr.contains("(P2R-701)"), "{stderr}");
-    let middleware = "a middleware of bootstrap/app.php does not convert yet (P2R-711)";
+    let middleware = "a middleware converts only as a class of the app (P2R-717)";
     assert_eq!(stderr.matches(middleware).count(), 2, "{stderr}");
     fs::remove_dir_all(&dir).expect("clean up");
 }
@@ -751,7 +752,7 @@ fn a_route_outside_its_form_stops() {
     expected.insert(
         0,
         format!(
-            "app/bootstrap/app.php:{}: a middleware of bootstrap/app.php does not convert yet (P2R-711)",
+            "app/bootstrap/app.php:{}: a middleware converts only as a class of the app (P2R-717)",
             at(bootstrap, "AddAppHeader::class")
         ),
     );
@@ -1135,6 +1136,127 @@ fn a_form_request_outside_its_form_stops() {
         format!(
             "app/app/Http/Requests/StoreProjectRequest.php:{}: a form request converts only as one public rules() that returns an array of string keys and lists of the rules required, nullable, string, integer, min and max (P2R-715)",
             at(&request, "'email'")
+        ),
+    ];
+    assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The headers the demo's middleware sent under PHP 8.3 to 8.6, with each `DEMO_NAME`
+/// (P2R-716, P2R-717).
+const PIPED_TEST: &str = r##"use app::php2rust::http::{Response, handle};
+use app::php2rust::routes::{ROUTES, dispatch};
+
+fn sent(method: &str, target: &str) -> Response {
+    handle(&ROUTES, dispatch, method, target, &[], Some(b""))
+}
+
+fn named(answer: &Response, name: &str) -> Option<Vec<u8>> {
+    answer.headers.iter().find(|(key, _)| *key == name).map(|(_, value)| value.clone())
+}
+
+#[test]
+fn the_middleware_sets_its_header_as_laravel_does() {
+    // SAFETY: this test alone reads and writes the variable, on one thread.
+    unsafe { std::env::remove_var("DEMO_NAME") };
+    let created = sent("POST", "/api/literal");
+    assert_eq!((created.status, created.body.as_str()), (201, r#"{"id":7}"#));
+    let order: Vec<&str> = created.headers.iter().map(|(name, _)| *name).collect();
+    assert_eq!(order, ["Cache-Control", "Content-Type", "X-Demo-App", "Access-Control-Allow-Origin"]);
+    assert_eq!(named(&created, "X-Demo-App"), Some(b"demo".to_vec()));
+    for (method, target) in [("GET", "/api/none"), ("DELETE", "/api/literal"), ("OPTIONS", "/api/literal")] {
+        assert_eq!(named(&sent(method, target), "X-Demo-App"), None, "{method} {target}");
+    }
+    for (value, header) in [
+        ("", ""),
+        ("x y", "x y"),
+        ("true", "1"),
+        ("(TRUE)", "1"),
+        ("(False)", ""),
+        ("null", ""),
+        ("empty", ""),
+        ("\"quoted\"", "quoted"),
+        ("'single'", "single"),
+        ("\"half", "\"half"),
+        ("  pad  ", "  pad"),
+        ("\u{e9}", "\u{e9}"),
+        ("\"\"", ""),
+    ] {
+        // SAFETY: as above.
+        unsafe { std::env::set_var("DEMO_NAME", value) };
+        let answer = sent("POST", "/api/literal");
+        assert_eq!(named(&answer, "X-Demo-App"), Some(header.as_bytes().to_vec()), "{value:?}");
+    }
+    // The other entries of the config file, as `(string)` writes them.
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("DEMO_BARE") };
+    let text = app::php2rust::config::text;
+    let entries = [text("demo.size"), text("demo.open"), text("demo.note"), text("demo.plain"), text("demo.bare")];
+    assert_eq!(entries, ["3", "1", "", "text", ""]);
+}
+"##;
+
+/// P2R-716, P2R-717: the demo's middleware sends its config value on the answers that pass
+/// Laravel's pipeline.
+#[test]
+fn a_middleware_converts() {
+    let Some(vendor) = demo_vendor("middleware") else {
+        return;
+    };
+    let dir = served("piped", LITERAL, LITERAL_ROUTES);
+    fs::write(dir.join("app/bootstrap/app.php"), BOOTSTRAP).expect("write");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = "app/Http/Middleware/AddAppHeader.php";
+    let target = dir.join("app").join(path);
+    fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+    fs::copy(root.join("tests/differential/apps/demo").join(path), target).expect("copy");
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/piped.rs"), PIPED_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-716, P2R-717: a header value outside the form, and a config key that no config file
+/// gives, stop.
+#[test]
+fn a_middleware_outside_its_form_stops() {
+    let Some(vendor) = demo_vendor("middleware stop") else {
+        return;
+    };
+    let controller = LITERAL.replace(
+        "return new JsonResponse(['id' => 7], 201);",
+        "return new JsonResponse(['id' => (string) config('demo.missing')], 201);",
+    );
+    let dir = served("piped-stop", &controller, LITERAL_ROUTES);
+    fs::write(dir.join("app/bootstrap/app.php"), BOOTSTRAP).expect("write");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let path = "app/Http/Middleware/AddAppHeader.php";
+    let middleware = fs::read_to_string(root.join("tests/differential/apps/demo").join(path))
+        .expect("the demo's middleware")
+        .replace("(string) config('demo.name')", "config('demo.name')");
+    let target = dir.join("app").join(path);
+    fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+    fs::write(target, &middleware).expect("write");
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let expected = [
+        format!(
+            "app/app/Http/Controllers/LiteralController.php:{}: config() converts only as (string) config('<file>.<key>') of a key of a config file (P2R-716)",
+            at(&controller, "config('demo.missing')")
+        ),
+        format!(
+            "app/app/Http/Middleware/AddAppHeader.php:{}: a middleware converts only as handle() that sets headers on the answer of $next (P2R-717)",
+            at(&middleware, "$response->headers")
         ),
     ];
     assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");

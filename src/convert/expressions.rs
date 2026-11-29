@@ -71,6 +71,13 @@ impl Converter<'_> {
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"strlen") => {
                 self.strlen(call, expression)
             }
+            // Outside `(string) config(..)`, Laravel's `config()` gives a mixed value (P2R-716).
+            Expression::Call(Call::Function(call))
+                if self.app && self.calls_built_in(call, b"config") =>
+            {
+                self.refuse_expression(expression, super::middleware::CONFIG);
+                None
+            }
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"is_scalar") => {
                 self.type_test(call, expression, true)
             }

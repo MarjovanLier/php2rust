@@ -99,13 +99,14 @@ pub fn server() -> (String, String) {
 }
 
 /// The converted modules of an app with the module `php2rust` added and declared in
-/// `lib.rs`, which holds `database`, `http` and `routes` with `table` (P2R-705 to
-/// P2R-707); `None` when a namespace of the app already gives a module `php2rust`. One
-/// reserved name keeps the tool's modules apart from those of the app's namespaces, such
-/// as `http` for `App\Http`.
+/// `lib.rs`, which holds `database`, `http`, `routes` with `table` and `config` with
+/// `config` (P2R-705 to P2R-707, P2R-716); `None` when a namespace of the app already gives
+/// a module `php2rust`. One reserved name keeps the tool's modules apart from those of the
+/// app's namespaces, such as `http` for `App\Http`.
 pub fn with_modules(
     mut files: Vec<(String, String)>,
     table: &str,
+    config: &str,
 ) -> Option<Vec<(String, String)>> {
     if files
         .iter()
@@ -121,7 +122,11 @@ pub fn with_modules(
     let header = super::HEADER;
     files.push((
         "php2rust.rs".to_owned(),
-        format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod database;\npub mod http;\npub mod routes;\n"),
+        format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\npub mod http;\npub mod routes;\n"),
+    ));
+    files.push((
+        "php2rust/config.rs".to_owned(),
+        format!("{header}\n\n{config}"),
     ));
     files.push((
         "php2rust/database.rs".to_owned(),
@@ -137,6 +142,7 @@ pub fn with_modules(
 
 /// The controller method a route names: its class resolved and in lower case, the method as
 /// written, and the names of its path's parameters in order (P2R-711, P2R-714).
+#[derive(Clone)]
 pub struct Route {
     pub class: String,
     pub method: String,
@@ -180,7 +186,7 @@ impl RouteTable {
     }
 
     /// The text of the module `routes` with `dispatch`, given the Rust call of each route.
-    pub fn with_dispatch(&self, calls: &[RouteCall]) -> String {
+    pub fn with_dispatch(&self, calls: &[RouteCall], middleware: &[String]) -> String {
         let arms: Vec<String> = calls
             .iter()
             .enumerate()
@@ -196,8 +202,14 @@ impl RouteTable {
         };
         let request = named("request", calls.iter().any(|call| call.request));
         let parameters = named("parameters", calls.iter().any(|call| call.parameters));
+        // Laravel's pipeline runs the last middleware's code after `$next` first.
+        let after: String = middleware
+            .iter()
+            .rev()
+            .map(|path| format!("    let answer = {path}::after(answer);\n"))
+            .collect();
         format!(
-            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711), given\n/// `request` when it takes it (P2R-713) and each model that the route's decoded\n/// `parameters` bind (P2R-714).\npub fn dispatch(route: usize, {request}: &crate::php2rust::http::Request, {parameters}: &[String]) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n",
+            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711), given\n/// `request` when it takes it (P2R-713) and each model that the route's decoded\n/// `parameters` bind (P2R-714).\npub fn dispatch(route: usize, {request}: &crate::php2rust::http::Request, {parameters}: &[String]) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n\n/// The answer of `inner`, the validation and the controller, through the app's middleware:\n/// a panic is Laravel's 500, and each middleware sets its headers on it (P2R-717).\nfn piped(inner: impl FnOnce() -> crate::php2rust::http::Response) -> crate::php2rust::http::Response {{\n    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(inner))\n        .unwrap_or_else(|_| crate::php2rust::http::message(500, \"Server Error\"));\n{after}    answer\n}}\n",
             self.text,
             arms.join("\n")
         )
@@ -212,6 +224,8 @@ pub fn route_table(file: ReadFile) -> Result<RouteTable, String> {
         tokens: &tokens,
         at: 0,
         marks: Vec::new(),
+        classes: Vec::new(),
+        values: Vec::new(),
     };
     match routes(&mut cursor) {
         Ok(routes) => {
@@ -372,13 +386,38 @@ pub struct ReadFile {
     pub source: Vec<u8>,
 }
 
-/// The problem lines of the read files, in the order given, empty when every file is in its
-/// form; and the stop line of each middleware that `bootstrap/app.php` appends, which
-/// counts only once the rest of the app converts (P2R-711).
-pub fn read(files: Vec<ReadFile>) -> (String, String) {
+/// What the tool reads from an app's files other than its routes.
+pub struct Read {
+    /// The problem lines of the read files, in the order given, empty when every file is
+    /// in its form.
+    pub problems: String,
+    /// Each middleware that `bootstrap/app.php` appends, in order: its resolved lowercase
+    /// class name and the stop line for a class that is not the app's (P2R-717).
+    pub middleware: Vec<(String, String)>,
+    /// Each entry of the config files, by `<file>.<key>` (P2R-716).
+    pub config: Vec<(String, ConfigValue)>,
+}
+
+/// What the converter takes from the files of an app that it reads: the routes (P2R-711),
+/// the middleware classes in order (P2R-717) and the config entries (P2R-716).
+#[derive(Default)]
+pub struct Parts {
+    pub routes: Vec<Route>,
+    pub middleware: Vec<String>,
+    pub config: Vec<(String, ConfigValue)>,
+}
+
+/// The read files of an app in their forms (P2R-701 to P2R-703).
+pub fn read(files: Vec<ReadFile>) -> Read {
     let mut text = String::new();
-    let mut middleware = String::new();
+    let mut middleware = Vec::new();
+    let mut entries = Vec::new();
     for file in files {
+        let config_name = file
+            .name
+            .strip_prefix("config/")
+            .and_then(|name| name.strip_suffix(".php"))
+            .map(str::to_owned);
         let reader: fn(&mut Cursor<'_>) -> Result<(), usize> = match file.name.as_str() {
             "bootstrap/app.php" => bootstrap,
             "public/index.php" => index,
@@ -399,6 +438,8 @@ pub fn read(files: Vec<ReadFile>) -> (String, String) {
             tokens: &tokens,
             at: 0,
             marks: Vec::new(),
+            classes: Vec::new(),
+            values: Vec::new(),
         };
         if let Err(at) = reader(&mut cursor) {
             let (start, end) = tokens
@@ -415,26 +456,31 @@ pub fn read(files: Vec<ReadFile>) -> (String, String) {
                 &[(file.shown.as_str(), &parsed)],
                 vec![problem],
             ));
-        } else if !cursor.marks.is_empty() {
-            let problems = cursor
-                .marks
-                .iter()
-                .map(|&at| Problem {
+        } else {
+            for (&at, class) in cursor.marks.iter().zip(&cursor.classes) {
+                let problem = Problem {
                     file: parsed.id,
                     start: tokens[at].start,
                     end: tokens[at].end,
                     origin: Origin::Tool,
-                    message: "a middleware of bootstrap/app.php does not convert yet (P2R-711)"
+                    message: "a middleware converts only as a class of the app (P2R-717)"
                         .to_owned(),
-                })
-                .collect();
-            middleware.push_str(&problem::render_files(
-                &[(file.shown.as_str(), &parsed)],
-                problems,
-            ));
+                };
+                let line = problem::render_files(&[(file.shown.as_str(), &parsed)], vec![problem]);
+                middleware.push((class.clone(), line));
+            }
+            if let Some(name) = &config_name {
+                for (key, value) in cursor.values {
+                    entries.push((format!("{name}.{key}"), value));
+                }
+            }
         }
     }
-    (text, middleware)
+    Read {
+        problems: text,
+        middleware,
+        config: entries,
+    }
 }
 
 struct Token {
@@ -472,6 +518,10 @@ struct Cursor<'t> {
     at: usize,
     /// The tokens a reader marks for a later stop: a route's `[`, a middleware's class.
     marks: Vec<usize>,
+    /// The resolved lowercase name of each middleware class, beside its mark (P2R-717).
+    classes: Vec<String>,
+    /// Each entry of a config file, by its key (P2R-716).
+    values: Vec<(String, ConfigValue)>,
 }
 
 impl Cursor<'_> {
@@ -593,7 +643,8 @@ fn bootstrap(cursor: &mut Cursor<'_>) -> Result<(), usize> {
         cursor.expect_all("-> api ( append : [")?;
         loop {
             cursor.marks.push(cursor.at);
-            cursor.class(&uses)?;
+            let class = cursor.class(&uses)?;
+            cursor.classes.push(class);
             cursor.expect_all(":: class")?;
             if !cursor.eat(",") || cursor.peek() == Some("]") {
                 break;
@@ -656,20 +707,23 @@ fn config(cursor: &mut Cursor<'_>) -> Result<(), usize> {
     while cursor.peek() != Some("]") {
         let at = cursor.at;
         let key = single_quoted(cursor)?;
-        if !keys.insert(key) {
+        if !keys.insert(key.clone()) {
             return Err(at);
         }
         cursor.expect("=>")?;
-        if cursor.eat("env") {
+        let value = if cursor.eat("env") {
             cursor.expect("(")?;
-            single_quoted(cursor)?;
+            let name = single_quoted(cursor)?;
+            let mut default = ConfigValue::Null;
             if cursor.eat(",") && cursor.peek() != Some(")") {
-                literal(cursor)?;
+                default = literal(cursor)?;
             }
             cursor.close(")")?;
+            ConfigValue::Env(name, Box::new(default))
         } else {
-            literal(cursor)?;
-        }
+            literal(cursor)?
+        };
+        cursor.values.push((key, value));
         if !cursor.eat(",") {
             break;
         }
@@ -696,24 +750,95 @@ fn single_quoted(cursor: &mut Cursor<'_>) -> Result<String, usize> {
 }
 
 /// A string, a decimal integer, `true`, `false` or `null`.
-fn literal(cursor: &mut Cursor<'_>) -> Result<(), usize> {
-    if single_quoted(cursor).is_ok()
-        || cursor.eat("true")
-        || cursor.eat("false")
-        || cursor.eat("null")
-    {
-        return Ok(());
+fn literal(cursor: &mut Cursor<'_>) -> Result<ConfigValue, usize> {
+    if let Ok(text) = single_quoted(cursor) {
+        return Ok(ConfigValue::Text(text));
+    }
+    for (word, value) in [
+        ("true", ConfigValue::True),
+        ("false", ConfigValue::False),
+        ("null", ConfigValue::Null),
+    ] {
+        if cursor.eat(word) {
+            return Ok(value);
+        }
     }
     match cursor.peek() {
         Some(token)
             if token.bytes().all(|byte| byte.is_ascii_digit())
                 && (token == "0" || !token.starts_with('0')) =>
         {
+            let digits = token.to_owned();
             cursor.at += 1;
-            Ok(())
+            Ok(ConfigValue::Text(digits))
         }
         _ => Err(cursor.at),
     }
+}
+
+/// A value of a config file (P2R-702): a string or the digits of an int, which PHP's
+/// `(string)` writes as they are, `true`, `false`, `null`, or `env()` with its default.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfigValue {
+    Text(String),
+    True,
+    False,
+    Null,
+    Env(String, Box<ConfigValue>),
+}
+
+impl ConfigValue {
+    /// The Rust of the value as `(string)` writes it (P2R-716).
+    fn rust(&self) -> String {
+        match self {
+            Self::Text(text) => format!("{}.to_owned()", printer::quote(text)),
+            Self::True => "\"1\".to_owned()".to_owned(),
+            Self::False | Self::Null => "String::new()".to_owned(),
+            Self::Env(name, default) => format!(
+                "env({}).unwrap_or_else(|| {})",
+                printer::quote(name),
+                default.rust()
+            ),
+        }
+    }
+}
+
+/// The fixed part of the module `php2rust::config` (P2R-716).
+const CONFIG: &str = r#"
+/// The variable `name` as Laravel's `Env::get` reads it, written as PHP's `(string)` writes
+/// it; `None` when it is not set. A value that is not UTF-8 is a known difference (P2R-60).
+pub fn env(name: &str) -> Option<String> {
+    let value = std::env::var_os(name)?;
+    let value = value.to_string_lossy();
+    Some(match value.to_ascii_lowercase().as_str() {
+        "true" | "(true)" => "1".to_owned(),
+        "false" | "(false)" | "empty" | "(empty)" | "null" | "(null)" => String::new(),
+        _ => {
+            let bytes = value.as_bytes();
+            let quoted = bytes.len() >= 2
+                && matches!(bytes[0], b'"' | b'\'')
+                && bytes[bytes.len() - 1] == bytes[0];
+            if quoted {
+                value[1..value.len() - 1].to_owned()
+            } else {
+                value.into_owned()
+            }
+        }
+    })
+}
+"#;
+
+/// The module `php2rust::config`: `text(key)` gives `(string) config(key)` for each
+/// `<file>.<key>` of `values` (P2R-716).
+pub fn config_module(values: &[(String, ConfigValue)]) -> String {
+    let arms: Vec<String> = values
+        .iter()
+        .map(|(key, value)| format!("        {} => {},", printer::quote(key), value.rust()))
+        .collect();
+    format!(
+        "//! The config files of the app, read from the process environment (P2R-716).\n\n/// `(string) config(key)` for a `<file>.<key>` of a config file.\npub fn text(key: &str) -> String {{\n    match key {{\n{}\n        _ => unreachable!(\"php2rust converts only a key of a config file\"),\n    }}\n}}\n{CONFIG}",
+        arms.join("\n")
+    )
 }
 
 /// The `http` module of an app's crate is plain Rust, so its rules run here as well.
@@ -1132,7 +1257,8 @@ mod tests {
             request,
             parameters: false,
         };
-        let module = table.with_dispatch(&[call("a()", false), call("b(request)", true)]);
+        let calls = [call("a()", false), call("b(request)", true)];
+        let module = table.with_dispatch(&calls, &["m::A".to_owned(), "m::B".to_owned()]);
         assert!(
             module.contains("        0 => a(),\n        1 => b(request),\n"),
             "{module}"
@@ -1141,6 +1267,48 @@ mod tests {
         assert!(
             module.contains("request: &crate::php2rust::http::Request, _parameters: &[String])"),
             "{module}"
+        );
+        // The last middleware sets its headers first (P2R-717).
+        assert!(
+            module.contains(
+                "    let answer = m::B::after(answer);\n    let answer = m::A::after(answer);\n"
+            ),
+            "{module}"
+        );
+    }
+
+    /// Symfony's `HeaderBag::set` and PHP's `header()`, measured with the demo's middleware
+    /// on PHP 8.3 to 8.6 on 29 Nov 2026 (P2R-717).
+    #[test]
+    fn a_header_is_set_and_sent_as_php_sends_it() {
+        let mut answer = json_object(200, [("a", Json::from(1))]);
+        answer.set("x-demo-app", b"one".to_vec());
+        answer.set("X-Demo-App", b"two".to_vec());
+        answer.set("cache-control", b"no-store".to_vec());
+        assert_eq!(
+            answer.headers,
+            bytes([
+                ("cache-control", "no-store"),
+                ("Content-Type", "application/json"),
+                ("X-Demo-App", "two"),
+            ])
+        );
+        let dispatch = |_: usize, _: &Request, _: &[String]| {
+            let mut answer = json_object(200, [("a", Json::from(1))]);
+            answer.set("X-Demo-App", b"  pad \t ".to_vec());
+            answer.set("X-Bad", b"a\x01b".to_vec());
+            answer
+        };
+        let routes = [("GET", "api/a", "", "a")];
+        let sent = handle(&routes, dispatch, "GET", "/api/a", &[], Some(b""));
+        assert_eq!(
+            sent.headers,
+            bytes([
+                ("Cache-Control", "no-cache, private"),
+                ("Content-Type", "application/json"),
+                ("X-Demo-App", "  pad"),
+                ("Access-Control-Allow-Origin", "*"),
+            ])
         );
     }
 

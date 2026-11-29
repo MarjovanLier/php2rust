@@ -56,6 +56,9 @@ pub(super) struct ClassInfo {
     /// The rules of an app's form request, each key with the Rust of its rules, read from
     /// `rules()` (P2R-715); `None` for any other class.
     pub(super) form: Option<Vec<(String, Vec<String>)>>,
+    /// The headers an app's middleware sets, each name with the Rust of its value, read
+    /// from `handle()` (P2R-717); `None` for any other class.
+    pub(super) middleware: Option<Vec<(String, String)>>,
     pub(super) constants: Vec<ConstantInfo>,
     /// The PHP names of the constants it declares that were refused, whose reads stop
     /// without a second problem.
@@ -79,6 +82,7 @@ impl ClassInfo {
             data: false,
             model: false,
             form: None,
+            middleware: None,
             constants: Vec::new(),
             refused_constants: Vec::new(),
         }
@@ -197,6 +201,14 @@ impl Converter<'_> {
                     if let Some(index) = self.class_index(declaration) {
                         let rules = self.form_rules(declaration);
                         self.classes[index].form = Some(rules);
+                    }
+                    continue;
+                }
+                // A middleware holds the headers it sets (P2R-717).
+                Statement::Class(declaration) if self.is_middleware(declaration) => {
+                    if let Some(index) = self.class_index(declaration) {
+                        let headers = self.middleware_headers(declaration);
+                        self.classes[index].middleware = Some(headers);
                     }
                     continue;
                 }

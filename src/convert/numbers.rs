@@ -172,6 +172,10 @@ impl Converter<'_> {
             self.refuse(unary, message);
             return None;
         }
+        // `(string) config('<file>.<key>')` of an app (P2R-716).
+        if !int && let Some(converted) = self.config_text(unary.operand) {
+            return converted;
+        }
         // `(string)` of a union value matches its variants (P2R-233).
         if !int && self.union_operand(unary.operand) {
             return self.union_test(unary.operand, unions::Test::Text);

@@ -605,6 +605,9 @@ requirement IDs.
   - A request to a converted app (P2R-708) with a form or query value that
     is not UTF-8 after decoding: Laravel reads its bytes, the Rust reads no
     input there.
+  - A request to a converted app (P2R-715) with a file part of a
+    multipart body under a key that a form request validates: Laravel
+    validates the upload, the Rust validates a missing key.
   - A request to a converted app (P2R-713) whose `Content-Type` is not
     UTF-8: the Rust reads U+FFFD in place of each byte that does not
     decode, so a multipart boundary with such a byte does not match.
@@ -5523,7 +5526,7 @@ and whitespace do not matter and anything else is a stop.
   of that type, `$r->has(<key>)`, `$r->string(<key>)->toString()` and
   `$r->boolean(<key>)`, where `<key>` is a string, MUST convert to the
   typed reads of P2R-708, and `string()` of an array answers 500 as a
-  panic of P2R-712 does. `$r->integer(<key>)` MUST stop with `integer()
+  panic of P2R-712 does. Outside P2R-715, `$r->integer(<key>)` MUST stop with `integer()
   converts only on a key that a rule of a form request validates
   (P2R-713)`, and any other method call on the request with `a request is
   read only through has(), string()->toString() and boolean() (P2R-713)`.
@@ -5547,6 +5550,58 @@ and whitespace do not matter and anything else is a stop.
   form request validates; P2R-712 adds the CORS headers of the path, and
   no middleware of the app runs for it. A model's struct in an app MUST
   have `store_bound(key)` for this read.
+- **P2R-715** In an app, a class that extends
+  `Illuminate\Foundation\Http\FormRequest` MUST convert when it is `final`
+  or has no modifier, has no attribute and no `implements`, and holds only
+  `public function rules(): array` (a docblock allowed) whose body is one
+  `return [..];` of entries `'<key>' => ['<rule>', ..]`, where each key
+  is distinct, of lower-case letters, digits and `_` and starts with a
+  letter, and each rule appears once and is `required`, `nullable`,
+  `string`, `integer`, `min:<n>` or `max:<n>` with `<n>` of 1 to 9
+  digits. The first token outside this form MUST stop with `a form
+  request converts only as one public rules() that returns an array of
+  string keys and lists of the rules required, nullable, string, integer,
+  min and max (P2R-715)`, and `new`, a static call or any other use of the
+  class than as a parameter type stops with `a form request is used only
+  as the type of a controller's parameter (P2R-715)`. As the first
+  parameter of a controller method (P2R-711) it is the request of
+  P2R-713, and `$r->integer('<key>')` converts for a key whose rules hold
+  `integer`. `dispatch` MUST validate the request after the models of
+  P2R-714 and before the controller runs, as Laravel 13's validator does,
+  measured on the demo app and a probe form request under `php -S` on PHP
+  8.3 to 8.6 on 29 Nov 2026:
+  - each key's rules run in their order on the input of P2R-708; a rule
+    other than `required` is skipped when the key is missing, when the
+    value is a string that PHP's `trim` leaves empty, and, when the key's
+    rules hold `nullable`, when it is `null`; `nullable` itself always
+    passes; after `required` fails, the key's later rules are skipped;
+  - `required` fails for a missing key, `null`, a string that `trim`
+    leaves empty and an empty array; `string` passes a string only;
+    `integer` passes what `filter_var(.., FILTER_VALIDATE_INT)` accepts (an
+    int, `true`, a float whose `(string)` is such an int, and a string of
+    an optional sign and digits without a leading zero, inside the int
+    range, after PHP's whitespace trim); `min:<n>` and `max:<n>` compare
+    the value's size with `<n>`: the number, when the key's rules hold
+    `integer` and the value is numeric as PHP's `is_numeric` reads it, else
+    the count of an array, else the characters of the value as PHP's
+    `(string)` writes it (`null` and `false` as none);
+  - each failure gives its English message, with the key's `_` as spaces:
+    `The <key> field is required.`, `The <key> field must be a string.`,
+    `The <key> field must be an integer.`, and for `min` and `max` `The
+    <key> field must be at least <n>.` and `The <key> field must not be
+    greater than <n>.` when the key's rules hold `integer`, else the same
+    with ` characters` before the full stop;
+  - when any rule failed, it answers 422 with the body
+    `{"message":<first>,"errors":{<key>:[<messages>],..}}` written as
+    P2R-709 writes it, the keys in the order of `rules()` and each key's
+    messages in the order of its rules, where `<first>` is the first
+    message followed by ` (and <n> more error)`, or `errors` for more
+    than one, when `<n>` other messages follow, with `Cache-Control:
+    no-cache, private` and `Content-Type: application/json`.
+
+  A file part of a multipart body under a key that a form request
+  validates is a known difference (P2R-60): Laravel validates the upload,
+  the Rust its absence.
 
 ## Spec checklist
 

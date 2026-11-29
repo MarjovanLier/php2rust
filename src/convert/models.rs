@@ -171,6 +171,20 @@ impl Converter<'_> {
             return None;
         };
         let (index, op, arguments, wheres) = self.store_form(call)?;
+        // `orderBy('id')` before `get()` sorts the rows by their unique id (P2R-719).
+        let order = match self.store_order(call) {
+            Ok(order) => order,
+            Err(at) => {
+                self.refuse(&at, "orderBy converts only of the column id (P2R-719)");
+                self.record_refused(node);
+                return Some(None);
+            }
+        };
+        if order.is_some() && op != StoreOp::Get {
+            self.refuse(node, "orderBy converts only of the column id (P2R-719)");
+            self.record_refused(node);
+            return Some(None);
+        }
         let key = &self.classes[index].key;
         let model = self.models.iter().find(|model| &model.key == key)?;
         let store = model.store.clone();
@@ -237,6 +251,19 @@ impl Converter<'_> {
                 | StoreOp::All => self.store_first(node, index, &wheres, &store, op),
             },
         };
+        let converted = match (converted, order) {
+            (Some((rows, ty)), Some(descending)) => {
+                let key = if descending {
+                    "|row| ::std::cmp::Reverse(row.id)"
+                } else {
+                    "|row| row.id"
+                };
+                let rows = printer::expr(&rows, false);
+                let sorted = format!("{{ let mut rows = {rows}; rows.sort_by_key({key}); rows }}");
+                Some((RExpr::Raw(sorted), ty))
+            }
+            (converted, _) => converted,
+        };
         // A form that throws converts as a call that throws (P2R-213, P2R-421).
         let converted = match converted {
             Some((call, ty)) if op.entry().throws => {
@@ -250,6 +277,49 @@ impl Converter<'_> {
             self.record_refused(node);
         }
         Some(converted)
+    }
+
+    /// The `orderBy` of a store chain: `Some(true)` for `desc`; `Err` at an `orderBy` of
+    /// another form than `orderBy('id')` or `orderBy('id', 'asc'|'desc')`, or a second one
+    /// (P2R-719).
+    fn store_order<'n>(&self, call: &'n Call<'_>) -> Result<Option<bool>, &'n MethodCall<'n>> {
+        let Call::Method(call) = call else {
+            return Ok(None);
+        };
+        let mut object = call.object;
+        let mut order = None;
+        while let Expression::Call(Call::Method(inner)) = object {
+            let is_order = matches!(&inner.method, ClassLikeMemberSelector::Identifier(method)
+                if method.value.eq_ignore_ascii_case(b"orderBy"));
+            if is_order {
+                let arguments: Vec<Option<String>> = inner
+                    .argument_list
+                    .arguments
+                    .iter()
+                    .map(|argument| match argument {
+                        Argument::Positional(positional) => string_literal(positional.value),
+                        _ => None,
+                    })
+                    .collect();
+                let descending = match arguments.as_slice() {
+                    [Some(column)] if column == "id" => false,
+                    [Some(column), Some(direction)] if column == "id" => {
+                        match direction.to_ascii_lowercase().as_str() {
+                            "asc" => false,
+                            "desc" => true,
+                            _ => return Err(inner),
+                        }
+                    }
+                    _ => return Err(inner),
+                };
+                if order.is_some() {
+                    return Err(inner);
+                }
+                order = Some(descending);
+            }
+            object = inner.object;
+        }
+        Ok(order)
     }
 
     /// True when `call` is a whole chain of section 43, which throws (P2R-211, P2R-421).
@@ -288,6 +358,10 @@ impl Converter<'_> {
                     }
                     Expression::Call(Call::Method(inner)) if named(&inner.method, b"when") => {
                         wheres.push(Link::When(&inner.argument_list));
+                        object = inner.object;
+                    }
+                    // `store_order` reads it (P2R-719).
+                    Expression::Call(Call::Method(inner)) if named(&inner.method, b"orderBy") => {
                         object = inner.object;
                     }
                     Expression::Call(Call::StaticMethod(inner))
@@ -384,16 +458,7 @@ impl Converter<'_> {
         if !matches!(model.relations.get(&lower), Some(Ok(()))) {
             return None;
         }
-        // Laravel's `Str::snake` of the parent's short name, then `_id`.
-        let short = model.name.rsplit('\\').next().unwrap_or_default();
-        let mut key = String::new();
-        for (at, letter) in short.chars().enumerate() {
-            if at > 0 && letter.is_ascii_uppercase() {
-                key.push('_');
-            }
-            key.push(letter.to_ascii_lowercase());
-        }
-        key.push_str("_id");
+        let key = foreign_key(&model.name);
         let index = self
             .classes
             .iter()
@@ -2230,6 +2295,21 @@ fn relation_methods(
         }
     }
     relations
+}
+
+/// The foreign key of a `hasMany` of the model of the PHP name `name`: Laravel's
+/// `Str::snake` of its short name, then `_id` (P2R-718).
+pub(super) fn foreign_key(name: &str) -> String {
+    let short = name.rsplit('\\').next().unwrap_or_default();
+    let mut key = String::new();
+    for (at, letter) in short.chars().enumerate() {
+        if at > 0 && letter.is_ascii_uppercase() {
+            key.push('_');
+        }
+        key.push(letter.to_ascii_lowercase());
+    }
+    key.push_str("_id");
+    key
 }
 
 /// Each kept method whose body is `return $this->hasMany(<C>::class);`, by its lowercase

@@ -920,6 +920,12 @@ fn atomic_type(atomic: &TAtomic, enums: &TypeNames, declared: bool) -> Option<Ru
                 None if enums.app && key == b"illuminate\\http\\jsonresponse" => {
                     Some(RustType::Response)
                 }
+                // A JSON resource's collection, which an app answers with (P2R-719).
+                None if enums.app
+                    && key == b"illuminate\\http\\resources\\json\\anonymousresourcecollection" =>
+                {
+                    Some(RustType::Response)
+                }
                 // An app's request (P2R-713).
                 None if enums.app && key == b"illuminate\\http\\request" => Some(RustType::Request),
                 None if enums.collections.contains(&key.as_slice()) => {

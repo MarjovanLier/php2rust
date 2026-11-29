@@ -40,6 +40,13 @@ pub fn connection() -> MutexGuard<'static, ::rusqlite::Connection> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The `count(*)` that `sql` gives with `parameters` (P2R-719).
+pub fn count(sql: &str, parameters: impl ::rusqlite::Params) -> i64 {
+    connection()
+        .query_row(sql, parameters, |row| row.get(0))
+        .expect("a count of a table that artisan migrate made")
+}
+
 /// The first row that `sql` gives with `key` bound as text, as Laravel binds a route's
 /// parameter (P2R-714).
 pub fn bound<T>(

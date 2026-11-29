@@ -66,6 +66,7 @@ mod parameters;
 mod patterns;
 mod recursion;
 mod requests;
+mod resources;
 mod responses;
 mod shapes;
 mod statements;
@@ -371,6 +372,16 @@ fn analyse_for(
     converter.app = app;
     converter.middleware = parts.middleware.clone();
     converter.config_keys = parts.config.iter().map(|(key, _)| key.clone()).collect();
+    converter.route_methods = parts
+        .routes
+        .iter()
+        .map(|route| {
+            (
+                route.class.clone().into_bytes(),
+                route.method.clone().into_bytes(),
+            )
+        })
+        .collect();
     converter.type_names.app = app;
     converter.php = version;
     let written = converter.program(&units);
@@ -973,6 +984,10 @@ struct Converter<'c> {
     middleware: Vec<String>,
     /// The `<file>.<key>` of each entry of an app's config files (P2R-716).
     config_keys: Vec<String>,
+    /// Each route's controller class, resolved and lowercase, and method (P2R-719).
+    route_methods: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The span of the `new` that a method's one `return` gives (P2R-719).
+    sole_return: Option<Span>,
     /// The module of each class of the input, by the class's index (P2R-711).
     class_modules: HashMap<usize, usize>,
     /// The module whose items are converting (P2R-172).
@@ -1055,6 +1070,8 @@ impl<'c> Converter<'c> {
             app: false,
             middleware: Vec::new(),
             config_keys: Vec::new(),
+            route_methods: Vec::new(),
+            sole_return: None,
             class_modules: HashMap::new(),
             current_module: 0,
             module_paths: vec![Vec::new()],
@@ -1237,6 +1254,18 @@ impl<'c> Converter<'c> {
         // Each enum's place among the items, filled once every use is known (P2R-115).
         let mut enum_slots: Vec<(usize, usize, usize, &Enum<'_>)> = Vec::new();
         let mut model_slots: Vec<(usize, usize, usize)> = Vec::new();
+        let mut resource_slots: Vec<(usize, usize, usize)> = Vec::new();
+        // A body names the Rust path of a class of a later file, such as a JSON resource
+        // (P2R-719), so every class has its module before any body converts.
+        for (unit, &module) in units.iter().zip(&module_of) {
+            for statement in unit.statements.iter() {
+                if let Statement::Class(declaration) = statement
+                    && let Some(index) = self.class_index(declaration)
+                {
+                    self.class_modules.insert(index, module);
+                }
+            }
+        }
         for (unit, &module) in units.iter().zip(&module_of) {
             self.current_module = module;
             let items = &mut items[module];
@@ -1371,6 +1400,11 @@ impl<'c> Converter<'c> {
                                         items.push(self.form_item(index));
                                     } else if self.classes[index].middleware.is_some() {
                                         items.push(self.middleware_item(index));
+                                    } else if self.classes[index].resource.is_some() {
+                                        // Its model's path is known once every file has
+                                        // its module (P2R-719).
+                                        items.push(Vec::new());
+                                        resource_slots.push((module, items.len() - 1, index));
                                     } else {
                                         let item = self.class_item(declaration, index);
                                         items.push(item);
@@ -1428,6 +1462,9 @@ impl<'c> Converter<'c> {
         }
         for (module, slot, index) in model_slots {
             items[module][slot] = self.model_item(index);
+        }
+        for (module, slot, index) in resource_slots {
+            items[module][slot] = self.resource_item(index);
         }
         // Every body has converted, so every array shape the output uses is known; their
         // structs come first, in the crate root for a directory (P2R-200, P2R-172).

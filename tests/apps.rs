@@ -1500,7 +1500,137 @@ fn a_json_response_outside_its_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// The demo app's five read files give no stop line (ADR 0015); its code files may.
+/// The answers PHP 8.3 to 8.6 gave on the demo app for these requests (P2R-719).
+const DEMO_TEST: &str = r##"use app::php2rust::http::handle;
+use app::php2rust::routes::{ROUTES, dispatch};
+
+#[test]
+fn the_demo_app_answers_as_laravel_does() {
+    let path = std::env::temp_dir().join(format!("php2rust-demo-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let made = rusqlite::Connection::open(&path).unwrap();
+    made.execute_batch(r#"create table "projects" ("id" integer primary key autoincrement not null, "name" varchar not null, "budget" integer not null); create table "tasks" ("id" integer primary key autoincrement not null, "project_id" integer not null, "title" varchar not null, "done" tinyint(1) not null, "hours" integer)"#).unwrap();
+    drop(made);
+    app::php2rust::database::open(path.to_str().unwrap()).unwrap();
+    let send = |method: &str, target: &str, body: &str| {
+        let headers = vec![("Content-Type".to_owned(), b"application/json".to_vec())];
+        let answer = handle(&ROUTES, dispatch, method, target, &headers, Some(body.as_bytes()));
+        let demo = answer.headers.iter().any(|(name, value)| *name == "X-Demo-App" && value == b"demo");
+        assert!(demo, "{method} {target}: {answer:?}");
+        format!("{} {}", answer.status, answer.body)
+    };
+    assert_eq!(send("GET", "/api/projects", ""), r#"200 {"data":[]}"#);
+    assert_eq!(send("POST", "/api/projects", r#"{"name":"a","budget":1}"#), r#"201 {"data":{"id":1,"name":"a","budget":1,"open_tasks":0}}"#);
+    let escaped = format!("{}u00e9", '\\');
+    assert_eq!(
+        send("POST", "/api/projects", "{\"name\":\"b/\u{e9}\",\"budget\":2}"),
+        format!(r#"201 {{"data":{{"id":2,"name":"b\/{escaped}","budget":2,"open_tasks":0}}}}"#)
+    );
+    for body in [r#"{"title":" t ","hours":"3"}"#, r#"{"title":"u","hours":null}"#, r#"{"title":"v"}"#] {
+        assert!(send("POST", "/api/projects/1/tasks", body).starts_with("201 "), "{body}");
+    }
+    assert_eq!(send("GET", "/api/projects/1", ""), r#"200 {"data":{"id":1,"name":"a","budget":1,"open_tasks":3}}"#);
+    assert_eq!(send("PATCH", "/api/tasks/1", r#"{"done":true}"#), r#"200 {"id":1,"title":"t","done":true}"#);
+    assert_eq!(
+        send("GET", "/api/projects", ""),
+        format!(r#"200 {{"data":[{{"id":1,"name":"a","budget":1,"open_tasks":2}},{{"id":2,"name":"b\/{escaped}","budget":2,"open_tasks":0}}]}}"#)
+    );
+    let _ = std::fs::remove_file(&path);
+}
+"##;
+
+/// P2R-719: the demo app converts whole, and its crate answers as the PHP app did.
+#[test]
+fn the_demo_app_converts_whole() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps");
+    if !root.join("demo/vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-apps-whole-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let run = Command::new(env!("CARGO_BIN_EXE_php2rust"))
+        .arg("demo")
+        .arg("-o")
+        .arg(dir.join("out"))
+        .current_dir(&root)
+        .output()
+        .expect("the php2rust binary runs");
+    assert_eq!(
+        (
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/demo.rs"), DEMO_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-719: a resource of a created model without its status, and orderBy of a column that
+/// is not unique, stop.
+#[test]
+fn a_resource_outside_its_form_stops() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps");
+    if !root.join("demo/vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-apps-resource-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("demo")).expect("mkdir");
+    // The app's own files, with its installed `vendor/` linked.
+    for part in [
+        "app",
+        "bootstrap",
+        "config",
+        "database",
+        "public",
+        "routes",
+        "artisan",
+    ] {
+        let copied = Command::new("cp")
+            .arg("-R")
+            .arg(root.join("demo").join(part))
+            .arg(dir.join("demo"))
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(copied, "copy {part}");
+    }
+    std::os::unix::fs::symlink(root.join("demo/vendor"), dir.join("demo/vendor"))
+        .expect("link vendor");
+    let path = "demo/app/Http/Controllers/ProjectController.php";
+    let controller = fs::read_to_string(dir.join(path))
+        .expect("the controller")
+        .replace("orderBy('id')", "orderBy('name')")
+        .replace(
+            "return (new ProjectResource($project))->response()->setStatusCode(201);",
+            "return new ProjectResource($project);",
+        );
+    fs::write(dir.join(path), &controller).expect("write");
+    let run = Command::new(env!("CARGO_BIN_EXE_php2rust"))
+        .args(["demo", "-o", "out"])
+        .current_dir(&dir)
+        .output()
+        .expect("the php2rust binary runs");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    let expected = [
+        format!(
+            "{path}:{}: orderBy converts only of the column id (P2R-719)",
+            at(&controller, "Project::query()->orderBy")
+        ),
+        format!(
+            "{path}:{}: a JSON resource is used only as R::collection(..), (new R(..))->response()->setStatusCode(..) or the return of new R(..) of a bound model (P2R-719)",
+            at(&controller, "new ProjectResource($project);")
+        ),
+    ];
+    assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The demo app's five read files give no stop line (ADR 0015).
 #[test]
 fn the_demo_app_reads_its_five_files_without_a_stop() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps");

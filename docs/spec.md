@@ -605,6 +605,20 @@ requirement IDs.
   - A request to a converted app (P2R-708) with a form or query value that
     is not UTF-8 after decoding: Laravel reads its bytes, the Rust reads no
     input there.
+  - A request to the server of a converted app (P2R-712) with a body over
+    8 MiB, on PHP 8.6: `php -S` answers 413 with its own HTML page and
+    closes the connection, the Rust answers Laravel's JSON 413 of PHP 8.3
+    to 8.5.
+  - A request that `php -S` and hyper parse apart (P2R-712), measured on
+    28 Nov 2026: hyper answers 400 with an empty body for `<`, a backtick,
+    DEL, a tab or a byte above `7F` in the path, `"` or a byte above `7F`
+    in the query, a target without a leading `/` and `http:///x`, where
+    `php -S` passes `<`, the backtick and the query's `"` to Laravel;
+    hyper passes raw UTF-8 in the path, `http://x?x=1`, `http://[::1]/x`,
+    `http://u:p@x/x` and a method in lower case to the app, where `php -S`
+    closes the connection without an answer; and an unknown method such
+    as `FOO` gets a 501 HTML page from `php -S` and the router's answer
+    from the Rust.
   - The errors above that Rust turns into panics are not exceptions of
     P2R-210, so a `catch (Throwable $e)` (P2R-214) does not catch them.
   - Comments and docblocks are not copied (version 1).
@@ -5219,9 +5233,9 @@ and whitespace do not matter and anything else is a stop.
   app converts no PHP file at this path (P2R-700)`. The problems of the
   read files are printed first, in the order of their paths, then the line
   of each such other file, in the same order, then the problems of the
-  converted files (P2R-171). Until the requirements of a converted
-  app's server, an app whose files all convert and read writes the crate
-  of P2R-170.
+  converted files (P2R-171). An app whose files all convert and read
+  writes the crate of P2R-170 with the modules of P2R-705 and the server
+  of P2R-712.
 - **P2R-701** `bootstrap/app.php` MUST be, after the opening tag, an
   optional `declare(strict_types=1);` and `use` statements of one name
   each without an alias, the one statement `return
@@ -5281,9 +5295,9 @@ and whitespace do not matter and anything else is a stop.
   a mutex to each store function. The crate also holds a `Cargo.toml` that
   builds it as the library
   `app` with edition 2024 and names each crate the output uses at an
-  exact version: `rusqlite` 0.43.0 with the feature `bundled`, and
-  `indexmap` 2.14.2 and `regex` 1.13.1 when the output names them (P2R-243,
-  P2R-263).
+  exact version: `rusqlite` 0.43.0 with the feature `bundled`, the crates
+  of the server of P2R-712, and `indexmap` 2.14.2 and `regex` 1.13.1 when
+  the output names them (P2R-243, P2R-263).
 - **P2R-706** `routes/api.php` MUST be, after the opening tag, an optional
   `declare(strict_types=1);` and `use` statements as in P2R-701, one or more
   statements `Route::<verb>('<path>', [<class>::class, '<method>']);`,
@@ -5460,6 +5474,39 @@ and whitespace do not matter and anything else is a stop.
   and neither of these lines appears while another file stops. A route
   with a parameter, a request parameter and middleware convert in later
   requirements.
+- **P2R-712** The crate of an app MUST also build the binary `app` from
+  `php2rust/main.rs`, which serves the app over HTTP/1.1 with `hyper`
+  1.13.0 (features `server` and `http1`), `hyper-util` 0.1.21 (feature
+  `tokio`), `http-body-util` 0.1.5 and `tokio` 1.54.1 (features `rt` and
+  `net`), each named at its exact version in the crate's `Cargo.toml`
+  (ADR 0013). It starts as the harness starts `php -S` (P2R-610): it opens
+  the SQLite file that the variable `DB_DATABASE` names (P2R-705), listens
+  on the address that its one argument gives, and answers one connection
+  at a time, one request on each, with `Connection: close`. A missing
+  argument or variable, an address it cannot listen on or a database it
+  cannot open MUST end it with exit code 1 and one line on stderr. The
+  module `php2rust::http` MUST answer a request as Laravel 13 does, in
+  this order, measured on a copy of the demo app under `php -S` on PHP 8.3
+  to 8.5 on 29 Nov 2026:
+  - a preflight of P2R-707 answers 204, and a path whose `rawurldecode` is
+    not UTF-8 answers 400 (P2R-707), whatever the length of the body;
+  - a body longer than 8388608 bytes (PHP's `post_max_size` of `8M`)
+    answers 413 with the body `{"message": "The POST data is too
+    large."}`, written as P2R-707 writes its bodies, with `Cache-Control:
+    no-cache, private`, `Content-Type: application/json` and the CORS
+    headers of P2R-707 for its path, whatever its method and route; a body
+    of exactly 8388608 bytes is read;
+  - else the router of P2R-707 answers, or, for a route it finds,
+    `dispatch` of P2R-711 does, with the CORS headers of P2R-707 for its
+    path after the answer's own headers (P2R-709);
+  - an answer to `HEAD` has the headers that it has for `GET` and no body.
+
+  A request header's value reaches the answer as its bytes, so the
+  preflight's `Access-Control-Allow-Headers` is the request's
+  `Access-Control-Request-Headers` byte for byte. On PHP 8.6 `php -S`
+  itself answers a body over 8 MiB with 413 and an HTML page before
+  Laravel runs, and `php -S` and hyper parse some requests apart: known
+  differences (P2R-60), which the owner accepted on 28 Nov 2026.
 
 ## Spec checklist
 

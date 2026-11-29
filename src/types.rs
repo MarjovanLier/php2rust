@@ -905,7 +905,9 @@ pub fn strings_or_false(union: &TUnion) -> bool {
         .filter(|a| !is_false(a))
         .cloned()
         .collect();
+    // Mago narrows the value to `false` alone after `=== false`, and an empty union panics.
     union.types.iter().any(is_false)
+        && !lists.is_empty()
         && list_elements(&TUnion::from_vec(lists)).is_some_and(|elements| {
             elements
                 .types
@@ -1072,6 +1074,27 @@ mod tests {
             rust(&get_list(get_float())),
             Ok(RustType::Vec(Box::new(RustType::F64)))
         );
+    }
+
+    #[test]
+    fn only_a_list_of_strings_or_false_is_what_preg_split_gives() {
+        let with_false = |union: TUnion| {
+            TUnion::from_vec(
+                union
+                    .types
+                    .iter()
+                    .chain(get_false().types.iter())
+                    .cloned()
+                    .collect(),
+            )
+        };
+        assert!(strings_or_false(&with_false(get_list(get_string()))));
+        assert!(!strings_or_false(&get_list(get_string())));
+        assert!(!strings_or_false(&get_false()));
+        assert!(!strings_or_false(&with_false(get_list(get_int()))));
+        assert!(!strings_or_false(&with_false(get_string())));
+        // Mago types `list<string>|false` as no Rust type, so the write of P2R-580 is needed.
+        assert!(rust(&with_false(get_list(get_string()))).is_err());
     }
 
     #[test]

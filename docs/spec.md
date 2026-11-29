@@ -190,7 +190,9 @@ and the roadmap of section 10. Section 56 (`min` and `max` over ints)
 was written on 29 Nov 2026; it changes P2R-48, P2R-75, the checklist
 and the roadmap of section 10. Section 57 (named arguments of built-in
 functions) was written on 29 Nov 2026; it changes P2R-169 and the
-roadmap of section 10.
+roadmap of section 10. Section 58 (a string class constant as a
+parameter default) was written on 29 Nov 2026; it changes P2R-168 and
+the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -820,8 +822,8 @@ Each milestone gets its own requirements in this file when its work starts.
   direction of that day: a run on its `src/` stopped 14 times, so the
   sections from 56 on convert what it adds, one form per section:
   `min` and `max` over ints (section 56); named arguments of built-in
-  functions (section 57); then a class constant as a parameter default,
-  the patterns and replacements that its private `regexReplace` passes
+  functions (section 57); a string class constant as a parameter default
+  (section 58); then the patterns and replacements that its private `regexReplace` passes
   on with `?? $subject`, look-around on the `fancy-regex` crate, which
   Marjo chose on that day, `preg_split` with
   `PREG_SPLIT_DELIM_CAPTURE`, a `match` as the right side of `.=`, and
@@ -1669,7 +1671,7 @@ small helper function that copies PHP's rules.
   as an argument for that parameter (P2R-24, P2R-25, P2R-102): a filled-in
   `[]` is `&[]`, `&mut []`, `Vec::new()` or `Some(&[])` by the parameter's
   form (P2R-143). These stop the conversion: a default of any other form (a
-  constant, an expression, `new`, an interpolated string, `static::Case`,
+  constant other than one of P2R-540, an expression, `new`, an interpolated string, `static::Case`,
   which PHP rejects and Mago does not report); a `null` default for a type
   that is not nullable (`int $x = null`), which PHP deprecates, or rejects
   on a promoted parameter, and Mago does not report as an error; a default
@@ -5779,6 +5781,24 @@ not have (`invalid-named-argument`), measured on 29 Nov 2026.
   a variadic parameter, with the same message; a positional argument
   after a named one, which PHP rejects; and, by P2R-169, a spread
   argument and a named argument of a built-in method.
+
+## 58. A string class constant as a parameter default (milestone 2, slice 46)
+
+Version 3 of `StringManipulation` declares
+`trim(string $string, string $characters = self::TRIM_CHARACTERS)`, where
+`TRIM_CHARACTERS` is a private constant whose value is a string literal.
+PHP reads the constant when a call leaves the parameter out, and a
+constant's value never changes, so the default is that literal. The tool
+writes the literal at each call that leaves the parameter out, because a
+private constant of one module cannot be named from a call in another.
+
+- **P2R-540** A parameter default MAY be a constant of a class or enum of
+  the input, written `self::NAME` or `C::NAME`, whose value is a string
+  literal read from its declaration as in P2R-260. A call that leaves the
+  parameter out MUST pass that literal as P2R-168 passes a string literal
+  default. These stop the conversion: `static::NAME`, which PHP rejects in
+  a default; a constant whose value is not a string literal; and a
+  constant of a class outside the input (P2R-168).
 
 ## Spec checklist
 

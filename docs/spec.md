@@ -5461,22 +5461,23 @@ and whitespace do not matter and anything else is a stop.
   or 201 (P2R-710)`. A comparison of an answer stops with `an answer
   cannot be compared (P2R-710)`. Outside an app the class stops as before.
 - **P2R-711** The module `php2rust::routes` of an app's crate MUST hold
-  `dispatch(route, request)`, which gives the answer of the controller
-  method of the route at that index of `ROUTES`, through a new object of
-  its class, as Laravel makes one for each request. When the rest of the
-  app converts, each route MUST name a class of the app that converts to a
-  struct, with no constructor parameter, and a method of the exact name
-  the route gives that is public, not static, takes no parameter or only
-  the request of P2R-713, returns `JsonResponse` and does not throw, and
-  its path MUST have no parameter; the first token of the route's array of
+  `dispatch(route, request, parameters)`, which gives the answer of the
+  controller method of the route at that index of `ROUTES`, through a new
+  object of its class, as Laravel makes one for each request. When the
+  rest of the app converts, each route MUST name a class of the app that
+  converts to a struct, with no constructor parameter, and a method of the
+  exact name the route gives that is public, not static, returns
+  `JsonResponse`, does not throw, and takes an optional first parameter
+  of the request of P2R-713 and then the models of P2R-714, one for each
+  parameter of the route's path; the first token of the route's array of
   any other route stops with `this route converts only to a public method
-  without parameters or with one Request, that returns JsonResponse, of a
-  class of the app (P2R-711)`, and a
+  of a class of the app that takes an optional Request and a model for
+  each path parameter and returns JsonResponse (P2R-711)`, and a
   middleware that `bootstrap/app.php` appends stops at its class with
   `a middleware of bootstrap/app.php does not convert yet (P2R-711)`. A
   route whose class or method has a stop of its own gives no second line,
-  and neither of these lines appears while another file stops. A route
-  with a parameter and middleware convert in later requirements.
+  and neither of these lines appears while another file stops. Middleware
+  converts in a later requirement.
 - **P2R-712** The crate of an app MUST also build the binary `app` from
   `php2rust/main.rs`, which serves the app over HTTP/1.1 with `hyper`
   1.13.0 (features `server` and `http1`), `hyper-util` 0.1.21 (feature
@@ -5528,6 +5529,23 @@ and whitespace do not matter and anything else is a stop.
   read only through has(), string()->toString() and boolean() (P2R-713)`.
   A `Content-Type` that is not UTF-8 is read with U+FFFD in place of each
   byte that does not decode: a known difference (P2R-60).
+- **P2R-714** A parameter of a route's path MUST bind the controller
+  method's parameter of the same name, in the path's order, whose type is
+  a model of the app with the SQLite store of P2R-704, no
+  `getRouteKeyName` (P2R-480) and no observer (P2R-460), as Laravel's
+  implicit binding does, measured on the demo app under `php -S` on PHP
+  8.3 to 8.6 on 29 Nov 2026: `dispatch` reads the row with `select * from
+  "<table>" where "id" = ? limit 1`, the decoded parameter bound as text,
+  so SQLite's affinity finds the id 1 for `1.0`, `01`, `+1`, ` 1`, `1 `,
+  `1e0`, `1.` and `1` followed by NUL, and no row for `0x1`, `1.5`, `.1`,
+  `1a` or `true`. When a model's row is missing, `dispatch` MUST answer
+  404 with the body `{"message": "No query results for model [<class>]
+  <value>"}`, written as P2R-707 writes its bodies, where `<class>` is the
+  model's class with its namespace as declared and `<value>` the decoded
+  parameter, before any other model of the route is read and before a
+  form request validates; P2R-712 adds the CORS headers of the path, and
+  no middleware of the app runs for it. A model's struct in an app MUST
+  have `store_bound(key)` for this read.
 
 ## Spec checklist
 

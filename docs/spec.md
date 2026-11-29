@@ -5651,6 +5651,27 @@ and whitespace do not matter and anything else is a stop.
   control byte other than a tab is a known difference (P2R-60): PHP
   answers 500 for CR or LF and sends any other such byte, and the Rust
   leaves the header out.
+- **P2R-718** In an app, on a model `$m` with the SQLite store of P2R-704,
+  these MUST convert, measured on the demo app under `php -S` on PHP 8.3
+  to 8.6 on 29 Nov 2026:
+  - `$m-><relation>()->create([..])`, where `<relation>` is a relation
+    method of `$m`'s model that P2R-470 admits with the body `return
+    $this->hasMany(<C>::class);` and `<C>` a model with that store: the
+    `create` of P2R-411 on `<C>` with the field `<parent>_id`, `<parent>`
+    the snake case of the short name of `$m`'s class, set to `$m`'s `id`,
+    as Laravel's `HasMany::create` sets the foreign key after the fill;
+    a map that names that key MUST stop with `the relation sets the key
+    <key> from its parent, so create cannot name it (P2R-718)`;
+  - `$m-><field> = <value>`, where `<field>` is a field of the struct
+    other than `id`: the field takes the value;
+  - `$m->save();` as a statement: `update "<table>" set "<column>" = ?,
+    .. where "id" = ?` of every field other than `id` in the struct's
+    order, a `bool` bound as `1` or `0`. Laravel writes the changed
+    fields only; the others hold the values the row had when it was read
+    in the same request, so the row is the same.
+
+  A model of an app is thus a changing type (P2R-141): a route's model
+  that the controller changes is lent to it as `&mut`.
 
 ## Spec checklist
 

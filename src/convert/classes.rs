@@ -40,6 +40,9 @@ pub(super) struct ClassInfo {
     /// True for a changing type: a value of it is never copied (P2R-141, P2R-145).
     pub(super) changing: bool,
     pub(super) methods: Vec<MethodInfo>,
+    /// The lowercase names of its private wrappers of `preg_replace`, which convert at
+    /// each call and have no method in Rust (P2R-570).
+    pub(super) wrappers: Vec<Vec<u8>>,
     /// True for the methods and constants of an enum, which has no struct or `new`
     /// (P2R-155).
     pub(super) is_enum: bool,
@@ -78,6 +81,7 @@ impl ClassInfo {
             writable: false,
             changing: false,
             methods: Vec::new(),
+            wrappers: Vec::new(),
             is_enum,
             array_access: None,
             interfaces: Vec::new(),
@@ -1534,6 +1538,13 @@ impl Converter<'_> {
                 );
                 continue;
             }
+            // Each call converts as the `preg_replace` it wraps (P2R-570).
+            if let Some(class) = owner
+                && self.preg_wrapper(method)
+            {
+                self.classes[class].wrappers.push(key);
+                continue;
+            }
             let Some(metadata) = codebase.get_method(class, method.name.value) else {
                 // No input reaches this today: Mago scans every method that gets this far.
                 // It guards a method that a later Mago version does not scan.
@@ -2467,6 +2478,16 @@ impl Converter<'_> {
         let (index, at) = match found {
             Some((index, Some(at))) => (index, at),
             // `from`, `tryFrom`, `cases`, and the problem of any other name (P2R-114).
+            Some((index, None))
+                if let ClassLikeMemberSelector::Identifier(name) = &call.method
+                    && self.classes[index]
+                        .wrappers
+                        .contains(&name.value.to_ascii_lowercase()) =>
+            {
+                return self
+                    .wrapper_call(call, node)
+                    .map(|(call, ty)| (call, Some(ty)));
+            }
             Some((index, None)) if self.classes[index].is_enum => {
                 return self
                     .enum_call(call, node)

@@ -1,6 +1,8 @@
 //! PHP patterns without the `u` flag as patterns of `regex::bytes` in `(?-u)` mode, from an
-//! allow-list of the syntax both engines read alike (P2R-260), and one look-around form with
-//! `u`, rewritten for `preg_match` (P2R-320).
+//! allow-list of the syntax both engines read alike (P2R-260), or of `fancy-regex` in its
+//! ASCII bytes mode when they hold look-around (P2R-550); one look-around form with `u`,
+//! rewritten for `preg_match` (P2R-320); lists of patterns (P2R-560); and private wrappers
+//! of `preg_replace`, converted at each call (P2R-570).
 
 use mago_syntax::cst::*;
 use regex_syntax::hir::{Class, Hir, HirKind};
@@ -8,6 +10,8 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 use super::Converter;
 use super::helpers::Helper;
 use super::lists::unparenthesized;
+use super::members::{MemberForm, ModifierKind};
+use super::parameters::{DefaultValue, ParameterForm};
 use crate::printer::{BinOp, RExpr};
 use crate::types::RustType;
 
@@ -62,15 +66,139 @@ impl Converter<'_> {
             (3, 3),
             "preg_replace() converts with three arguments only (P2R-261)",
         )?;
-        let pairs = self.pattern_pairs(arguments[0], arguments[1]);
-        let subject = self.typed_argument(
-            arguments[2],
-            &RustType::String,
-            "preg_replace() converts on a string subject only (P2R-261)",
-        );
+        let replaced = self.replaced(arguments[0], arguments[1], arguments[2]);
         if !self.dropped_default(default, ("preg_replace", "P2R-261")) {
             return None;
         }
+        replaced
+    }
+
+    /// A call of a private wrapper of `preg_replace` as the `preg_replace` it makes with the
+    /// call's arguments (P2R-570).
+    pub(super) fn wrapper_call(
+        &mut self,
+        call: &StaticMethodCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        let arguments = &call.argument_list.arguments;
+        if arguments.len() != 3
+            || arguments
+                .iter()
+                .any(|argument| matches!(argument, Argument::Named(_)) || argument.is_unpacked())
+        {
+            self.refuse_expression(
+                node,
+                "a call of a private wrapper of preg_replace() converts with three positional arguments (P2R-570)",
+            );
+            return None;
+        }
+        self.replaced(
+            arguments[0].value(),
+            arguments[1].value(),
+            arguments[2].value(),
+        )
+    }
+
+    /// True for a private static method whose whole body is
+    /// `return preg_replace($p, $r, $s) ?? $s;` (or a string default) of its own three
+    /// parameters, in that order (P2R-570).
+    pub(super) fn preg_wrapper(&self, method: &Method<'_>) -> bool {
+        let form = MemberForm::of_method(method, self.analysed(method).resolved);
+        let parameters: Vec<&FunctionLikeParameter<'_>> =
+            method.parameter_list.parameters.iter().collect();
+        let [pattern, replacement, subject] = parameters.as_slice() else {
+            return false;
+        };
+        let plain = |parameter: &FunctionLikeParameter<'_>, subject: bool| {
+            let form = ParameterForm::of(parameter);
+            let typed = match &parameter.hint {
+                Some(Hint::String(_)) => true,
+                Some(Hint::Array(_)) => !subject,
+                Some(Hint::Union(union)) => {
+                    !subject
+                        && matches!(
+                            (union.left, union.right),
+                            (Hint::Array(_), Hint::String(_)) | (Hint::String(_), Hint::Array(_))
+                        )
+                }
+                _ => false,
+            };
+            typed
+                && form.modifiers.is_empty()
+                && !form.promoted
+                && form.ampersand.is_none()
+                && form.ellipsis.is_none()
+                && form.default == DefaultValue::None
+                && form.attribute_groups.is_empty()
+        };
+        let MethodBody::Concrete(block) = &method.body else {
+            return false;
+        };
+        let [
+            Statement::Return(Return {
+                value: Some(value), ..
+            }),
+        ] = block.statements.as_slice()
+        else {
+            return false;
+        };
+        let Expression::Binary(Binary {
+            lhs,
+            operator: BinaryOperator::NullCoalesce(_),
+            rhs,
+        }) = unparenthesized(value)
+        else {
+            return false;
+        };
+        let Expression::Call(Call::Function(call)) = unparenthesized(lhs) else {
+            return false;
+        };
+        let is = |expression: &Expression<'_>, parameter: &FunctionLikeParameter<'_>| {
+            matches!(
+                unparenthesized(expression),
+                Expression::Variable(Variable::Direct(variable))
+                    if variable.name == parameter.variable.name
+            )
+        };
+        let arguments = &call.argument_list.arguments;
+        form.first(&[ModifierKind::Private]).is_some()
+            && form.first(&[ModifierKind::Static]).is_some()
+            && !form.by_reference
+            && matches!(
+                method.return_type_hint.as_ref().map(|r| &r.hint),
+                Some(Hint::String(_))
+            )
+            && plain(pattern, false)
+            && plain(replacement, false)
+            && plain(subject, true)
+            && self.calls_built_in(call, b"preg_replace")
+            && arguments.len() == 3
+            && arguments.iter().all(|argument| {
+                matches!(argument, Argument::Positional(_)) && !argument.is_unpacked()
+            })
+            && is(arguments[0].value(), pattern)
+            && is(arguments[1].value(), replacement)
+            && is(arguments[2].value(), subject)
+            && (is(rhs, subject)
+                || matches!(
+                    unparenthesized(rhs),
+                    Expression::Literal(Literal::String(_))
+                ))
+    }
+
+    /// `preg_replace(P, R, S)` with its default dropped (P2R-261, P2R-550, P2R-560).
+    fn replaced(
+        &mut self,
+        patterns: &Expression<'_>,
+        replacements: &Expression<'_>,
+        subject: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        let pairs = self.pattern_pairs(patterns, replacements);
+        let subject = self.typed_argument(
+            subject,
+            &RustType::String,
+            "preg_replace() converts on a string subject only (P2R-261)",
+        );
         let (pairs, subject) = (pairs?, subject?);
         // Each pattern runs on the result of the one before (P2R-560).
         let mut replaced = self.borrowed(subject, &RustType::String);

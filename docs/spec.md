@@ -605,6 +605,9 @@ requirement IDs.
   - A request to a converted app (P2R-708) with a form or query value that
     is not UTF-8 after decoding: Laravel reads its bytes, the Rust reads no
     input there.
+  - A request to a converted app (P2R-713) whose `Content-Type` is not
+    UTF-8: the Rust reads U+FFFD in place of each byte that does not
+    decode, so a multipart boundary with such a byte does not match.
   - A request to the server of a converted app (P2R-712) with a body over
     8 MiB, on PHP 8.6: `php -S` answers 413 with its own HTML page and
     closes the connection, the Rust answers Laravel's JSON 413 of PHP 8.3
@@ -5458,22 +5461,22 @@ and whitespace do not matter and anything else is a stop.
   or 201 (P2R-710)`. A comparison of an answer stops with `an answer
   cannot be compared (P2R-710)`. Outside an app the class stops as before.
 - **P2R-711** The module `php2rust::routes` of an app's crate MUST hold
-  `dispatch(route)`, which gives the answer of the controller method of the
-  route at that index of `ROUTES`, through a new object of its class, as
-  Laravel makes one for each request. When the rest of the app converts,
-  each route MUST name a class of the app that converts to a struct, with
-  no constructor parameter, and a method of the exact name the route
-  gives that is public, not static, takes no parameter, returns
-  `JsonResponse` and does not throw, and its path MUST have no parameter;
-  the first token of the route's array of any other route stops with
-  `this route converts only to a public method without parameters that
-  returns JsonResponse, of a class of the app (P2R-711)`, and a
+  `dispatch(route, request)`, which gives the answer of the controller
+  method of the route at that index of `ROUTES`, through a new object of
+  its class, as Laravel makes one for each request. When the rest of the
+  app converts, each route MUST name a class of the app that converts to a
+  struct, with no constructor parameter, and a method of the exact name
+  the route gives that is public, not static, takes no parameter or only
+  the request of P2R-713, returns `JsonResponse` and does not throw, and
+  its path MUST have no parameter; the first token of the route's array of
+  any other route stops with `this route converts only to a public method
+  without parameters or with one Request, that returns JsonResponse, of a
+  class of the app (P2R-711)`, and a
   middleware that `bootstrap/app.php` appends stops at its class with
   `a middleware of bootstrap/app.php does not convert yet (P2R-711)`. A
   route whose class or method has a stop of its own gives no second line,
   and neither of these lines appears while another file stops. A route
-  with a parameter, a request parameter and middleware convert in later
-  requirements.
+  with a parameter and middleware convert in later requirements.
 - **P2R-712** The crate of an app MUST also build the binary `app` from
   `php2rust/main.rs`, which serves the app over HTTP/1.1 with `hyper`
   1.13.0 (features `server` and `http1`), `hyper-util` 0.1.21 (feature
@@ -5511,6 +5514,20 @@ and whitespace do not matter and anything else is a stop.
   itself answers a body over 8 MiB with 413 and an HTML page before
   Laravel runs, and `php -S` and hyper parse some requests apart: known
   differences (P2R-60), which the owner accepted on 28 Nov 2026.
+- **P2R-713** In an app, the type `Illuminate\Http\Request` MUST convert
+  to `php2rust::http::Request`, borrowed as a parameter, and a server's
+  request MUST reach a controller method of P2R-711 that takes one
+  parameter of that type: `dispatch` gives it the input that P2R-708 reads
+  from the request's method, target, `Content-Type` and body. On a value
+  of that type, `$r->has(<key>)`, `$r->string(<key>)->toString()` and
+  `$r->boolean(<key>)`, where `<key>` is a string, MUST convert to the
+  typed reads of P2R-708, and `string()` of an array answers 500 as a
+  panic of P2R-712 does. `$r->integer(<key>)` MUST stop with `integer()
+  converts only on a key that a rule of a form request validates
+  (P2R-713)`, and any other method call on the request with `a request is
+  read only through has(), string()->toString() and boolean() (P2R-713)`.
+  A `Content-Type` that is not UTF-8 is read with U+FFFD in place of each
+  byte that does not decode: a known difference (P2R-60).
 
 ## Spec checklist
 

@@ -670,6 +670,9 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   function of that name. Give a link's target as its own `--include`.
 - A request to a converted Laravel app with a form or query value that is not UTF-8
   after decoding: Laravel reads its bytes, the Rust reads no input there.
+- A request to a converted Laravel app whose `Content-Type` is not UTF-8: the Rust reads
+  U+FFFD in place of each byte that does not decode, so a multipart boundary with such a
+  byte does not match.
 - A request with a body over 8 MiB to a converted Laravel app, on PHP 8.6: `php -S`
   answers 413 with its own HTML page, the Rust with Laravel's JSON 413 of PHP 8.3 to 8.5.
 - A request that `php -S` and hyper parse apart: hyper answers 400 for `<`, a backtick,

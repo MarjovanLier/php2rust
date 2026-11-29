@@ -13,6 +13,6 @@ input.php:75:20: Invalid argument type for argument #1 of `array_map`: expected 
 input.php:76:52: array_map() converts only on a list of ints, floats, bools, enums or strings (P2R-301)
 input.php:77:20: a first-class callable converts as an array_map() callback only for a function of the input with one parameter of the element type that returns a value and does not throw, or for strtolower, strtoupper, ucfirst, lcfirst, ucwords, trim, ltrim and rtrim on strings (P2R-301)
 input.php:78:20: a first-class callable converts as an array_map() callback only for a function of the input with one parameter of the element type that returns a value and does not throw, or for strtolower, strtoupper, ucfirst, lcfirst, ucwords, trim, ltrim and rtrim on strings (P2R-301)
-input.php:79:10: a named or spread argument of a built-in function is not supported (P2R-169)
+input.php:79:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
 input.php:80:10: this expression is not supported in version 1 (P2R-07)
 input.php:82:54: only calls by plain function name are supported (P2R-07)

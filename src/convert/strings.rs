@@ -807,9 +807,10 @@ impl Converter<'_> {
         fine.then_some((RExpr::Format(text, converted), RustType::String))
     }
 
-    /// The positional arguments of a call of a built-in function, when there are from
-    /// `min` to `max` of them, or `None` with `message` recorded. A named or spread
-    /// argument stops the call (P2R-169).
+    /// The arguments of a call of a built-in function in position order, when there are
+    /// from `min` to `max` of them, or `None` with `message` recorded. An argument named
+    /// as the parameter at its position counts as positional (P2R-530); any other named
+    /// argument and a spread argument stop the call (P2R-169).
     pub(super) fn built_in_arguments<'arena>(
         &mut self,
         call: &FunctionCall<'arena>,
@@ -817,27 +818,89 @@ impl Converter<'_> {
         counts: (usize, usize),
         message: &str,
     ) -> Option<Vec<&'arena Expression<'arena>>> {
-        self.list_arguments(&call.argument_list, node, counts, message)
+        let names = self.built_in_parameter_names(call);
+        self.read_arguments(&call.argument_list, node, counts, message, &names)
     }
 
-    /// The arguments of a built-in function or method, as `built_in_arguments` reads them.
+    /// The arguments of a built-in method, as `built_in_arguments` reads them, where every
+    /// named argument stops (P2R-169).
     pub(super) fn list_arguments<'arena>(
+        &mut self,
+        list: &ArgumentList<'arena>,
+        node: &Expression<'_>,
+        counts: (usize, usize),
+        message: &str,
+    ) -> Option<Vec<&'arena Expression<'arena>>> {
+        self.read_arguments(list, node, counts, message, &[])
+    }
+
+    /// The parameter names of the built-in function `call` names, without `$`, as Mago's
+    /// stub declares them, which PHP 8.3 to 8.6 share (P2R-530). A variadic parameter has
+    /// `None`: a name passed to it does not take its position.
+    fn built_in_parameter_names(&self, call: &FunctionCall<'_>) -> Vec<Option<Vec<u8>>> {
+        let Expression::Identifier(identifier) = call.function else {
+            return Vec::new();
+        };
+        let key = self.identifier_key(identifier);
+        let Some(function) = self.codebase.get_function(super::short_name(&key)) else {
+            return Vec::new();
+        };
+        function
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let name = parameter.get_name().0.as_bytes();
+                (!parameter.flags.is_variadic())
+                    .then(|| name.strip_prefix(b"$").unwrap_or(name).to_vec())
+            })
+            .collect()
+    }
+
+    /// The arguments of `list` in position order, where a named argument converts only
+    /// when it has the name of `names` at its position (P2R-530).
+    fn read_arguments<'arena>(
         &mut self,
         list: &ArgumentList<'arena>,
         node: &Expression<'_>,
         (min, max): (usize, usize),
         message: &str,
+        names: &[Option<Vec<u8>>],
     ) -> Option<Vec<&'arena Expression<'arena>>> {
         let arguments = &list.arguments;
-        let message = if arguments
-            .iter()
-            .any(|argument| matches!(argument, Argument::Named(_)) || argument.is_unpacked())
-        {
-            "a named or spread argument of a built-in function is not supported (P2R-169)"
-        } else if (min..=max).contains(&arguments.len()) {
-            return Some(arguments.iter().map(Argument::value).collect());
-        } else {
-            message
+        let mut named = false;
+        let mut problem = None;
+        for (position, argument) in arguments.iter().enumerate() {
+            problem = match argument {
+                _ if argument.is_unpacked()
+                    || (names.is_empty() && matches!(argument, Argument::Named(_))) =>
+                {
+                    Some(
+                        "a named or spread argument of a built-in function is not supported (P2R-169)",
+                    )
+                }
+                // PHP rejects the file; Mago does not report it.
+                Argument::Positional(_) if named => Some(
+                    "a positional argument cannot follow a named one, which PHP rejects (P2R-169)",
+                ),
+                Argument::Positional(_) => None,
+                Argument::Named(argument) => {
+                    named = true;
+                    let at_position = names.get(position).and_then(Option::as_deref);
+                    (at_position != Some(argument.name.value)).then_some(
+                        "a named argument of a built-in function converts only at the position of its parameter (P2R-530)",
+                    )
+                }
+            };
+            if problem.is_some() {
+                break;
+            }
+        }
+        let message = match problem {
+            Some(problem) => problem,
+            None if (min..=max).contains(&arguments.len()) => {
+                return Some(arguments.iter().map(Argument::value).collect());
+            }
+            None => message,
         };
         self.refuse_expression(node, message);
         None

@@ -1,1 +1,1 @@
-input.php:5:6: a named or spread argument of a built-in function is not supported (P2R-169)
+input.php:6:6: a named argument of a built-in function converts only at the position of its parameter (P2R-530)

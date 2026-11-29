@@ -1,0 +1,8 @@
+input.php:7:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
+input.php:8:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
+input.php:9:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
+input.php:10:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
+input.php:11:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
+input.php:12:10: a positional argument cannot follow a named one, which PHP rejects (P2R-169)
+input.php:13:10: a named or spread argument of a built-in function is not supported (P2R-169)
+input.php:14:13: a named or spread argument of a built-in function is not supported (P2R-169)

@@ -40,6 +40,7 @@ impl Converter<'_> {
         // Mago accepts a write to a column it was told of; this section writes no model.
         if let Expression::Access(Access::Property(access)) = unparenthesized(chain)
             && self.model_object(access.object)
+            && !(self.app && operator == Some("=") && !append)
         {
             self.refuse_expression(
                 expression,

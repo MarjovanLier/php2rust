@@ -161,6 +161,12 @@ impl Converter<'_> {
         &mut self,
         node: &Expression<'_>,
     ) -> Option<Option<(RExpr, RustType)>> {
+        if let Some(created) = self.relation_create(node) {
+            if created.is_none() {
+                self.record_refused(node);
+            }
+            return Some(created);
+        }
         let Expression::Call(call) = node else {
             return None;
         };
@@ -222,7 +228,7 @@ impl Converter<'_> {
                 None
             }
             Ok(store) => match op {
-                StoreOp::Create => self.store_create(node, index, arguments, &store),
+                StoreOp::Create => self.store_create(node, index, arguments, &store, None),
                 StoreOp::Find | StoreOp::FindOrFail => self.store_find(node, index, arguments, op),
                 StoreOp::First
                 | StoreOp::Sole
@@ -312,13 +318,121 @@ impl Converter<'_> {
         has_struct.then_some((index, op, arguments, wheres))
     }
 
-    /// `M::create([..])` as `M::store_create(M { .. })` (P2R-411).
+    /// `$m->save()` of a model of an app with the SQLite store, as its `store_save` (P2R-718);
+    /// `None` when `call` is no such call.
+    pub(super) fn model_save(
+        &mut self,
+        call: &MethodCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        let named = matches!(&call.method, ClassLikeMemberSelector::Identifier(method)
+            if method.value.eq_ignore_ascii_case(b"save"));
+        if !self.app || !named || !call.argument_list.arguments.is_empty() {
+            return None;
+        }
+        let union = self.expression_type(call.object)?;
+        let Ok(RustType::Class(name)) = types::rust_type(union, &self.type_names) else {
+            return None;
+        };
+        let index = self.class_named(&name)?;
+        let class = &self.classes[index];
+        let stored = class.model
+            && class.fields.iter().any(|field| field.php_name != b"id")
+            && self
+                .models
+                .iter()
+                .any(|model| model.key == class.key && model.store.is_ok() && model.fields.is_ok());
+        if !stored {
+            return None;
+        }
+        let Some((object, _)) = self.expression(call.object) else {
+            self.record_refused(node);
+            return Some(None);
+        };
+        let save = RExpr::MethodCall(Box::new(object), "store_save".to_owned(), Vec::new());
+        Some(Some((save, None)))
+    }
+
+    /// `$m-><relation>()->create([..])` of P2R-718, as the `create` of the related model with
+    /// the foreign key set to `$m`'s `id`; `None` when `node` is no such call.
+    fn relation_create(&mut self, node: &Expression<'_>) -> Option<Option<(RExpr, RustType)>> {
+        let Expression::Call(Call::Method(call)) = node else {
+            return None;
+        };
+        let named = matches!(&call.method, ClassLikeMemberSelector::Identifier(method)
+            if method.value.eq_ignore_ascii_case(b"create"));
+        let Expression::Call(Call::Method(relation)) = unparenthesized(call.object) else {
+            return None;
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &relation.method else {
+            return None;
+        };
+        if !self.app || !named || !relation.argument_list.arguments.is_empty() {
+            return None;
+        }
+        let union = self.expression_type(relation.object)?;
+        let Ok(RustType::Class(parent)) = types::rust_type(union, &self.type_names) else {
+            return None;
+        };
+        let parent = self.class_named(&parent)?;
+        let lower = name.value.to_ascii_lowercase();
+        let model = self
+            .models
+            .iter()
+            .find(|model| model.key == self.classes[parent].key)?;
+        let related = model.has_many.get(&lower)?.clone();
+        if !matches!(model.relations.get(&lower), Some(Ok(()))) {
+            return None;
+        }
+        // Laravel's `Str::snake` of the parent's short name, then `_id`.
+        let short = model.name.rsplit('\\').next().unwrap_or_default();
+        let mut key = String::new();
+        for (at, letter) in short.chars().enumerate() {
+            if at > 0 && letter.is_ascii_uppercase() {
+                key.push('_');
+            }
+            key.push(letter.to_ascii_lowercase());
+        }
+        key.push_str("_id");
+        let index = self
+            .classes
+            .iter()
+            .position(|class| class.key == related && class.model)?;
+        let store = self
+            .models
+            .iter()
+            .find(|model| model.key == related)?
+            .store
+            .clone();
+        let store = match store {
+            Ok(store) => store,
+            Err(reason) => {
+                self.refuse(node, reason);
+                return Some(None);
+            }
+        };
+        let Some((object, _)) = self.expression(relation.object) else {
+            return Some(None);
+        };
+        let parent_id = RExpr::Field(Box::new(object), "id".to_owned());
+        Some(self.store_create(
+            node,
+            index,
+            &call.argument_list,
+            &store,
+            Some((key, parent_id)),
+        ))
+    }
+
+    /// `M::create([..])` as `M::store_create(M { .. })` (P2R-411), with the column `preset`
+    /// of a relation set to its value (P2R-718).
     fn store_create(
         &mut self,
         node: &Expression<'_>,
         index: usize,
         arguments: &ArgumentList<'_>,
         store: &StoreRules,
+        preset: Option<(String, RExpr)>,
     ) -> Option<(RExpr, RustType)> {
         let rules = match &store.create {
             Ok(rules) => rules,
@@ -350,6 +464,13 @@ impl Converter<'_> {
                 );
                 return None;
             };
+            if preset.as_ref().is_some_and(|(key, _)| *key == column) {
+                self.refuse(
+                    entry.key,
+                    format!("the relation sets the key {column} from its parent, so create cannot name it (P2R-718)"),
+                );
+                return None;
+            }
             let field = fields
                 .iter()
                 .find(|field| field.php_name == column.as_bytes() && column != "id");
@@ -384,6 +505,22 @@ impl Converter<'_> {
             }
             let expr = self.store_value(entry.value, &field.ty)?;
             values.push((field.rust_name.clone(), expr));
+        }
+        if let Some((key, value)) = &preset {
+            let Some(field) = fields.iter().find(|field| field.php_name == key.as_bytes()) else {
+                self.refuse(
+                    node,
+                    format!("the relation sets the key {key}, which names no field of the related model's struct (P2R-718)"),
+                );
+                return None;
+            };
+            named.insert(field.php_name.clone());
+            let value = if matches!(field.ty, RustType::Option(_)) {
+                RExpr::Call("Some".to_owned(), vec![value.clone()])
+            } else {
+                value.clone()
+            };
+            values.push((field.rust_name.clone(), value));
         }
         for field in fields.iter().filter(|field| field.php_name != b"id") {
             if named.contains(&field.php_name) {
@@ -1064,6 +1201,38 @@ fn app_store_lines(
         ),
         "    }".to_owned(),
     ]);
+    // Laravel's `save()` of a model it read writes the changed fields; the others hold the
+    // values read, so writing every field leaves the same row (P2R-718).
+    let written: Vec<&Field> = fields.iter().filter(|field| field.column != "id").collect();
+    if !written.is_empty() {
+        let sets: Vec<String> = written
+            .iter()
+            .enumerate()
+            .map(|(at, field)| format!("{} = ?{}", quoted(&field.column), at + 1))
+            .collect();
+        let update = format!(
+            "update {} set {} where \"id\" = ?{}",
+            quoted(table),
+            sets.join(", "),
+            written.len() + 1
+        );
+        let values: Vec<String> = written
+            .iter()
+            .map(|field| format!("self.{}", field.rust_name))
+            .chain(["self.id".to_owned()])
+            .collect();
+        lines.extend([
+            "    pub fn store_save(&self) {".to_owned(),
+            "        crate::php2rust::database::connection()".to_owned(),
+            format!(
+                "            .execute({}, ::rusqlite::params![{}])",
+                printer::quote(&update),
+                values.join(", ")
+            ),
+            "            .expect(\"an update of a table that artisan migrate made\");".to_owned(),
+            "    }".to_owned(),
+        ]);
+    }
     // `store_create` writes without reading, so a store that only creates reads no rows.
     if uses.iter().any(|op| *op != StoreOp::Create) {
         lines.extend([
@@ -1166,6 +1335,9 @@ pub(super) struct Model {
     /// Each relation method, and `getRouteKeyName`, by its lowercase name: left out of the
     /// output, or why it stops (P2R-470, P2R-472, P2R-480, P2R-482).
     pub(super) relations: HashMap<Vec<u8>, Result<(), String>>,
+    /// Each relation method `return $this->hasMany(<C>::class);`, by its lowercase name,
+    /// with the resolved lowercase name of `<C>` (P2R-718).
+    pub(super) has_many: HashMap<Vec<u8>, Vec<u8>>,
     /// The gap before each configuration property that P2R-401 reads, which holds its
     /// docblock (P2R-490).
     pub(super) configuration: Vec<Span>,
@@ -1267,6 +1439,7 @@ pub(super) fn find(
                 store,
                 observers: observers.unwrap_or_default(),
                 relations: relation_methods(&members, names, codebase, included, lookup),
+                has_many: has_many(&members, names),
                 configuration: members.configuration,
             }
         })
@@ -2057,6 +2230,47 @@ fn relation_methods(
         }
     }
     relations
+}
+
+/// Each kept method whose body is `return $this->hasMany(<C>::class);`, by its lowercase
+/// name, with the resolved lowercase name of `<C>`; whether P2R-470 admits it is the
+/// relations' verdict (P2R-718).
+fn has_many(
+    members: &ModelMembers<'_, '_>,
+    names: &ResolvedNames<'_>,
+) -> HashMap<Vec<u8>, Vec<u8>> {
+    let mut found = HashMap::new();
+    for &(method, _) in &members.kept {
+        let Some((called, arguments, links)) = this_call(method) else {
+            continue;
+        };
+        let class = match arguments.arguments.iter().collect::<Vec<_>>().as_slice() {
+            [Argument::Positional(positional)] if positional.ellipsis.is_none() => {
+                match positional.value {
+                    Expression::Access(Access::ClassConstant(access))
+                        if matches!(&access.constant, ClassLikeConstantSelector::Identifier(constant)
+                            if constant.value.eq_ignore_ascii_case(b"class")) =>
+                    {
+                        match access.class {
+                            Expression::Identifier(identifier) => {
+                                Some(resolved(names, identifier, identifier.value()))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(class) = class.filter(|_| links.is_empty() && called == b"hasMany") {
+            found.insert(
+                method.name.value.to_ascii_lowercase(),
+                class.to_ascii_lowercase(),
+            );
+        }
+    }
+    found
 }
 
 /// `Ok` for a relation method that P2R-470 admits, or the first of its conditions, in its

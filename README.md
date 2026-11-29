@@ -213,8 +213,9 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   becomes a library. A function or method may change its own `string` or list
   parameter: its body then starts with a copy (`let mut p = p.to_string();`), as PHP
   passes one.
-- parameter defaults that are literals, `null` (for `?T` or `T|null`), `[]` or enum
-  cases, in functions, methods and constructors. A call that leaves a parameter out
+- parameter defaults that are literals, `null` (for `?T` or `T|null`), `[]`, enum
+  cases or class constants whose value is a string literal (`self::TRIM`, passed as
+  that literal), in functions, methods and constructors. A call that leaves a parameter out
   passes its default in Rust. Named arguments (`f(1, wide: true)`) convert when they
   follow the order of the parameters, and of a built-in function when each one names
   the parameter at its own position (`str_replace('a', replace: 'b', subject: $s)`).
@@ -365,7 +366,8 @@ the others are findings of the Mago analyser. In short:
   without `true` as its third argument, because PHP then compares loosely.
 - An empty attribute group `#[]`, which PHP fails to parse and Mago accepts, and a comment
   with `@mago-expect` or `@mago-ignore`, which would hide a Mago finding.
-- A parameter default that is not a literal, `null`, `[]` or an enum case, a `null`
+- A parameter default that is not a literal, `null`, `[]`, an enum case or a string
+  class constant, a `null`
   default for a type that is not nullable, and a default before a parameter without
   one. Named arguments in another order than the parameters, a positional argument
   after a named one, a spread argument, a named argument of a built-in function at

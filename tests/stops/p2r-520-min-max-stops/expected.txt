@@ -1,0 +1,8 @@
+input.php:7:10: min() converts with two or more positional arguments (P2R-520)
+input.php:8:18: max() converts on ints only (P2R-520)
+input.php:9:18: a value that may be null cannot go to a built-in function (P2R-106)
+input.php:10:14: a value of a union type cannot go to this built-in function (P2R-232)
+input.php:11:10: a named or spread argument of a built-in function is not supported (P2R-169)
+input.php:12:10: a named or spread argument of a built-in function is not supported (P2R-169)
+input.php:13:14: min() converts on ints only (P2R-520)
+input.php:13:19: min() converts on ints only (P2R-520)

@@ -1,5 +1,6 @@
 //! Numbers: floats, the operand rules of arithmetic, ints where a float is declared, and
-//! `intdiv` and `fdiv` (P2R-20, P2R-25, P2R-43, P2R-44, P2R-48 to P2R-50).
+//! `intdiv`, `fdiv`, `min` and `max` (P2R-20, P2R-25, P2R-43, P2R-44, P2R-48 to P2R-50,
+//! P2R-520).
 //!
 //! Float arithmetic never panics and rustc rejects none of it, so only int arithmetic
 //! goes through the P2R-50 checks of expressions.rs.
@@ -123,6 +124,36 @@ impl Converter<'_> {
         let left = widened(left, &left_type, &RustType::F64);
         let right = widened(right, &right_type, &RustType::F64);
         Some((division(left, right), RustType::F64))
+    }
+
+    /// `min(a, b, ..)` or `max(a, b, ..)` of ints, as `a.min(b).min(c)` (P2R-520). PHP keeps
+    /// the type of the first of an int and a float that compare equal, so floats stop.
+    pub(super) fn min_max(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+        method: &str,
+    ) -> Option<(RExpr, RustType)> {
+        let arguments = self.built_in_arguments(
+            call,
+            node,
+            (2, usize::MAX),
+            &format!("{method}() converts with two or more positional arguments (P2R-520)"),
+        )?;
+        let message = format!("{method}() converts on ints only (P2R-520)");
+        // All convert first, so problems in each are reported.
+        let converted: Vec<Option<RExpr>> = arguments
+            .iter()
+            .map(|&argument| self.typed_argument(argument, &RustType::I64, &message))
+            .collect();
+        let chained = converted
+            .into_iter()
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .reduce(|receiver, argument| {
+                RExpr::MethodCall(Box::new(receiver), method.to_owned(), vec![argument])
+            })?;
+        Some((chained, RustType::I64))
     }
 
     /// `checkdate($month, $day, $year)` on three ints, as the helper `php_checkdate`

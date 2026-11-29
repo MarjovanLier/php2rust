@@ -104,6 +104,12 @@ impl Converter<'_> {
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"fdiv") => {
                 self.fdiv(call, expression)
             }
+            Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"min") => {
+                self.min_max(call, expression, "min")
+            }
+            Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"max") => {
+                self.min_max(call, expression, "max")
+            }
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"ctype_digit") => {
                 self.ctype_digit(call, expression)
             }

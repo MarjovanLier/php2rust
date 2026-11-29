@@ -251,9 +251,15 @@ fn render(expr: &RExpr, anchor: bool, min_precedence: u8) -> String {
         RExpr::Var(name) => name.clone(),
         RExpr::Call(name, arguments) => format!("{name}({})", call_arguments(arguments)),
         RExpr::Field(object, field) => format!("{}.{field}", render(object, false, POSTFIX)),
+        // An int receiver made only of literals gets `_i64`, or rustc cannot pick its
+        // `min` (P2R-520). A list's chain fixes its element type.
         RExpr::MethodCall(object, method, arguments) => format!(
             "{}.{method}({})",
-            render(object, false, POSTFIX),
+            render(
+                object,
+                !anchored(object) && !matches!(**object, RExpr::List(_)),
+                POSTFIX
+            ),
             call_arguments(arguments)
         ),
         // A method call binds tighter than a minus: `(-5_i64).to_string()` (P2R-166).

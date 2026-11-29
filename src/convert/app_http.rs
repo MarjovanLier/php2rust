@@ -107,8 +107,9 @@ pub fn route(routes: &[(&str, &str, &str, &str)], method: &str, target: &str) ->
 
 /// The answer to a request, in the order Laravel 13 gives it (P2R-712): a preflight, a
 /// malformed path, a body over `post_max_size`, then the router of `routes` or, for a
-/// route it finds, `dispatch` of that route's index. `headers` are the request's, of any
-/// letter case; `body` is `None` when the request's body is longer than 8388608 bytes.
+/// route it finds, `dispatch` of that route's index, whose panic answers 500. `headers`
+/// are the request's, of any letter case; `body` is `None` when the request's body is
+/// longer than 8388608 bytes.
 pub fn handle(
     routes: &[(&str, &str, &str, &str)],
     dispatch: fn(usize) -> Response,
@@ -130,7 +131,13 @@ pub fn handle(
     } else if let Some(shown) = raw_url_decode(shown_path(path_info(target))) {
         match (body, route(routes, method, target)) {
             (None, _) => with_cors(message(413, "The POST data is too large."), method, &shown),
-            (Some(_), Routed::Found { route, .. }) => with_cors(dispatch(route), method, &shown),
+            (Some(_), Routed::Found { route, .. }) => {
+                // A panic of the app's code (a broken database) is Laravel's 500 for an
+                // uncaught error, and the server goes on to the next request.
+                let answered = std::panic::catch_unwind(|| dispatch(route));
+                let answer = answered.unwrap_or_else(|_| message(500, "Server Error"));
+                with_cors(answer, method, &shown)
+            }
             (Some(_), Routed::Answer(answer)) => answer,
         }
     } else {

@@ -974,6 +974,26 @@ mod tests {
         );
     }
 
+    /// Laravel answers an uncaught error with 500 under `APP_DEBUG=false` and serves the
+    /// next request, measured on PHP 8.3 to 8.6 on 29 Nov 2026 (P2R-712).
+    #[test]
+    fn a_panic_of_the_app_answers_500() {
+        let broken = |_: usize| -> Response { panic!("a broken store") };
+        let answer = handle(&ROUTES, broken, "GET", "/api/projects", &[], Some(b""));
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (500, "{\n    \"message\": \"Server Error\"\n}")
+        );
+        assert_eq!(
+            answer.headers,
+            bytes([
+                ("Cache-Control", "no-cache, private"),
+                ("Content-Type", "application/json"),
+                ("Access-Control-Allow-Origin", "*"),
+            ])
+        );
+    }
+
     #[test]
     fn another_method_answers_405_or_options() {
         let wrong = answer("DELETE", "/api/projects");

@@ -334,6 +334,13 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   pattern early (such as `/`, `~` or `{ }`), `u` once or more, and any word of ASCII
   letters and digits in place of `mc`, becomes
   `r"(?:^|\P{L})mc(?:[^ ]|$)"`, which matches when the look-around does.
+  In `preg_replace()` the pattern may also hold look-ahead `(?= )`, `(?! )` and
+  look-behind `(?<= )`, `(?<! )` of one fixed length, not nested; it runs on
+  `fancy-regex` through the helper `php_preg_replace_around`. Two list literals of the
+  same length (`preg_replace(['#a#', '#b#'], ['b', 'c'], $s) ?? ''`) apply each pattern
+  in turn, as PHP does. A private static method whose whole body is
+  `return preg_replace($p, $r, $s) ?? $s;` is left out of the output, and each call
+  converts as that `preg_replace` with the call's own patterns and replacements.
 - traits that hold only constants: `use T;` in a class or enum copies the trait's
   constants into it, and the trait itself writes nothing. A constant whose value is an
   array of string keys and string values becomes a slice of pairs

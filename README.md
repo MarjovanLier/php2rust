@@ -670,6 +670,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   function of that name. Give a link's target as its own `--include`.
 - A request to a converted Laravel app with a form or query value that is not UTF-8
   after decoding: Laravel reads its bytes, the Rust reads no input there.
+- A request to a converted Laravel app with a file part of a multipart body under a key
+  that a form request validates: Laravel validates the upload, the Rust a missing key.
 - A request to a converted Laravel app whose `Content-Type` is not UTF-8: the Rust reads
   U+FFFD in place of each byte that does not decode, so a multipart boundary with such a
   byte does not match.

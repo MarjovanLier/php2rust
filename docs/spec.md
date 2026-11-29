@@ -195,7 +195,8 @@ parameter default) was written on 29 Nov 2026; it changes P2R-168 and
 the roadmap of section 10. Section 59 (look-around in patterns without
 the `u` flag) was written on 29 Nov 2026 after ADR 0017; it changes
 P2R-60 and P2R-260. Section 60 (lists of patterns in `preg_replace`) was
-written on 29 Nov 2026; it changes P2R-261.
+written on 29 Nov 2026; it changes P2R-261. Section 61 (a private
+wrapper of `preg_replace`) was written on 29 Nov 2026.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -5874,6 +5875,37 @@ pattern, nested in list order.
   replacement; an empty list; a key, `&` or `...` in either list; a list
   of patterns with a string replacement, or the reverse; and a list
   that is not a literal.
+
+## 61. A private wrapper of preg_replace (milestone 2, slice 49)
+
+Version 3.0.3 of `StringManipulation` calls `preg_replace` through
+`private static function regexReplace(array|string $pattern,
+array|string $replacement, string $subject): string`, whose whole body
+is `return preg_replace($pattern, $replacement, $subject) ?? $subject;`.
+Its callers pass a pattern string or two lists, so no one Rust signature
+fits, and the pattern reaches `preg_replace` through a parameter, where
+P2R-260 needs its text when it converts. A private method is called only
+from its own class, so the tool sees every call, and each call passes
+its arguments to `preg_replace` unchanged. Each call therefore converts
+as that `preg_replace` with the call's own arguments, and the method is
+left out of the output.
+
+- **P2R-570** A method of a class or enum of the input MUST be left out
+  of the output, and each call `self::m(P, R, S)`, `static::m(P, R, S)`
+  or `C::m(P, R, S)` of it MUST convert as `preg_replace(P, R, S) ?? ''`
+  by P2R-261, P2R-550 and P2R-560, when the method is `private` and
+  `static`, does not return by reference, and has exactly three
+  parameters `$p`, `$r` and `$s`, none promoted, by reference, variadic,
+  with a default or with an attribute, of the types `string`, `array` or
+  `array|string` for `$p` and `$r` and `string` for `$s`, a return type
+  `string`, and a body that is one statement,
+  `return preg_replace($p, $r, $s) ?? $d;`, where `$d` is `$s` or a
+  string literal. PHP runs the call's arguments once each, in order, as
+  the converted `preg_replace` does, and `$d` is dropped as P2R-261 says
+  (P2R-60). A call with a named or spread argument, or with other than
+  three arguments, stops; a call of the method through `$this->` or as a
+  callable stops as a call of a method the class does not have
+  (P2R-153), because no Rust function exists for it.
 
 ## Spec checklist
 

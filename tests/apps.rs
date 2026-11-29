@@ -1263,6 +1263,154 @@ fn a_middleware_outside_its_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// The demo's task routes, which create a task through its project and write and save it.
+const TASK_ROUTES: &str = "<?php
+
+declare(strict_types=1);
+
+use App\\Http\\Controllers\\TaskController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::post('/projects/{project}/tasks', [TaskController::class, 'store']);
+Route::patch('/tasks/{task}', [TaskController::class, 'update']);
+";
+
+/// The answers and rows PHP 8.3 to 8.6 gave for these requests on the demo app (P2R-718).
+const TASK_TEST: &str = r##"use app::php2rust::http::handle;
+use app::php2rust::routes::{ROUTES, dispatch};
+
+#[test]
+fn tasks_are_created_written_and_saved_as_laravel_does() {
+    let path = std::env::temp_dir().join(format!("php2rust-tasks-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let made = rusqlite::Connection::open(&path).unwrap();
+    made.execute_batch(r#"create table "projects" ("id" integer primary key autoincrement not null, "name" varchar not null, "budget" integer not null); create table "tasks" ("id" integer primary key autoincrement not null, "project_id" integer not null, "title" varchar not null, "done" tinyint(1) not null, "hours" integer); insert into "projects" ("name", "budget") values ('a', 1)"#).unwrap();
+    drop(made);
+    app::php2rust::database::open(path.to_str().unwrap()).unwrap();
+    let send = |method: &str, target: &str, body: &str| {
+        let headers = vec![("Content-Type".to_owned(), b"application/json".to_vec())];
+        let answer = handle(&ROUTES, dispatch, method, target, &headers, Some(body.as_bytes()));
+        format!("{} {}", answer.status, answer.body)
+    };
+    let task = |body: &str| format!("200 {body}");
+    assert_eq!(send("POST", "/api/projects/1/tasks", r#"{"title":" t ","hours":"3"}"#), r#"201 {"id":1,"title":"t","done":false}"#);
+    assert_eq!(send("POST", "/api/projects/1/tasks", r#"{"title":"u","hours":null}"#), r#"201 {"id":2,"title":"u","done":false}"#);
+    assert_eq!(
+        send("POST", "/api/projects/1/tasks", r#"{"hours":0}"#),
+        r#"422 {"message":"The title field is required. (and 1 more error)","errors":{"title":["The title field is required."],"hours":["The hours field must be at least 1."]}}"#
+    );
+    assert_eq!(
+        send("POST", "/api/projects/9/tasks", r#"{"hours":0}"#),
+        "404 {\n    \"message\": \"No query results for model [App\\\\Models\\\\Project] 9\"\n}"
+    );
+    assert_eq!(send("PATCH", "/api/tasks/1", r#"{"done":true}"#), task(r#"{"id":1,"title":"t","done":true}"#));
+    assert_eq!(send("PATCH", "/api/tasks/1", r#"{"title":" y "}"#), task(r#"{"id":1,"title":"y","done":true}"#));
+    assert_eq!(send("PATCH", "/api/tasks/1", "{}"), task(r#"{"id":1,"title":"y","done":true}"#));
+    assert_eq!(send("PATCH", "/api/tasks/1", r#"{"done":"no"}"#), task(r#"{"id":1,"title":"y","done":false}"#));
+    assert_eq!(send("PATCH", "/api/tasks/2", r#"{"done":"yes","title":"w"}"#), task(r#"{"id":2,"title":"w","done":true}"#));
+    assert_eq!(send("PATCH", "/api/tasks/2", r#"{"title":null}"#), task(r#"{"id":2,"title":"","done":true}"#));
+    assert_eq!(send("PATCH", "/api/tasks/2", r#"{"title":["x"]}"#), "500 {\n    \"message\": \"Server Error\"\n}");
+    assert_eq!(
+        send("PATCH", "/api/tasks/9", "{}"),
+        "404 {\n    \"message\": \"No query results for model [App\\\\Models\\\\Task] 9\"\n}"
+    );
+    let read = rusqlite::Connection::open(&path).unwrap();
+    let mut rows = read.prepare(r#"select "id", "project_id", "title", "done", "hours" from "tasks""#).unwrap();
+    let rows: Vec<(i64, i64, String, i64, Option<i64>)> = rows
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(rows, [(1, 1, "y".to_owned(), 0, Some(3)), (2, 1, String::new(), 1, None)]);
+    let _ = std::fs::remove_file(&path);
+}
+"##;
+
+/// P2R-718: the demo's task routes create a task through its project's relation, write its
+/// attributes and save it.
+#[test]
+fn a_model_is_created_written_and_saved() {
+    let Some(vendor) = demo_vendor("model writes") else {
+        return;
+    };
+    let dir = app("tasks", |app| {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/demo");
+        for path in [
+            "app/Models/Project.php",
+            "app/Models/Task.php",
+            "app/Http/Requests/StoreTaskRequest.php",
+            "app/Http/Controllers/TaskController.php",
+            "database/migrations/2025_01_01_000001_create_projects_table.php",
+            "database/migrations/2025_01_01_000002_create_tasks_table.php",
+        ] {
+            let target = app.join(path);
+            fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+            fs::copy(demo.join(path), target).expect("copy");
+        }
+        fs::write(app.join("routes/api.php"), TASK_ROUTES).expect("write");
+        fs::write(app.join("bootstrap/app.php"), plain_bootstrap()).expect("write");
+        fs::remove_file(app.join("app/Support/Sums.php")).expect("rm");
+    });
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/tasks.rs"), TASK_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-718: a relation's create that names the key the relation sets stops.
+#[test]
+fn a_relation_create_with_its_key_stops() {
+    let Some(vendor) = demo_vendor("relation create stop") else {
+        return;
+    };
+    let dir = app("tasks-stop", |app| {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/demo");
+        for path in [
+            "app/Models/Project.php",
+            "app/Models/Task.php",
+            "app/Http/Requests/StoreTaskRequest.php",
+            "app/Http/Controllers/TaskController.php",
+            "database/migrations/2025_01_01_000001_create_projects_table.php",
+            "database/migrations/2025_01_01_000002_create_tasks_table.php",
+        ] {
+            let target = app.join(path);
+            fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+            fs::copy(demo.join(path), target).expect("copy");
+        }
+        replace(
+            app,
+            "app/Http/Controllers/TaskController.php",
+            "'done' => false,",
+            "'done' => false,\n            'project_id' => 1,",
+        );
+        fs::write(app.join("routes/api.php"), TASK_ROUTES).expect("write");
+        fs::write(app.join("bootstrap/app.php"), plain_bootstrap()).expect("write");
+        fs::remove_file(app.join("app/Support/Sums.php")).expect("rm");
+    });
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let controller = fs::read_to_string(dir.join("app/app/Http/Controllers/TaskController.php"))
+        .expect("the controller");
+    assert_eq!(
+        stderr,
+        format!(
+            "app/app/Http/Controllers/TaskController.php:{}: the relation sets the key project_id from its parent, so create cannot name it (P2R-718)\n",
+            at(&controller, "'project_id' => 1")
+        )
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// The demo app's `vendor/`, or `None` with a note when it is not installed.
 fn demo_vendor(test: &str) -> Option<PathBuf> {
     let vendor =

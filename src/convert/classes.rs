@@ -238,6 +238,22 @@ impl Converter<'_> {
         for index in 0..self.classes.len() {
             self.check_containment(program, index);
         }
+        // A model whose attributes an app's code writes is a changing type, so one object
+        // keeps every write, as in PHP (P2R-718).
+        if self.app {
+            let mut writes = ModelWrites {
+                converter: self,
+                found: Vec::new(),
+            };
+            for statement in program.statements.iter() {
+                ModelWrites::walk(statement, &mut writes);
+            }
+            for name in writes.found {
+                if let Some(index) = self.class_named(&name).filter(|&i| self.classes[i].model) {
+                    self.classes[index].writable = true;
+                }
+            }
+        }
         self.mark_changing();
         self.refuse_nullable_changing(program);
     }
@@ -2272,6 +2288,9 @@ impl Converter<'_> {
         if let Some(converted) = self.request_call(call, node) {
             return converted;
         }
+        if let Some(converted) = self.model_save(call, node) {
+            return converted;
+        }
         let Some((object, ty)) = self.expression(call.object) else {
             self.record_refused(node);
             return None;
@@ -2572,6 +2591,37 @@ fn hook_default(value: &Expression<'_>, nullable: bool) -> bool {
 /// function itself, `Foo\self` and `${'x'}` outside a string, so this stops more than PHP
 /// rejects (P2R-380).
 struct Unchecked;
+
+/// The Rust names of the classes whose properties an assignment writes, read from Mago's
+/// types of the objects (P2R-718).
+struct ModelWrites<'c, 'a> {
+    converter: &'c Converter<'a>,
+    found: Vec<String>,
+}
+
+impl ModelWrites<'_, '_> {
+    fn walk(statement: &Statement<'_>, writes: &mut Self) {
+        Finder.walk_statement(statement, writes);
+    }
+}
+
+/// The walker of `ModelWrites`.
+struct Finder;
+
+impl<'ast, 'arena> Walker<'ast, 'arena, ModelWrites<'_, '_>> for Finder {
+    fn walk_in_assignment(
+        &self,
+        assignment: &'ast Assignment<'arena>,
+        writes: &mut ModelWrites<'_, '_>,
+    ) {
+        if let Expression::Access(Access::Property(access)) = lists::unparenthesized(assignment.lhs)
+            && let Some(union) = writes.converter.expression_type(access.object)
+            && let Ok(RustType::Class(name)) = types::rust_type(union, &writes.converter.type_names)
+        {
+            writes.found.push(name);
+        }
+    }
+}
 
 impl<'ast, 'arena> Walker<'ast, 'arena, bool> for Unchecked {
     fn walk_in_function(&self, _function: &'ast Function<'arena>, found: &mut bool) {

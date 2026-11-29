@@ -103,10 +103,16 @@ impl Converter<'_> {
                 return None;
             }
             let missing = printer::quote(&format!("No query results for model [{php_name}] "));
+            // A controller that writes the model takes it as `&mut` (P2R-718).
+            let (binding, lent) = match parameter.mode {
+                super::Mode::Shared => ("", "&"),
+                super::Mode::Mut => ("mut ", "&mut "),
+                super::Mode::Owned => ("", ""),
+            };
             reads.push(format!(
-                "let Some(bound{at}) = {path}::store_bound(&parameters[{at}]) else {{ return crate::php2rust::http::message(404, &format!(\"{{}}{{}}\", {missing}, parameters[{at}])); }};"
+                "let Some({binding}bound{at}) = {path}::store_bound(&parameters[{at}]) else {{ return crate::php2rust::http::message(404, &format!(\"{{}}{{}}\", {missing}, parameters[{at}])); }};"
             ));
-            arguments.push(format!("&bound{at}"));
+            arguments.push(format!("{lent}bound{at}"));
         }
         // Laravel validates once the models are bound, inside the middleware and before the
         // controller runs (P2R-715, P2R-717).

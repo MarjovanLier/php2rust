@@ -198,7 +198,10 @@ P2R-60 and P2R-260. Section 60 (lists of patterns in `preg_replace`) was
 written on 29 Nov 2026; it changes P2R-261. Section 61 (a private
 wrapper of `preg_replace`) was written on 29 Nov 2026. Section 62
 (`preg_split` with the `u` flag, and a `match` after `.=`) was written on
-29 Nov 2026; it changes P2R-48, P2R-60 and P2R-120.
+29 Nov 2026; it changes P2R-48, P2R-60 and P2R-120. Section 63
+(`DateTimeImmutable` from a format, with the time zone UTC) was written
+on 29 Nov 2026; it changes P2R-48, P2R-60, P2R-331 and the roadmap of
+section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -482,7 +485,7 @@ requirement IDs.
 - **P2R-48** These built-in functions MUST convert: `count()` on a list
   (length as `i64`), `strlen()` (byte length as `i64`), `intdiv()` (integer
   division towards zero) and `fdiv()` (IEEE float division), and the
-  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34, 56 and 62. A call to any other function not
+  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34, 56, 62 and 63. A call to any other function not
   declared in the file stops the conversion.
 - **P2R-49** Literals MUST convert by their PHP value and type, never by
   copying their text:
@@ -584,6 +587,9 @@ requirement IDs.
     helper does not read, or with `*` or `+`, and a format of P2R-332
     read at run time with such a letter: PHP reads it, Rust panics (exit
     code 101).
+  - The format letter `e` of P2R-591 on a time zone other than `UTC`, or
+    on an offset (`+02:00`): PHP reads the zone or gives `false`, Rust
+    panics (exit code 101).
   - `date_parse()` of P2R-335 on a date whose year is above 9999, which
     the carries of P2R-331 can give (`9999-12-31 25:00:00`): PHP misreads
     the text as the year less 8000 with the hour 10, the minute and the
@@ -833,14 +839,14 @@ Each milestone gets its own requirements in this file when its work starts.
   sections from 56 on convert what it adds, one form per section:
   `min` and `max` over ints (section 56); named arguments of built-in
   functions (section 57); a string class constant as a parameter default
-  (section 58); then the patterns and replacements that its private `regexReplace` passes
-  on with `?? $subject`, look-around on the `fancy-regex` crate, which
-  Marjo chose on that day, `preg_split` with
-  `PREG_SPLIT_DELIM_CAPTURE`, a `match` as the right side of `.=`, and
-  `date_create_immutable_from_format` with the interpolated format
-  `"e\\#{$format}"`, as the library's v3.0.3 tag (4e3b5a8) writes them.
-  Strings stay `String`, so input that is not valid UTF-8 stays a known
-  difference (P2R-60).
+  (section 58); look-around on the `fancy-regex` crate, which Marjo
+  chose on that day (section 59, ADR 0017); lists of patterns (section
+  60); the private `regexReplace` wrapper (section 61); `preg_split`
+  with `PREG_SPLIT_DELIM_CAPTURE` and a `match` after `.=` (section 62);
+  and `date_create_immutable_from_format` with the format
+  `"e\\#{$format}"` (section 63), as the library's v3.0.3 tag (4e3b5a8)
+  writes them. Strings stay `String`, so input that is not valid UTF-8
+  stays a known difference (P2R-60).
 - **Milestone 3:** test conversion, PHPUnit and Pest together, into Rust
   `#[test]` functions with the standard assert macros. Needs milestone 2
   (PHPUnit tests are classes, Pest tests are closures).
@@ -3346,7 +3352,8 @@ read takes the current date or time.
   (P2R-222).
   Only these forms and those of this section take a `DateTime`. These
   stop the conversion: `new DateTime(..)`, every other method or
-  property of `DateTime`, `DateTimeImmutable`, `DateTimeInterface`, a
+  property of `DateTime`, `DateTimeImmutable` other than by P2R-590,
+  `DateTimeInterface`, a
   union of `DateTime` with a type other than `false`, `?DateTime` and
   `DateTime|null` (whose `null` the `None` of `DateTime|false` would
   confuse with `false`), every comparison
@@ -3391,7 +3398,7 @@ read takes the current date or time.
   hour 24 the next day, day 0 the last day of the month before, month
   13 January of the next year), which can give a year from -1 to 10007.
   The helper panics, before it reads the text, where the format holds
-  an ASCII letter other than those above, `*` or `+` outside a `\`
+  an ASCII letter other than those above and the `e` of P2R-591, `*` or `+` outside a `\`
   escape, and it panics where the text holds a NUL byte, where PHP
   throws a `ValueError` (P2R-60); where the format is a string literal
   or a constant as in P2R-260, such a byte stops the conversion
@@ -5956,6 +5963,43 @@ matched PHP for 1,212,480 strings (ADR 0017).
   subject and the arms as P2R-120 converts them for `$v = match`, each
   arm as an owned `String`. Rust runs the subject and the arm before it
   adds, as PHP runs them before it joins.
+
+## 63. DateTimeImmutable from a format, with the time zone UTC (milestone 2, slice 51)
+
+Version 3.0.3 of `StringManipulation` checks a date with
+`date_create_immutable_from_format("e\\#{$format}", "UTC#{$date}")`,
+then `!$dateTime instanceof DateTimeImmutable`, `$dateTime->format(..)`
+and `date_parse` as section 34 converts them for `DateTime`. The letter
+`e` reads the time zone `UTC` and `\#` a literal `#`, so PHP reads the
+date in UTC whatever `date.timezone` says. On PHP 8.3 to 8.6, on 29 Nov
+2026: `e` read `UTC` and `utc` as UTC and also read other zones (`GMT`,
+`Europe/Amsterdam`, `+02:00`); `UTC2024-02-29`, `UTC #` and an empty
+zone gave `false`; a `DateTimeImmutable` was no `DateTime`, and the
+reverse; and the two classes gave the same fields and `format()` for
+one text. A `DateTimeImmutable` differs from a `DateTime` only in the
+methods that change a date, and none of them converts.
+
+- **P2R-590** `date_create_immutable_from_format($format, $text)` with
+  two `string` arguments MUST convert as `DateTime::createFromFormat` of
+  P2R-331, to `php_date_create_from_format(format, text)` of type
+  `Option<PhpDateTime>`, and a value of PHP's `DateTimeImmutable` takes
+  the Rust type of a `DateTime` (P2R-330), so `format()` converts by
+  P2R-332 and `date_parse` by P2R-335. `$v instanceof DateTimeImmutable`
+  and its negation MUST convert by P2R-333 where Mago types `$v` as
+  `DateTimeImmutable|false`, and `$v instanceof DateTime` only where
+  Mago types it as `DateTime|false`; `instanceof` with the other class
+  stops, because the two classes never match each other. These stop the
+  conversion: a third argument, a time zone object; a named or spread
+  argument other than by P2R-530; and the letters P2R-331 stops in a
+  literal format.
+- **P2R-591** The helper of P2R-331 MUST read the format letter `e` as a
+  time zone: at a `+` or `-` it panics (P2R-60), as PHP reads an offset;
+  otherwise it reads the longest run of ASCII letters, `/` and `_`. A run
+  that is `UTC` in any letter case leaves the fields as they are, the
+  helper reading every date in UTC; an empty run gives `None`, as PHP
+  gives `false`; and any other run panics (P2R-60), where PHP reads that
+  zone or gives `false`. A literal format with `e` therefore converts in
+  P2R-331, while `format()` still stops or panics at `e` by P2R-332.
 
 ## Spec checklist
 

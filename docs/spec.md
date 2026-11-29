@@ -196,7 +196,9 @@ the roadmap of section 10. Section 59 (look-around in patterns without
 the `u` flag) was written on 29 Nov 2026 after ADR 0017; it changes
 P2R-60 and P2R-260. Section 60 (lists of patterns in `preg_replace`) was
 written on 29 Nov 2026; it changes P2R-261. Section 61 (a private
-wrapper of `preg_replace`) was written on 29 Nov 2026.
+wrapper of `preg_replace`) was written on 29 Nov 2026. Section 62
+(`preg_split` with the `u` flag, and a `match` after `.=`) was written on
+29 Nov 2026; it changes P2R-48, P2R-60 and P2R-120.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -480,7 +482,7 @@ requirement IDs.
 - **P2R-48** These built-in functions MUST convert: `count()` on a list
   (length as `i64`), `strlen()` (byte length as `i64`), `intdiv()` (integer
   division towards zero) and `fdiv()` (IEEE float division), and the
-  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34 and 56. A call to any other function not
+  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34, 56 and 62. A call to any other function not
   declared in the file stops the conversion.
 - **P2R-49** Literals MUST convert by their PHP value and type, never by
   copying their text:
@@ -556,8 +558,9 @@ requirement IDs.
   - A `preg_replace` of P2R-550 past `fancy-regex`'s backtrack limit of
     1,000,000 steps: PHP gives null past its own limits (the default of
     `??`), and the Rust panics (ADR 0017).
-  - A `preg_match` of P2R-320 where a letter of only one Unicode version
-    stands right before the word: Rust's `\p{L}` follows Unicode 16.0
+  - A `preg_match` of P2R-320, or a `preg_split` of P2R-580, where a
+    letter of only one Unicode version stands where the pattern reads
+    `\p{L}` or `\P{L}`: Rust's `\p{L}` follows Unicode 16.0
     with `regex-syntax` 0.8.11, which the tests build, and PHP's follows
     the PCRE2 it links (17.0 for PCRE2 10.48, 14.0 for 10.42), so that
     occurrence can count in one and not in the other (`"\u{10940}mc"`
@@ -1035,8 +1038,8 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
   converted by P2R-49) or a case of the subject's enum. An arm result that
   is a `throw` converts by P2R-215. These stop the conversion:
   - a `match` anywhere else: an argument, an operand, `echo`, an append, a
-    compound assignment, a `for` init or step, an arm result, a statement on
-    its own;
+    compound assignment other than the `.=` of P2R-581, a `for` init or
+    step, an arm result, a statement on its own;
   - a subject of any other type, among them a subject of Rust type
     `Option<T>` (P2R-106), also where Mago types it as `T` after a check
     against null, and a subject of an enum without cases, because rustc
@@ -5906,6 +5909,53 @@ left out of the output.
   three arguments, stops; a call of the method through `$this->` or as a
   callable stops as a call of a method the class does not have
   (P2R-153), because no Rust function exists for it.
+
+## 62. preg_split with the u flag, and a match after .= (milestone 2, slice 50)
+
+Version 3.0.3 of `StringManipulation` splits a surname with
+`preg_split('#(?<!\p{L})((?:[Mm]a?c)+)(?! )([a-z]?)#u', $lastName, flags:
+PREG_SPLIT_DELIM_CAPTURE)`, returns the name when the result is `false`,
+and joins the parts with `$fixed .= match ($index % 3) {..}`. PHP gives
+`false` only for a subject that is not valid UTF-8 or past a PCRE limit;
+a Rust `String` is valid UTF-8, and the helper panics at its limit
+(ADR 0017), so the result is always a list. With the captures, each
+match adds the text before it and then each group up to the last one
+that took part, an unset group before that as `""`
+(`preg_split('#(a)|(b)#u', 'xaybz', flags: PREG_SPLIT_DELIM_CAPTURE)`
+gives `x`, `a`, `y`, `""`, `b`, `z`), and the text after the last match
+comes last, measured on PHP 8.3 to 8.6 on 29 Nov 2026. The pattern
+matched PHP for 1,212,480 strings (ADR 0017).
+
+- **P2R-580** `preg_split(P, S)`, `preg_split(P, S, -1,
+  PREG_SPLIT_DELIM_CAPTURE)` and `preg_split(P, S, flags:
+  PREG_SPLIT_DELIM_CAPTURE)`, where `S` is a string and `P` a string
+  literal or a constant as in P2R-260 with the flag `u` once or more and
+  no other flag, MUST convert to `php_preg_split(r"..", s, captures)` of
+  type `Vec<String>`, with `captures` `true` for the flag. The body of
+  `P` is built from the parts P2R-260 lists, other than `\d`, `\D`,
+  `\w`, `\W`, `\s`, `\S`, `\b`, `\B` and the POSIX classes, which PHP's
+  `u` reads with Unicode's tables, and may also hold `\p{L}` and `\P{L}`
+  outside a class and the look-around of P2R-550, whose look-behind has
+  one fixed number of characters, as PCRE counts it with `u`; it cannot
+  match the
+  empty string. The Rust pattern is the body as it is, which the helper
+  builds with `::fancy_regex::Regex::new` in its Unicode mode and the
+  tool builds the same way when it converts. The helper adds, for each
+  match, the text before it, then with `captures` each group up to the
+  last one that took part, an unset one as `""`, and at the end the text
+  after the last match; a search past the backtrack limit panics
+  (P2R-60). `$v === false` and `$v !== false`, where `$v` holds such a
+  result and Mago types it `list<string>|false`, MUST convert to `false`
+  and `true`. These stop the conversion: another limit or flag; a
+  pattern without `u`, or with another flag or part; and a pattern that
+  can match the empty string, where PHP's split differs. A function,
+  variable or parameter named `php_preg_split` stops by P2R-31; P2R-551
+  holds for its crate.
+- **P2R-581** `$v .= match (..) {..};` as a statement, where `$v` is a
+  `String` variable, MUST convert to `v += &match .. {..};`, with the
+  subject and the arms as P2R-120 converts them for `$v = match`, each
+  arm as an owned `String`. Rust runs the subject and the arm before it
+  adds, as PHP runs them before it joins.
 
 ## Spec checklist
 

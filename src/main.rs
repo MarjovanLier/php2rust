@@ -334,7 +334,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             eprint!("{middleware}{}", table.stops(&refused));
             return ExitCode::from(1);
         }
-        let calls: Vec<String> = calls.iter().flatten().cloned().collect();
+        let calls: Vec<convert::app::RouteCall> = calls.iter().flatten().cloned().collect();
         let modules = convert::app::with_modules(files.clone(), &table.with_dispatch(&calls));
         let modules = modules.ok_or_else(|| {
             Failure::Refused(format!(

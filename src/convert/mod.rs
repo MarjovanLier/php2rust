@@ -218,7 +218,7 @@ type Outcome = Result<Converted, Vec<Problem>>;
 
 /// The Rust files of a conversion, each with its path, and the call of each route of an
 /// app, `None` for a route outside the form of P2R-711.
-pub type Converted = (Vec<(String, String)>, Vec<Option<String>>);
+pub type Converted = (Vec<(String, String)>, Vec<Option<app::RouteCall>>);
 
 /// The parsed input: its arena, files, programs, resolved names, flattened statements and
 /// the paths its problems print.

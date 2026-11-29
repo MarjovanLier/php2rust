@@ -134,20 +134,22 @@ impl Converter<'_> {
             }
             lines.push("}".to_owned());
         }
-        if let Some(uses) = self.store_uses.get(&index) {
-            let model = self.models.iter().find(|model| model.key == class.key);
-            let php_name = model.map_or("", |model| model.name.as_str());
-            let sqlite = model.and_then(|model| {
-                let fields = model.fields.as_ref().ok()?;
-                let rules = model.store.as_ref().ok()?;
-                Some((rules.table.as_str(), fields.as_slice()))
-            });
-            match sqlite {
-                Some((table, fields)) if self.app => {
-                    lines.extend(app_store_lines(name, php_name, table, fields, uses));
-                }
-                _ => lines.extend(store_lines(name, php_name, uses)),
+        let uses = self.store_uses.get(&index);
+        let model = self.models.iter().find(|model| model.key == class.key);
+        let php_name = model.map_or("", |model| model.name.as_str());
+        let sqlite = model.and_then(|model| {
+            let fields = model.fields.as_ref().ok()?;
+            let rules = model.store.as_ref().ok()?;
+            Some((rules.table.as_str(), fields.as_slice()))
+        });
+        match (sqlite, uses) {
+            // Every model of an app can be bound by a route (P2R-714).
+            (Some((table, fields)), uses) if self.app => {
+                let uses = uses.cloned().unwrap_or_default();
+                lines.extend(app_store_lines(name, php_name, table, fields, &uses));
             }
+            (_, Some(uses)) => lines.extend(store_lines(name, php_name, uses)),
+            (_, None) => {}
         }
         lines
     }
@@ -1048,6 +1050,20 @@ fn app_store_lines(
         })
         .collect();
     let mut lines = vec![String::new(), format!("impl {name} {{")];
+    // Laravel's implicit binding binds the path's text, whose affinity SQLite decides
+    // (P2R-714).
+    lines.extend([
+        format!("    pub fn store_bound(key: &str) -> Option<{name}> {{"),
+        format!(
+            "        crate::php2rust::database::bound({}, key, |row| Ok({name} {{ {} }}))",
+            printer::quote(&format!(
+                "select * from {} where \"id\" = ?1 limit 1",
+                quoted(table)
+            )),
+            reads.join(", ")
+        ),
+        "    }".to_owned(),
+    ]);
     // `store_create` writes without reading, so a store that only creates reads no rows.
     if uses.iter().any(|op| *op != StoreOp::Create) {
         lines.extend([

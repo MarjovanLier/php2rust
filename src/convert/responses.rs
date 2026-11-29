@@ -52,14 +52,12 @@ fn parts<'e, 'a>(
 }
 
 impl Converter<'_> {
-    /// The Rust call of the controller method that `route` names, after every body has
-    /// converted: `crate::<module>::<Class>::new().<method>()`, with `request` as the
-    /// argument of a method that takes it (P2R-713); `None` for a route outside the form of
-    /// P2R-711.
-    pub(super) fn route_call(&self, route: &super::app::Route) -> Option<String> {
-        if route.parameter {
-            return None;
-        }
+    /// The arm of `dispatch` for the controller method that `route` names, after every body
+    /// has converted: `crate::<module>::<Class>::new().<method>(..)`, given `request` when
+    /// the method takes it (P2R-713) and each model that a path parameter binds, read first
+    /// with Laravel's 404 when it is missing (P2R-714); `None` for a route outside the form
+    /// of P2R-711.
+    pub(super) fn route_call(&self, route: &super::app::Route) -> Option<super::app::RouteCall> {
         let index = self
             .classes
             .iter()
@@ -72,12 +70,6 @@ impl Converter<'_> {
             .methods
             .iter()
             .find(|method| method.php_name == route.method.as_bytes())?;
-        // No parameter, or the request alone (P2R-713).
-        let arguments = match method.signature.parameters.as_slice() {
-            [] => "",
-            [only] if only.ty == RustType::Request => "request",
-            _ => return None,
-        };
         let fits = method.public
             && !method.is_static
             && method.signature.returns == Some(RustType::Response)
@@ -85,18 +77,73 @@ impl Converter<'_> {
         if !fits {
             return None;
         }
+        let mut parameters = method.signature.parameters.as_slice();
+        let mut arguments = Vec::new();
+        if let [first, rest @ ..] = parameters
+            && first.ty == RustType::Request
+        {
+            arguments.push("request".to_owned());
+            parameters = rest;
+        }
+        if parameters.len() != route.parameters.len() {
+            return None;
+        }
+        let mut reads = Vec::new();
+        for (at, (parameter, name)) in parameters.iter().zip(&route.parameters).enumerate() {
+            let RustType::Class(model) = &parameter.ty else {
+                return None;
+            };
+            let model_index = self.class_named(model)?;
+            let (path, php_name) = self.bound_model(model_index)?;
+            if parameter.php_name != name.as_bytes() {
+                return None;
+            }
+            let missing = printer::quote(&format!("No query results for model [{php_name}] "));
+            reads.push(format!(
+                "let Some(bound{at}) = {path}::store_bound(&parameters[{at}]) else {{ return crate::php2rust::http::message(404, &format!(\"{{}}{{}}\", {missing}, parameters[{at}])); }};"
+            ));
+            arguments.push(format!("&bound{at}"));
+        }
+        let call = format!(
+            "{}::new().{}({})",
+            self.rust_path(index)?,
+            method.signature.rust_name,
+            arguments.join(", ")
+        );
+        Some(super::app::RouteCall {
+            text: if reads.is_empty() {
+                call
+            } else {
+                format!("{{ {} {call} }}", reads.join(" "))
+            },
+            request: arguments.first().is_some_and(|first| first == "request"),
+            parameters: !reads.is_empty(),
+        })
+    }
+
+    /// The Rust path and the PHP name of the model at `index` when a route can bind it: a
+    /// model with the SQLite store, no `getRouteKeyName` and no observer (P2R-714).
+    fn bound_model(&self, index: usize) -> Option<(String, String)> {
+        let class = &self.classes[index];
+        let model = self.models.iter().find(|model| model.key == class.key)?;
+        let binds = class.model
+            && model.store.is_ok()
+            && model.fields.is_ok()
+            && model.observers.is_empty()
+            && !model.relations.contains_key(b"getroutekeyname".as_slice());
+        binds.then(|| Some((self.rust_path(index)?, model.name.clone())))?
+    }
+
+    /// `crate::<module>::<Name>` of the class at `index`.
+    fn rust_path(&self, index: usize) -> Option<String> {
         let mut path = vec!["crate".to_owned()];
         path.extend(
             self.module_paths[*self.class_modules.get(&index)?]
                 .iter()
                 .cloned(),
         );
-        path.push(class.rust_name.clone());
-        Some(format!(
-            "{}::new().{}({arguments})",
-            path.join("::"),
-            method.signature.rust_name
-        ))
+        path.push(self.classes[index].rust_name.clone());
+        Some(path.join("::"))
     }
 
     /// `new JsonResponse(['<key>' => <value>, ..], <status>)` (P2R-710).

@@ -564,7 +564,7 @@ fn a_json_response_gives_the_bytes_of_laravel() {
 #[test]
 fn a_route_dispatches_to_its_controller() {
     let request = app::php2rust::http::Request::new("POST", "/api/literal", "", b"");
-    let answer = app::php2rust::routes::dispatch(0, &request);
+    let answer = app::php2rust::routes::dispatch(0, &request, &[]);
     assert_eq!((answer.status, answer.body.as_str()), (201, r#"{"id":7}"#));
     assert_eq!(app::php2rust::routes::ROUTES[0].3, "created");
 }
@@ -743,7 +743,7 @@ fn a_route_outside_its_form_stops() {
             let (line, column) = at.split_once(':').expect("a line and a column");
             let column: usize = column.parse().expect("a column");
             format!(
-                "app/routes/api.php:{line}:{}: this route converts only to a public method without parameters or with one Request, that returns JsonResponse, of a class of the app (P2R-711)",
+                "app/routes/api.php:{line}:{}: this route converts only to a public method of a class of the app that takes an optional Request and a model for each path parameter and returns JsonResponse (P2R-711)",
                 column + array
             )
         })
@@ -862,6 +862,127 @@ fn a_request_read_outside_its_form_stops() {
     ];
     assert_eq!(stderr.lines().collect::<Vec<_>>(), expected, "{stderr}");
     assert!(!dir.join("out").exists(), "a crate was written");
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// A controller whose route binds a model by the id in its path (P2R-714).
+const BOUND: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Http\\Controllers;
+
+use App\\Models\\Project;
+use Illuminate\\Http\\JsonResponse;
+
+final class LiteralController
+{
+    public function show(Project $project): JsonResponse
+    {
+        return new JsonResponse(['id' => $project->id, 'name' => $project->name]);
+    }
+}
+";
+
+const BOUND_ROUTES: &str = "<?php
+
+declare(strict_types=1);
+
+use App\\Http\\Controllers\\LiteralController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::get('/projects/{project}', [LiteralController::class, 'show']);
+";
+
+/// The texts PHP 8.3 to 8.6 found or missed on the demo app with one project (P2R-714).
+const BOUND_TEST: &str = r##"use app::php2rust::http::handle;
+use app::php2rust::routes::{ROUTES, dispatch};
+
+#[test]
+fn a_route_binds_its_model_as_laravel_does() {
+    let path = std::env::temp_dir().join(format!("php2rust-bound-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let made = rusqlite::Connection::open(&path).unwrap();
+    made.execute_batch(r#"create table "projects" ("id" integer primary key autoincrement not null, "name" varchar not null, "budget" integer not null); insert into "projects" ("name", "budget") values ('a', 5)"#).unwrap();
+    drop(made);
+    app::php2rust::database::open(path.to_str().unwrap()).unwrap();
+    let answer = |key: &str| {
+        let answer = handle(&ROUTES, dispatch, "GET", &format!("/api/projects/{key}"), &[], Some(b""));
+        format!("{} {}", answer.status, answer.body)
+    };
+    for key in ["1", "1.0", "01", "+1", "%201", "1%20", "1e0", "1.", "%31", "1%00"] {
+        assert_eq!(answer(key), r#"200 {"id":1,"name":"a"}"#, "{key}");
+    }
+    let missing = |shown: &str| format!("404 {{\n    \"message\": \"No query results for model [App\\\\Models\\\\Project] {shown}\"\n}}");
+    for key in ["2", "0", "-1", "abc", "1.5", "0x1", "-0", "9223372036854775808", "1a", "true", ".1"] {
+        assert_eq!(answer(key), missing(key), "{key}");
+    }
+    assert_eq!(answer("%C3%A9"), missing("\\u00e9"));
+    assert_eq!(answer("%00"), missing("\\u0000"));
+    let _ = std::fs::remove_file(&path);
+}
+"##;
+
+/// The bound app with `routes`, its model and the demo's projects migration.
+fn bound_app(test: &str, routes: &str) -> PathBuf {
+    let dir = served(test, BOUND, routes);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let migration = "database/migrations/2025_01_01_000001_create_projects_table.php";
+    let source = root.join("tests/differential/apps/demo").join(migration);
+    let model = dir.join("app/app/Models/Project.php");
+    fs::create_dir_all(model.parent().expect("a parent")).expect("mkdir");
+    fs::write(model, PROJECT).expect("write");
+    let target = dir.join("app").join(migration);
+    fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+    fs::copy(source, target).expect("copy");
+    dir
+}
+
+/// P2R-714: a path parameter whose name is not the controller's parameter stops.
+#[test]
+fn a_route_parameter_of_another_name_stops() {
+    let Some(vendor) = demo_vendor("binding stop") else {
+        return;
+    };
+    let routes = BOUND_ROUTES.replace("{project}", "{id}");
+    let dir = bound_app("bound-stop", &routes);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let route = "Route::get('/projects/{id}', [";
+    let (line, column) = at(&routes, route)
+        .split_once(':')
+        .map(|(line, column)| (line.to_owned(), column.parse::<usize>().expect("a column")))
+        .expect("a line and a column");
+    assert_eq!(
+        stderr,
+        format!(
+            "app/routes/api.php:{line}:{}: this route converts only to a public method of a class of the app that takes an optional Request and a model for each path parameter and returns JsonResponse (P2R-711)\n",
+            column + route.len() - 1
+        )
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-714: a route's path parameter binds the controller's model.
+#[test]
+fn a_route_binds_its_model() {
+    let Some(vendor) = demo_vendor("binding") else {
+        return;
+    };
+    let dir = bound_app("bound", BOUND_ROUTES);
+    let include = vendor.to_str().expect("UTF-8");
+    let out = php2rust(&dir, &["app", "-o", "out", "--include", include]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/bound.rs"), BOUND_TEST).expect("write");
+    cargo_test(&dir);
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

@@ -40,6 +40,20 @@ pub fn connection() -> MutexGuard<'static, ::rusqlite::Connection> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The first row that `sql` gives with `key` bound as text, as Laravel binds a route's
+/// parameter (P2R-714).
+pub fn bound<T>(
+    sql: &str,
+    key: &str,
+    row: impl FnOnce(&::rusqlite::Row<'_>) -> ::rusqlite::Result<T>,
+) -> Option<T> {
+    use ::rusqlite::OptionalExtension;
+    connection()
+        .query_row(sql, [key], row)
+        .optional()
+        .expect("a query of a table that artisan migrate made")
+}
+
 /// The rows of one query of a model's table.
 pub struct Rows<T>(Vec<T>);
 
@@ -122,11 +136,20 @@ pub fn with_modules(
 }
 
 /// The controller method a route names: its class resolved and in lower case, the method as
-/// written, and whether its path has a parameter (P2R-711).
+/// written, and the names of its path's parameters in order (P2R-711, P2R-714).
 pub struct Route {
     pub class: String,
     pub method: String,
-    pub parameter: bool,
+    pub parameters: Vec<String>,
+}
+
+/// One route's arm of `dispatch`: its Rust, and whether it reads the request (P2R-713) and
+/// the path's parameters (P2R-714).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteCall {
+    pub text: String,
+    pub request: bool,
+    pub parameters: bool,
 }
 
 /// `routes/api.php` read in the form of P2R-706.
@@ -150,27 +173,31 @@ impl RouteTable {
                 start: self.arrays[index].0,
                 end: self.arrays[index].1,
                 origin: Origin::Tool,
-                message: "this route converts only to a public method without parameters or with one Request, that returns JsonResponse, of a class of the app (P2R-711)".to_owned(),
+                message: "this route converts only to a public method of a class of the app that takes an optional Request and a model for each path parameter and returns JsonResponse (P2R-711)".to_owned(),
             })
             .collect();
         problem::render_files(&[(self.shown.as_str(), &self.parsed)], problems)
     }
 
     /// The text of the module `routes` with `dispatch`, given the Rust call of each route.
-    pub fn with_dispatch(&self, calls: &[String]) -> String {
+    pub fn with_dispatch(&self, calls: &[RouteCall]) -> String {
         let arms: Vec<String> = calls
             .iter()
             .enumerate()
-            .map(|(index, call)| format!("        {index} => {call},"))
+            .map(|(index, call)| format!("        {index} => {},", call.text))
             .collect();
-        // rustc warns of a parameter that no controller method takes (P2R-50).
-        let request = if calls.iter().any(|call| call.ends_with("(request)")) {
-            "request"
-        } else {
-            "_request"
+        // rustc warns of a parameter that no route reads (P2R-50).
+        let named = |name: &str, read: bool| {
+            if read {
+                name.to_owned()
+            } else {
+                format!("_{name}")
+            }
         };
+        let request = named("request", calls.iter().any(|call| call.request));
+        let parameters = named("parameters", calls.iter().any(|call| call.parameters));
         format!(
-            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711), given\n/// `request` when it takes it (P2R-713).\npub fn dispatch(route: usize, {request}: &crate::php2rust::http::Request) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n",
+            "{}\n/// The answer of the controller method of the route at `route` in `ROUTES`, through a\n/// new object of its class, as Laravel makes one for each request (P2R-711), given\n/// `request` when it takes it (P2R-713) and each model that the route's decoded\n/// `parameters` bind (P2R-714).\npub fn dispatch(route: usize, {request}: &crate::php2rust::http::Request, {parameters}: &[String]) -> crate::php2rust::http::Response {{\n    match route {{\n{}\n        _ => unreachable!(\"the router gives an index of ROUTES\"),\n    }}\n}}\n",
             self.text,
             arms.join("\n")
         )
@@ -215,7 +242,11 @@ pub fn route_table(file: ReadFile) -> Result<RouteTable, String> {
                 .map(|(_, path, class, method)| Route {
                     class,
                     method,
-                    parameter: path.contains('{'),
+                    parameters: path
+                        .split('/')
+                        .filter_map(|segment| segment.strip_prefix('{')?.strip_suffix('}'))
+                        .map(str::to_owned)
+                        .collect(),
                 })
                 .collect();
             Ok(RouteTable {
@@ -926,7 +957,7 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
             .collect();
-        let dispatch = |route: usize, request: &Request| {
+        let dispatch = |route: usize, request: &Request, _: &[String]| {
             let name = request.string("name").expect("a string");
             json_object(
                 200,
@@ -1000,7 +1031,7 @@ mod tests {
     /// next request, measured on PHP 8.3 to 8.6 on 29 Nov 2026 (P2R-712).
     #[test]
     fn a_panic_of_the_app_answers_500() {
-        let broken = |_: usize, _: &Request| -> Response { panic!("a broken store") };
+        let broken = |_: usize, _: &Request, _: &[String]| -> Response { panic!("a broken store") };
         let answer = handle(&ROUTES, broken, "GET", "/api/projects", &[], Some(b""));
         assert_eq!(
             (answer.status, answer.body.as_str()),
@@ -1067,16 +1098,28 @@ mod tests {
                 .contains("pub const ROUTES: [(&str, &str, &str, &str); 2] = [")
         );
         assert!(table.text.contains("    (\"PATCH\", \"api/tasks/{task}\", \"app\\\\http\\\\controllers\\\\taskcontroller\", \"update\"),"), "{}", table.text);
-        let read: Vec<(&str, &str, bool)> = table
+        let read: Vec<(&str, &str, &[String])> = table
             .routes
             .iter()
-            .map(|route| (route.class.as_str(), route.method.as_str(), route.parameter))
+            .map(|route| {
+                let parameters = route.parameters.as_slice();
+                (route.class.as_str(), route.method.as_str(), parameters)
+            })
             .collect();
+        let task = ["task".to_owned()];
         assert_eq!(
             read,
             [
-                ("app\\http\\controllers\\projectcontroller", "index", false),
-                ("app\\http\\controllers\\taskcontroller", "update", true),
+                (
+                    "app\\http\\controllers\\projectcontroller",
+                    "index",
+                    &[][..]
+                ),
+                (
+                    "app\\http\\controllers\\taskcontroller",
+                    "update",
+                    &task[..]
+                ),
             ]
         );
         let stops = table.stops(&[1]);
@@ -1084,9 +1127,19 @@ mod tests {
             stops.starts_with("routes/api.php:7:31: this route converts only"),
             "{stops}"
         );
-        let module = table.with_dispatch(&["a()".to_owned(), "b()".to_owned()]);
+        let call = |text: &str, request: bool| super::RouteCall {
+            text: text.to_owned(),
+            request,
+            parameters: false,
+        };
+        let module = table.with_dispatch(&[call("a()", false), call("b(request)", true)]);
         assert!(
-            module.contains("        0 => a(),\n        1 => b(),\n"),
+            module.contains("        0 => a(),\n        1 => b(request),\n"),
+            "{module}"
+        );
+        // A parameter that no route reads keeps rustc quiet (P2R-50).
+        assert!(
+            module.contains("request: &crate::php2rust::http::Request, _parameters: &[String])"),
             "{module}"
         );
     }

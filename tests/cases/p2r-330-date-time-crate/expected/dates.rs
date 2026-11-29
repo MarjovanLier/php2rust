@@ -47,7 +47,8 @@ fn php_date_create_from_format(format: &str, text: &str) -> Option<PhpDateTime> 
             b'\\' => {
                 scan.next();
             }
-            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'i' | b's' | b'e' => {}
+            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'h' | b'g' | b'i' | b's'
+            | b'e' | b'A' | b'a' => {}
             b'*' | b'+' | b'A'..=b'Z' | b'a'..=b'z' => panic!(
                 "the date format character {} is not supported by php2rust",
                 char::from(byte)
@@ -63,13 +64,13 @@ fn php_date_create_from_format(format: &str, text: &str) -> Option<PhpDateTime> 
         let byte = format[next];
         next += 1;
         match byte {
-            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'i' | b's' => {
+            b'Y' | b'y' | b'm' | b'n' | b'd' | b'j' | b'H' | b'G' | b'h' | b'g' | b'i' | b's' => {
                 let (field, width) = match byte {
                     b'Y' => (0, 4),
                     b'y' => (0, 2),
                     b'm' | b'n' => (1, 2),
                     b'd' | b'j' => (2, 2),
-                    b'H' | b'G' => (3, 2),
+                    b'H' | b'G' | b'h' | b'g' => (3, 2),
                     b'i' => (4, 2),
                     _ => (5, 2),
                 };
@@ -86,7 +87,30 @@ fn php_date_create_from_format(format: &str, text: &str) -> Option<PhpDateTime> 
                 if byte == b'y' {
                     value += if value < 70 { 2000 } else { 1900 };
                 }
+                if matches!(byte, b'h' | b'g') && value > 12 {
+                    return None;
+                }
                 fields[field] = Some(value);
+            }
+            b'A' | b'a' => {
+                let rest = &text[at..];
+                let (pm, used) = match rest {
+                    [first, b'.', m, b'.', ..] if m.eq_ignore_ascii_case(&b'm') => (*first, 4),
+                    [first, m, ..] if m.eq_ignore_ascii_case(&b'm') => (*first, 2),
+                    _ => return None,
+                };
+                let pm = match pm.to_ascii_lowercase() {
+                    b'a' => false,
+                    b'p' => true,
+                    _ => return None,
+                };
+                let hour = fields[3]?;
+                fields[3] = Some(match (pm, hour) {
+                    (false, 12) => 0,
+                    (true, hour) if hour != 12 => hour + 12,
+                    (_, hour) => hour,
+                });
+                at += used;
             }
             b'e' => {
                 assert!(

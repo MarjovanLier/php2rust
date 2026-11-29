@@ -34,6 +34,10 @@ fn php_date_format(date: PhpDateTime, format: &str) -> String {
             b'y' => format!("{:02}", date.year % 100),
             b'H' => format!("{:02}", date.hour),
             b'G' => date.hour.to_string(),
+            b'h' => format!("{:02}", (date.hour + 11) % 12 + 1),
+            b'g' => ((date.hour + 11) % 12 + 1).to_string(),
+            b'A' => (if date.hour < 12 { "AM" } else { "PM" }).to_owned(),
+            b'a' => (if date.hour < 12 { "am" } else { "pm" }).to_owned(),
             b'i' => format!("{:02}", date.minute),
             b's' => format!("{:02}", date.second),
             b'\\' => {

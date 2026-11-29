@@ -359,7 +359,8 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   second), and `DateTime|false` as `Option<PhpDateTime>`.
   `DateTime::createFromFormat($format, $text)` becomes
   `php_date_create_from_format(format, text)`, a helper that reads the format at run
-  time with PHP's rules for `d j m n Y y H G i s`, `!`, `|`, a space, `#`, `?` and `\`:
+  time with PHP's rules for `d j m n Y y H G h g i s A a`, `!`, `|`, a space, `#`, `?`
+  and `\`:
   the widths of the numbers, a field out of range that carries into the next one
   (`19800230` is 1 March 1980), and a field the format does not set that takes the
   current UTC date or time. `$d->format($f)` becomes `php_date_format(d, f)` with the

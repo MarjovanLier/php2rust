@@ -32,6 +32,8 @@ fn unsupported(format: &[u8], reading: bool) -> Option<u8> {
                 bytes.next();
             }
             b'd' | b'j' | b'm' | b'n' | b'Y' | b'y' | b'H' | b'G' | b'i' | b's' => {}
+            // The 12-hour clock (P2R-592).
+            b'h' | b'g' | b'A' | b'a' => {}
             // The time zone UTC (P2R-591).
             b'e' if reading => {}
             b'*' | b'+' if reading => return Some(byte),

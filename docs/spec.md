@@ -204,7 +204,9 @@ on 29 Nov 2026; it changes P2R-48, P2R-60, P2R-331 and the roadmap of
 section 10. Section 64 (`strrev`) was written on 30 Nov 2026; it changes
 P2R-48, P2R-60, P2R-75, the checklist and the roadmap of section 10.
 Section 65 (ordering of strings) was written on 30 Nov 2026; it changes
-P2R-44 and the roadmap of section 10.
+P2R-44 and the roadmap of section 10. Section 66 (a list constant of
+strings in a `foreach`) was written on 30 Nov 2026; it changes P2R-156
+and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -859,7 +861,8 @@ Each milestone gets its own requirements in this file when its work starts.
   converted together with the `src/` of `StringManipulation` that it
   calls, stopped 61 times, so the sections from 64 on convert what it
   adds, one form per section, with IDs from P2R-800: `strrev` (section
-  64) and the ordering of strings (section 65). Marjo decided on that day that a value typed by an interface of
+  64), the ordering of strings (section 65) and a list constant of
+  strings in a `foreach` (section 66). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -1572,11 +1575,12 @@ file. Converting several files together is a later slice.
   does: arithmetic on it that overflows, and `%` or `intdiv()` by a
   constant 0, stop the conversion. These stop the conversion: a value of
   any other form (an expression, another constant, a list or an array
-  other than the string map of P2R-281, heredoc, and a
+  other than the string map of P2R-281 and the string list of P2R-820,
+  heredoc, and a
   case written `static::Small`, which PHP rejects in a constant's value and
   Mago does not report); a
   declared type other than `int`, `float`, `bool`, `string`, an enum of
-  the file, or the `array` of P2R-281; two constants in one `const` statement; two constants of one
+  the file, or the `array` of P2R-281 and P2R-820; two constants in one `const` statement; two constants of one
   class or enum with the same Rust name (`X` and `x`); a constant whose
   Rust name equals the Rust name of a case of its enum (`case X` and
   `const x`), or whose PHP name is the name of a case (PHP rejects it, and
@@ -6085,6 +6089,27 @@ differs from a byte compare.
   These stop the conversion: an operand that may be null (P2R-103), and a
   string beside another type (P2R-43). `==`, `!=` and `<=>` on strings
   still stop (P2R-44).
+
+## 66. A list constant of strings in a foreach (milestone 2, slice 54)
+
+Version 4 of `SouthAfricanIDValidator` tries each century in turn:
+`private const array CENTURIES = ['18', '19', '20'];` and
+`foreach (self::CENTURIES as $century)`. A PHP list literal has the keys
+0, 1, 2 in order, and `foreach` gives its values in that order.
+
+- **P2R-820** A class, enum or trait constant whose value is an array
+  literal of one or more elements, each a single- or double-quoted string
+  literal without a key, and whose declared type is `array` or none, MUST
+  convert to `pub const NAME: [&str; N] = ["a", "b", ..];`, with `N` the
+  number of elements and each value the PHP string value of its literal
+  (P2R-49). Its uses MUST be the list of a `foreach` only (P2R-41): the
+  loop iterates `C::NAME.map(String::from)`, so each value is an owned
+  `String`, and a key counts from 0 as for any list (P2R-34). Every other
+  use stops (a read by index, a value passed, returned or stored,
+  `count`, `in_array`), as does a list whose first element has no key and
+  a later element has a key or another form (another literal type, an
+  expression, heredoc or nowdoc). An array whose first element has a key
+  follows P2R-281, and an empty array stops by P2R-281.
 
 ## Spec checklist
 

@@ -240,7 +240,8 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   `(if c { "a" } else { "b" }).to_string()`.
 - `+`, `-`, `*`, unary minus, `+=`, `-=`, `*=`, `++` and `--` on two ints or two floats,
   `%` on ints, `===` and `!==` on two ints, floats, bools or strings, `==` and `!=` on
-  two ints, floats or bools, `<`, `>`, `<=` and `>=` on two ints or two floats, and `&&`,
+  two ints, floats or bools, `<`, `>`, `<=` and `>=` on two ints, two floats or two
+  strings (numeric strings as numbers, as PHP 8 compares them, through `php_compare`), and `&&`,
   `||` and `!` on bools. `<<`, `>>`, `<<=` and `>>=` on ints, by a literal count from 0
   to 63. `$a === []` and `$a !== []` on a list or a map become `a.is_empty()` and
   `!a.is_empty()`.
@@ -554,7 +555,7 @@ the others are findings of the Mago analyser. In short:
   parameter or return type that is not nullable. Also `==` with `null`, `??` on a list
   element, `??=`, and a write to a variable while a check against null binds it.
 - PHP behaviour that Rust would not copy exactly: `/` (use `intdiv()` or `fdiv()`), `**`,
-  `<=>`, `==` and ordering on strings, arithmetic or comparison that mixes int and float,
+  `<=>`, `==` on strings, arithmetic or comparison that mixes int and float,
   a float or bool in `echo` or in a string, a condition that is not a bool, an
   assignment or `++` used as a value, a write to a list index, and a `foreach` by
   reference or one that changes the list it iterates.

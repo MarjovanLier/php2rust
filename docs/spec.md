@@ -203,6 +203,8 @@ wrapper of `preg_replace`) was written on 29 Nov 2026. Section 62
 on 29 Nov 2026; it changes P2R-48, P2R-60, P2R-331 and the roadmap of
 section 10. Section 64 (`strrev`) was written on 30 Nov 2026; it changes
 P2R-48, P2R-60, P2R-75, the checklist and the roadmap of section 10.
+Section 65 (ordering of strings) was written on 30 Nov 2026; it changes
+P2R-44 and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -464,10 +466,11 @@ requirement IDs.
 - **P2R-44** These MUST stop the conversion in version 1, because the Rust
   result would differ or needs more design: `/` (the result is `int` or
   `float` depending on the values), `**`, `<=>`, `==` or `!=` on strings
-  (`"1e3" == "1000"` is true in PHP), `<` and the other ordering operators on
-  strings, arithmetic or comparison that mixes `int` and `float`, `++` or
+  (`"1e3" == "1000"` is true in PHP), arithmetic or comparison that mixes
+  `int` and `float`, `++` or
   `--` on a string, `++` or `--` used as a value, and an assignment (`=`,
-  `+=`, `-=`, `*=`, `.=`) used as a value (`$a = $b = 5`).
+  `+=`, `-=`, `*=`, `.=`) used as a value (`$a = $b = 5`). Section 65
+  converts `<` and the other ordering operators on strings.
 - **P2R-45** Strings MUST build with `.`, `.=` and double-quoted
   interpolation of simple variables (`"Hi $name"`, `"Hi {$name}"`). Every
   joined value MUST be `string` or `int`. A `float` or `bool` value stops the
@@ -856,7 +859,7 @@ Each milestone gets its own requirements in this file when its work starts.
   converted together with the `src/` of `StringManipulation` that it
   calls, stopped 61 times, so the sections from 64 on convert what it
   adds, one form per section, with IDs from P2R-800: `strrev` (section
-  64). Marjo decided on that day that a value typed by an interface of
+  64) and the ordering of strings (section 65). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -6045,6 +6048,43 @@ the bytes `a9 c3 61`, measured on 30 Nov 2026.
   conversion: no argument or more than one, a spread or a named argument
   other than `string` at its own position (P2R-169, P2R-530), an argument
   of another type, and a value that may be null (P2R-106).
+
+## 65. Ordering of strings (milestone 2, slice 53)
+
+Version 4 of `SouthAfricanIDValidator` keeps the digits of its input byte
+by byte, with `$byte >= '0' && $byte <= '9'`. PHP 8 compares two strings
+with `<`, `>`, `<=` and `>=` as numbers when both are numeric, and byte by
+byte otherwise: `" 1" < "2"` and `"1e3" >= "1000"` are true, `"10" < "9"`
+is false, and `"abc" < "b"` is true. An int string past the range of
+`int` reads as a float, and two that give the same float compare byte by
+byte: `"9223372036854775808" < "9223372036854775809"` is true, and so is
+`"-9223372036854775808 " < "-9223372036854775808"`, because PHP checks
+the 19 digits against the limit up to the end of the string, the trailing
+space included. A helper copied from PHP's `zendi_smart_str_compare` gave
+PHP's result for `<` and `<=` both ways round on 4,000,000 seeded pairs on
+PHP 8.3 to 8.6, measured on 30 Nov 2026; on 72,220 of them PHP's result
+differs from a byte compare.
+
+- **P2R-810** `a < b`, `a > b`, `a <= b` and `a >= b`, where both operands
+  have type `string`, MUST convert to `php_compare(a, b).is_lt()`,
+  `.is_gt()`, `.is_le()` and `.is_ge()`, of type `bool`, each operand in
+  its borrowed form (`&str`). Rust evaluates `a` before `b`, as PHP does.
+  The helper `php_compare` gives a `std::cmp::Ordering` as PHP 8 compares
+  two strings. A numeric string is optional whitespace (space, `\t`,
+  `\n`, `\r`, `\v`, `\f`), an optional sign, digits with an optional `.`
+  and digits after it or a `.` and one or more digits, an optional
+  exponent (`e` or `E`, an optional sign, digits) and optional whitespace.
+  Two numeric strings compare as ints when neither has a `.` or an
+  exponent and neither overflows `int` (20 or more digits after leading
+  zeros, or 19 that are not below `9223372036854775808` up to the end of
+  the string, equal allowed after `-`), and as floats otherwise. An int
+  beside a float from an overflowed int is below it when that int
+  overflowed upwards and above it otherwise. Two floats compare as text
+  when both come from ints that overflowed the same way and are equal, or
+  when they are equal and infinite. Any other pair compares its bytes.
+  These stop the conversion: an operand that may be null (P2R-103), and a
+  string beside another type (P2R-43). `==`, `!=` and `<=>` on strings
+  still stop (P2R-44).
 
 ## Spec checklist
 

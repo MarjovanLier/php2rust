@@ -119,6 +119,13 @@ impl Converter<'_> {
         statement: &Foreach<'_>,
     ) -> (Option<RustType>, bool, String, Option<RustType>) {
         let list = statement.expression;
+        // A string list constant gives owned values, as any list of strings does (P2R-820).
+        if let Expression::Access(Access::ClassConstant(access)) = unparenthesized(list)
+            && let Some(path) = self.list_constant(access)
+        {
+            let iter = format!("{path}.map(String::from)");
+            return (Some(RustType::String), false, iter, None);
+        }
         let Some((expr, ty)) = self.expression(list) else {
             return (None, false, String::new(), None);
         };

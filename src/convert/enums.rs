@@ -351,6 +351,13 @@ impl Converter<'_> {
             );
             return None;
         }
+        if self.list_constant(access).is_some() {
+            self.refuse(
+                node,
+                "a string list constant converts only as the list of a foreach (P2R-820)",
+            );
+            return None;
+        }
         if let Some(found) = self.constant_read(access) {
             return Some(found);
         }

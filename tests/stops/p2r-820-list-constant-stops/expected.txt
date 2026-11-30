@@ -1,0 +1,4 @@
+input.php:9:32: a string list constant needs a string literal without a key on every element (P2R-820)
+input.php:11:34: a string list constant needs a string literal without a key on every element (P2R-820)
+input.php:15:16: a string list constant converts only as the list of a foreach (P2R-820)
+input.php:21:16: a string list constant converts only as the list of a foreach (P2R-820)

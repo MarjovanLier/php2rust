@@ -136,6 +136,8 @@ pub(super) struct ConstantInfo {
     text: Option<String>,
     /// True for a string map constant, a slice of pairs that only `strtr` reads (P2R-281).
     pairs: bool,
+    /// True for a string list constant, an array that only a `foreach` reads (P2R-820).
+    list: bool,
 }
 
 impl Converter<'_> {
@@ -1718,11 +1720,36 @@ impl Converter<'_> {
                     .hint
                     .as_ref()
                     .is_none_or(|hint| matches!(hint, Hint::Array(_)));
+                // A first element without a key makes a list (P2R-820), with one a map.
+                let list = matches!(array.elements.first(), Some(ArrayElement::Value(_)));
                 if !typed {
                     self.refuse(
                         item.value,
-                        "a string map constant converts only with the type array or none (P2R-281)",
+                        if list {
+                            "a string list constant converts only with the type array or none (P2R-820)"
+                        } else {
+                            "a string map constant converts only with the type array or none (P2R-281)"
+                        },
                     );
+                    continue;
+                }
+                if list {
+                    let Some(values) = self.string_values(array) else {
+                        continue;
+                    };
+                    let count = array.elements.len();
+                    constants.push(ConstantInfo {
+                        php_name: item.name.value.to_vec(),
+                        line: format!("    pub const {rust_name}: [&str; {count}] = [{values}];"),
+                        rust_name,
+                        // Its reads stop outside a `foreach`, which gives `String` values
+                        // (P2R-820).
+                        ty: RustType::String,
+                        known: None,
+                        text: None,
+                        pairs: false,
+                        list: true,
+                    });
                     continue;
                 }
                 let Some(pairs) = self.string_pairs(array) else {
@@ -1737,6 +1764,7 @@ impl Converter<'_> {
                     known: None,
                     text: None,
                     pairs: true,
+                    list: false,
                 });
                 continue;
             }
@@ -1782,6 +1810,7 @@ impl Converter<'_> {
                 known,
                 text,
                 pairs: false,
+                list: false,
             });
         }
         let refused: Vec<Vec<u8>> = members
@@ -1911,6 +1940,44 @@ impl Converter<'_> {
                 .collect::<Vec<_>>()
                 .join(", "),
         )
+    }
+
+    /// The values of a string list constant's array literal, as Rust text in the literal's
+    /// order, or `None` with a problem recorded (P2R-820). The first element has no key.
+    fn string_values(&mut self, array: &Array<'_>) -> Option<String> {
+        let mut values = Vec::new();
+        for element in array.elements.iter() {
+            let ArrayElement::Value(value) = element else {
+                self.refuse(
+                    element,
+                    "a string list constant needs a string literal without a key on every element (P2R-820)",
+                );
+                return None;
+            };
+            let Expression::Literal(Literal::String(literal)) = value.value else {
+                self.refuse(
+                    element,
+                    "a string list constant needs a string literal without a key on every element (P2R-820)",
+                );
+                return None;
+            };
+            let text = self.string_literal(literal)?;
+            values.push(printer::expr(&RExpr::Str(text), false));
+        }
+        Some(values.join(", "))
+    }
+
+    /// The Rust path of the string list constant that `access` reads, or `None` (P2R-820).
+    pub(super) fn list_constant(&self, access: &ClassConstantAccess<'_>) -> Option<String> {
+        let ClassLikeConstantSelector::Identifier(name) = &access.constant else {
+            return None;
+        };
+        let key = self.class_key(access.class)?;
+        let class = self.classes.iter().find(|c| c.key == key)?;
+        let constant = class.constants.iter().find(|c| c.php_name == name.value)?;
+        constant
+            .list
+            .then(|| format!("{}::{}", class.rust_name, constant.rust_name))
     }
 
     /// The Rust path of the string map constant that `access` reads, or `None` (P2R-281).

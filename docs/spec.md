@@ -6648,6 +6648,51 @@ a copy of the site demo app with probe middleware under `php -S` on PHP
   The header `X-Powered-By` that `php -S` adds after the answer is built,
   which a `remove` does not reach, is not compared (P2R-610).
 
+## 74. A site's middleware that answers itself (ADR 0018, slice 3)
+
+A middleware that a site prepends may answer before the rest of the
+pipeline runs: it reads the request's host, path and query, and gives a
+redirect or a bare status. Measured on the site demo app's `CanonicalHost`
+under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
+
+- **P2R-740** In a site's middleware (P2R-733), on its request parameter
+  `$r`, these MUST convert as Symfony 7.4 reads them, with the trusted
+  proxies of P2R-732 in an appended class and without them in a
+  prepended one: `$r->query->has(<string>)`, whether the query string,
+  read as PHP's `parse_str` reads it into `$_GET`, holds the key;
+  `$r->headers->get('<name>')`, the first value of the header as sent, or
+  `null`; `$r->getHost()`, the host of P2R-732, where a host that P2R-712
+  refuses throws, which Laravel answers 400 with the body of P2R-724
+  (`Bad request.` as JSON); `$r->getPathInfo()`, the path as sent, without
+  `/index.php` (P2R-707) and without decoding; `$r->getQueryString()`, the
+  query string as `normalizeQueryString` writes it (P2R-723), or `null`
+  when that is empty; and `$r->getRequestUri()`, the request target as
+  sent, its query included. Any other read stops by P2R-713.
+- **P2R-741** `$r->headers->get('<name>') ?? <string>` MUST convert to the
+  header's value, or the right side when the header is not sent.
+- **P2R-742** In such a middleware, `response('', <status>)` and
+  `response('', status: <status>)`, with a literal status of 200 to 599,
+  MUST convert to an answer of that status with an empty body,
+  `Cache-Control: no-cache, private` and `Content-Type: text/html;
+  charset=UTF-8`, the type PHP adds itself because Laravel does not
+  prepare an answer that a global middleware gives; and `new
+  RedirectResponse(<string>, <status>)`, with `RedirectResponse` naming
+  `Symfony\Component\HttpFoundation\RedirectResponse` and a literal status
+  of 301, 302, 303, 307 or 308, MUST convert to an answer of that status
+  with `Location` of the string, `Content-Type: text/html; charset=utf-8`,
+  no `Cache-Control`, and the body of P2R-725 for the string escaped as
+  `htmlspecialchars` with `ENT_QUOTES` escapes it. Any other form of
+  either MUST stop with `a middleware answers only with response('',
+  <status>) or new RedirectResponse(<url>, <status>) (P2R-742)`.
+- **P2R-743** `in_array(<string>, self::<NAME>, strict: true)` (also with
+  `true` as the third positional argument), where `<NAME>` is a class
+  constant that is a list of string literals (P2R-820), MUST convert to
+  whether the list holds the string.
+- **P2R-744** `filter_var(<string>, FILTER_VALIDATE_IP) !== false` and
+  `=== false` MUST convert to whether the string is, or is not, an IPv4
+  or IPv6 address as `filter_var` reads it (P2R-732); any other use of
+  `filter_var` stops by P2R-48.
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems

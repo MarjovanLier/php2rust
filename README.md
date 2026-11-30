@@ -310,6 +310,10 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   PHP 8.4 syntax, and it converts for PHP 8.3 too. A type that names such an interface
   (`?GenderInterface $gender`) takes the Rust type of the one class or enum that
   implements it (`Option<Gender>`); a Rust caller can pass only that type.
+- a `mixed` parameter of a static method, typed by the join of the arguments that the
+  input's own calls pass (an offset or value of an `ArrayAccess` method passes its K or
+  V); `return (string) $v;` as the first statement under `if (is_scalar($v))` converts
+  as the first arm of `is_scalar($v) ? (string) $v : ..` does.
 - declared union types (`int|string $id`, `bool|array{...}|string|null`): each becomes
   a generated enum with one variant per member (`IntOrString { Int(i64), String(String)
   }`), values go into it as `IntOrString::Int(5)`, and `is_scalar()`, `gettype()` and

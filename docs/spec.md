@@ -6435,19 +6435,16 @@ on each version apart from those P2R-712 already lists.
   Laravel 13 runs it, with the session config Laravel gives when the app
   has no `config/session.php`: the database driver on the table
   `sessions` that the app's migrations make, a lifetime of 120 minutes,
-  and the cookie `<slug>_session`, where `<slug>` is `APP_NAME` (or
-  `laravel` when it is not set) as `Str::slug(.., '_')` writes it; an
-  `APP_NAME` outside ASCII letters, digits, spaces, `-` and `_`, or one
-  of `true`, `false`, `empty` and `null` in any letter case, which
-  Laravel's `env()` reads as another value, MUST end
-  the server at start with exit code 1 and one line, as an `APP_KEY` MUST
-  that is missing or does not give 32 bytes (after `base64:`, decoded),
-  and as any variable that Laravel's session config reads MUST when it is
-  set (`SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_EXPIRE_ON_CLOSE`,
-  `SESSION_ENCRYPT`, `SESSION_CONNECTION`, `SESSION_TABLE`,
-  `SESSION_STORE`, `SESSION_COOKIE`, `SESSION_PATH`, `SESSION_DOMAIN`,
-  `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` and
-  `SESSION_PARTITIONED_COOKIE`). In order:
+  and the cookie that `session.cookie` names, which Laravel 13.44.1's own
+  `config/session.php` writes as `Str::snake(APP_NAME) . '_session'` (or
+  `laravel_session` when it is not set), evaluated by P2R-751 (an earlier
+  text said `Str::slug(.., '_')`, which differs for a name with `-` or
+  capitals); an `APP_NAME` outside ASCII letters, digits, spaces, `-` and
+  `_`, or one of `true`, `false`, `empty` and `null` in any letter case,
+  which Laravel's `env()` reads as another value, MUST end the server at
+  start with exit code 1 and one line, as an `APP_KEY` MUST that is
+  missing or does not give 32 bytes (after `base64:`, decoded), and as a
+  session or app value outside P2R-752 MUST. In order:
   - every cookie of the request is decrypted as `EncryptCookies` does:
     Laravel's `Encrypter` payload (the base64 of a JSON object with `iv`,
     `value`, `mac` and `tag`), AES-256-CBC under the key of `APP_KEY`
@@ -6708,6 +6705,56 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   (`.` or an interpolated string) MUST convert to an owned `String`, and
   then the other arm, lent as P2R-180 lends it, is copied with
   `.to_owned()`; the `if` is an owned `String`, not a `&str`.
+
+## 75. Laravel's own config files in a site (ADR 0018, decision 11)
+
+A site keeps Laravel's own config files, often changed in a few keys: one
+measured site names its session cookie `Str::slug(APP_NAME) . '-session'`
+where Laravel's copy writes `Str::snake(..) . '_session'`. The converted
+server therefore reads the keys it uses from the site's files. Measured on
+the site demo app under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
+
+- **P2R-750** In a site app, a config file named as one of Laravel's own
+  (P2R-702) MUST be read, not stopped, when it is, after the opening tag,
+  `use` statements and an optional `declare(strict_types=1);`, the one
+  statement `return [..];`, and every value in it, at any depth, is one of:
+  a literal (string, integer, `true`, `false`, `null`); an array of such
+  values with literal or constant keys; `env('<NAME>')` or `env('<NAME>',
+  <value>)`; a `(string)`, `(int)` or `(bool)` cast of a value; two values
+  joined with `.`; `Str::slug(<value>)` or `Str::slug(<value>, '<sep>')`;
+  `Str::snake(<value>)`; `storage_path`, `database_path`, `public_path`,
+  `base_path` or `resource_path` of a string literal or of nothing;
+  `explode('<sep>', <value>)`; `array_filter(<value>)`;
+  `extension_loaded('<name>') ? <value> : <value>`; `parse_url(<value>,
+  PHP_URL_HOST)`; `PHP_VERSION_ID >= <int> ? <value> : <value>`; a class
+  constant or `<Class>::class`. The first value outside these forms MUST
+  stop with `this config value is outside the forms the tool reads in
+  Laravel's config files (P2R-750)`. An API app keeps the stop of P2R-702.
+- **P2R-751** The converted site MUST evaluate, at start and as PHP does,
+  `app.name`, `app.env`, `app.debug`, `app.key`, `app.cipher`,
+  `app.previous_keys` and every key of `session`, where `config/app.php`
+  and `config/session.php` exist, and Laravel's own copies of those files
+  (`vendor/laravel/framework/config`) where they do not. Such a key MUST
+  hold a literal, `env()`, a cast, `.`, `Str::slug`, `Str::snake`,
+  `explode`, `array_filter` or a list of literals, or stop with `config
+  key <file>.<key> is outside the forms the converted site evaluates
+  (P2R-751)`. `env()` reads as P2R-716 reads it; `Str::slug` and
+  `Str::snake` give what Laravel 13 gives for text of ASCII letters,
+  digits, spaces, `-` and `_`, and a value with any other byte ends the
+  server at start with exit code 1 and one line.
+- **P2R-752** At start the server MUST end with exit code 1 and the line
+  `config <file>.<key> gives <value>, which a converted site does not
+  serve (P2R-752)` unless: `app.cipher` is `AES-256-CBC`;
+  `app.previous_keys` is empty; `app.debug` is false; `session.driver` is
+  `database`, `lifetime` 120, `expire_on_close`, `encrypt` and
+  `partitioned` false, `connection` and `store` null, `table` `sessions`,
+  `lottery` `[2, 100]`, `path` `/`, `domain` and `secure` null,
+  `http_only` true and `same_site` `lax`; and `session.cookie` is a
+  non-empty string of ASCII letters, digits, `-` and `_`. The session
+  cookie then takes the name `session.cookie` gives, `app.name` is the
+  name of P2R-723, and `app()->isProduction()` (P2R-734) reads `app.env`.
+  P2R-723's refusal of a set `SESSION_*` variable is replaced by this
+  check, which reads them through the file.
 
 ## Spec checklist
 

@@ -5402,7 +5402,15 @@ and whitespace do not matter and anything else is a stop.
   `env('<NAME>')` or `env('<NAME>', <value>)` with one of these as its
   default. A trailing comma is allowed. The first token outside this form
   MUST stop the conversion with `a config file is read only as an array of
-  literals and env() calls (P2R-702)`.
+  literals and env() calls (P2R-702)`. A config file named as one of
+  Laravel 13's own (`app`, `auth`, `broadcasting`, `cache`, `concurrency`,
+  `cors`, `database`, `filesystems`, `hashing`, `images`, `logging`,
+  `mail`, `queue`, `services`, `session` and `view`) changes what Laravel
+  itself does, which the converted server does not read, so it MUST stop
+  at `1:1` with `Laravel reads config/<name>.php itself, which a converted
+  app does not read yet (P2R-702)`; and an app that holds a file `.env`
+  MUST stop with `<path>/.env: Laravel reads .env, which a converted app
+  does not read; give its values in the environment (P2R-702)`.
 - **P2R-703** `public/index.php` MUST be, after the opening tag, an optional
   `declare(strict_types=1);`, `use` statements as in P2R-701, and the four
   statements `define('LARAVEL_START', microtime(true));`, `require __DIR__ .
@@ -5624,9 +5632,10 @@ and whitespace do not matter and anything else is a stop.
   the SQLite file that the variable `DB_DATABASE` names (P2R-705), listens
   on the address that its one argument gives, and answers one connection
   at a time, one request on each, with `Connection: close`. A missing
-  argument or variable, an address it cannot listen on or a database it
-  cannot open MUST end it with exit code 1 and one line on stderr. The
-  module `php2rust::http` MUST answer a request as Laravel 13 does, in
+  argument or variable, an address it cannot listen on, a database it
+  cannot open or a file `.env` in its working directory, which Laravel
+  would read (P2R-702), MUST end it with exit code 1 and one line on
+  stderr. The module `php2rust::http` MUST answer a request as Laravel 13 does, in
   this order, measured on a copy of the demo app under `php -S` on PHP 8.3
   to 8.5 on 29 Nov 2026:
   - a `Host` header that Symfony's `getHost()` refuses answers 400 with
@@ -6561,8 +6570,11 @@ a copy of the site demo app with probe middleware under `php -S` on PHP
   where `$<m>` is the closure's parameter and `<class>` a name that
   resolves through the `use` statements or starts with `\`; each class
   appears once. Any other token there MUST stop with the message of
-  P2R-701. A class that is no class of the app MUST stop at its name with
-  `a middleware converts only as a class of the app (P2R-730)`.
+  P2R-701. Once the rest of the app converts, a class that is no class of
+  the app, or one whose `handle()` P2R-733 does not admit (a class with a
+  property, or a `handle()` that throws), MUST stop at its name there with
+  `a middleware converts only as a class of the app in the form of
+  P2R-733 (P2R-730)`.
 - **P2R-731** The module `php2rust::web` MUST run a request through
   Laravel 13's global pipeline: the prepended classes, in their order, the
   first outermost; then the refused `Host` of P2R-722, the preflight, the
@@ -6601,7 +6613,10 @@ a copy of the site demo app with probe middleware under `php -S` on PHP
   `implements`, whose `public function handle(Request $request, Closure
   $next): Response` (`Request` naming `Illuminate\Http\Request`,
   `Response` naming `Symfony\Component\HttpFoundation\Response`) does not
-  throw. The answer type converts to `php2rust::http::Response`, and
+  throw, and whose docblock types the parameter `@param Closure(Request):
+  Response $next`, as Laravel's own stub does; without it Mago types the
+  answer of `$next` as `mixed` and reports its own problems. The answer
+  type converts to `php2rust::http::Response`, and
   `$next` to the rest of the pipeline, which converts only as the call
   `$next($request)` of the method's own request parameter, whose value is
   the answer of the rest of the pipeline. Any other use of `$next` MUST

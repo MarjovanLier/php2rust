@@ -6690,8 +6690,11 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
 - **P2R-743** `in_array(<string>, self::<NAME>, strict: true)` (also with
   `true` as the third positional argument), where `<NAME>` is a class
   constant that is a list of string literals (P2R-820), MUST convert to
-  whether the list holds the string.
-- **P2R-744** `filter_var(<string>, FILTER_VALIDATE_IP) !== false` and
+  whether the list holds the string, in any code, not only a middleware.
+  A needle of another type MUST stop with `in_array() on a list constant
+  converts only a string needle (P2R-743)`.
+- **P2R-744** In such a middleware, `filter_var(<string>,
+  FILTER_VALIDATE_IP) !== false` and
   `=== false` MUST convert to whether the string is, or is not, an IPv4
   or IPv6 address as `filter_var` reads it (P2R-732); any other use of
   `filter_var` stops by P2R-48.

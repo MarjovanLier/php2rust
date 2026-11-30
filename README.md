@@ -307,7 +307,9 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   from its `value` or `name`. An interface may extend `ArrayAccess` with
   `@extends ArrayAccess<K, V>`, whose methods stay plain methods of the class, and
   `#[Override]` on a method of an interface is left out. A property of an interface is
-  PHP 8.4 syntax, and it converts for PHP 8.3 too.
+  PHP 8.4 syntax, and it converts for PHP 8.3 too. A type that names such an interface
+  (`?GenderInterface $gender`) takes the Rust type of the one class or enum that
+  implements it (`Option<Gender>`); a Rust caller can pass only that type.
 - declared union types (`int|string $id`, `bool|array{...}|string|null`): each becomes
   a generated enum with one variant per member (`IntOrString { Int(i64), String(String)
   }`), values go into it as `IntOrString::Int(5)`, and `is_scalar()`, `gettype()` and

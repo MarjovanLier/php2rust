@@ -6548,6 +6548,79 @@ PHP serves the maintenance page: a known difference (P2R-60). The time of
 P2R-726 and the random ids, tokens and IVs of P2R-723 differ between runs
 on both sides, so the harness compares them by shape (P2R-611).
 
+## 73. Global middleware of a site (ADR 0018, slice 2)
+
+A site's `bootstrap/app.php` may trust the proxies in front of it and add
+middleware before and after Laravel's own global middleware. Measured on
+a copy of the site demo app with probe middleware under `php -S` on PHP
+8.5 on 30 Nov 2026, and on the site demo app on PHP 8.3 to 8.6.
+
+- **P2R-730** In a site app, the body of `withMiddleware` (P2R-720) MAY
+  hold, in any order, the statements `$<m>->trustProxies(at: '*');`,
+  `$<m>->prepend(<class>::class);` and `$<m>->append(<class>::class);`,
+  where `$<m>` is the closure's parameter and `<class>` a name that
+  resolves through the `use` statements or starts with `\`; each class
+  appears once. Any other token there MUST stop with the message of
+  P2R-701. A class that is no class of the app MUST stop at its name with
+  `a middleware converts only as a class of the app (P2R-730)`.
+- **P2R-731** The module `php2rust::web` MUST run a request through
+  Laravel 13's global pipeline: the prepended classes, in their order, the
+  first outermost; then the refused `Host` of P2R-722, the preflight, the
+  400 of a path that is not UTF-8 and the 413 of P2R-722, each answering
+  without running what follows; then the appended classes, in their
+  order, the first outermost; then the router of P2R-722 and the routes.
+  So an answer a prepended class gives itself carries no CORS header and
+  passes no appended class, and the 404, 405, `OPTIONS` 200, the health
+  page, a route's answer and the 419 pass every appended class; the CORS
+  headers of P2R-707 are added to the answer of the appended classes.
+- **P2R-732** With `trustProxies(at: '*')`, from Laravel's
+  `TrustProxies` on (in the appended classes and the routes, not in the
+  prepended ones), the request MUST read these headers as Symfony 7.4
+  reads them when every proxy is trusted: the scheme is `https` when the
+  first value of `X-Forwarded-Proto`, split by `,` and trimmed, is
+  `https`, `on`, `ssl` or `1` in any letter case, as `isSecure()` reads
+  it, and `http` otherwise; the host is the first value of
+  `X-Forwarded-Host`, else the `Host` header, and P2R-712's refusal
+  applies to it; the port is the first value of `X-Forwarded-Port`, else
+  the port after the forwarded host's last `:`, else the scheme's default
+  when a forwarded host is given, else the `Host` header's port, else
+  the scheme's default, each read as PHP's `(int)` reads it (`abc` is 0);
+  the client's address is the leftmost value of `X-Forwarded-For`, with a
+  `:<port>` after an IPv4 address and the brackets and port of an IPv6
+  address dropped, that is an IPv4 or IPv6 address as `filter_var` reads
+  it, else the peer's address; and the prefix is the first value of
+  `X-Forwarded-Prefix` without its trailing `/`. Then the full URL of
+  P2R-723 uses that scheme, host and port (a port that is the scheme's
+  default is left out) and puts the prefix before the path, the
+  session's `ip_address` is that client address, and for `https` each
+  cookie of P2R-723 gains `; secure` after `path=/`. The prefix changes
+  no route and no `Location`.
+- **P2R-733** In a site app, a class that P2R-730 prepends or appends MUST
+  convert through the class converter, not by P2R-717: a class of the app
+  that is `final` or has no modifier, has no attribute, no parent and no
+  `implements`, whose `public function handle(Request $request, Closure
+  $next): Response` (`Request` naming `Illuminate\Http\Request`,
+  `Response` naming `Symfony\Component\HttpFoundation\Response`) does not
+  throw. The answer type converts to `php2rust::http::Response`, and
+  `$next` to the rest of the pipeline, which converts only as the call
+  `$next($request)` of the method's own request parameter, whose value is
+  the answer of the rest of the pipeline. Any other use of `$next` MUST
+  stop with `$next converts only as $next($request) (P2R-733)`, and a
+  class outside this form MUST stop at its name with `a middleware of a
+  site converts only as a final class with handle(Request $request,
+  Closure $next): Response (P2R-733)`.
+- **P2R-734** On an answer `$r` in such a class, these MUST convert as
+  Symfony's `ResponseHeaderBag` does them: `$r->headers->set('<name>',
+  <value>);` with `<name>` of ASCII letters, digits and `-` and `<value>`
+  a string, which replaces a header of that name in any letter case in
+  its place or adds it last; and `$r->headers->remove('<name>');`, which
+  removes it. `app()->isProduction()` MUST convert to whether `APP_ENV`
+  is `production`, as Laravel's default config reads it (`production`
+  when the variable is not set).
+
+  The header `X-Powered-By` that `php -S` adds after the answer is built,
+  which a `remove` does not reach, is not compared (P2R-610).
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems

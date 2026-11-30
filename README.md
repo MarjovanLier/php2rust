@@ -46,6 +46,16 @@ server `app`, which serves the app with hyper 1.13.0, hyper-util 0.1.21, http-bo
 0.1.5 and tokio 1.54.1 as `php -S` would: `DB_DATABASE=<sqlite file> app <address>`,
 on the database that `php artisan migrate` made (P2R-712).
 
+An app whose `bootstrap/app.php` routes `web:` is a site app (ADR 0018, P2R-720 to
+P2R-727). php2rust reads its `routes/web.php` (redirects and `410` closures so far) and
+`routes/console.php`, and compiles the Blade views of Laravel and Symfony that its error
+pages and its `/up` health page come from, out of the app's `vendor/`. The server runs each
+route through Laravel's `web` group: it encrypts and decrypts the cookies as Laravel's
+`Encrypter` does, with aes 0.8.4, cbc 0.1.2, hmac 0.12.1, sha1 0.10.7, sha2 0.10.9,
+base64 0.22.1 and getrandom 0.3.4, keeps the session in the `sessions` table, and answers
+a forged write with 419. Start it from the app's directory with `APP_KEY` set:
+`DB_DATABASE=<sqlite file> APP_KEY=<key> app <address>`.
+
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
 behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all
 four. php2rust analyses the input once per version and writes Rust only when every version
@@ -734,7 +744,11 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   U+FFFD in place of each byte that does not decode, so a multipart boundary with such a
   byte does not match.
 - A request with a body over 8 MiB to a converted Laravel app, on PHP 8.6: `php -S`
-  answers 413 with its own HTML page, the Rust with Laravel's JSON 413 of PHP 8.3 to 8.5.
+  answers 413 with its own HTML page, the Rust with Laravel's 413 of PHP 8.3 to 8.5.
+- A request to a converted Laravel site while `storage/framework/maintenance.php` exists:
+  PHP serves the maintenance page, the converted server ends with exit code 1.
+- A request with `Expect: 100-continue` to a converted Laravel app: hyper sends the interim
+  answer `100 Continue` before it reads the body, `php -S` sends none.
 - A request that `php -S` and hyper parse apart: hyper answers 400 for `<`, a backtick,
   DEL, a tab or a raw byte above `7F` in the path, `"` or such a byte in the query, a
   target without a leading `/` and `http:///x`, some of which `php -S` passes to
@@ -793,8 +807,15 @@ A fixture with `"laravel": true` runs its PHP side on the real Laravel and larav
 that `tests/differential/laravel/composer.lock` pins. Install them once; without them the
 harness skips those fixtures and says so:
 
+An `e2e` fixture with `app` in place of `subject` sends HTTP requests to a whole app in
+`tests/differential/apps/` (P2R-610, P2R-611): `demo` is a JSON API, `site` a
+server-rendered site. Each has its own `composer.lock`; install it once in each app's
+directory, as for the Laravel fixtures.
+
 ```sh
 composer install --working-dir tests/differential/laravel
+composer install --working-dir tests/differential/apps/demo
+composer install --working-dir tests/differential/apps/site
 cargo test --test differential                          # every tier
 PHP2RUST_FIXTURE=p2r-410 cargo test --test differential  # the fixtures whose name holds p2r-410
 ```

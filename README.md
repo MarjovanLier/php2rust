@@ -54,7 +54,11 @@ route through Laravel's `web` group: it encrypts and decrypts the cookies as Lar
 `Encrypter` does, with aes 0.8.4, cbc 0.1.2, hmac 0.12.1, sha1 0.10.7, sha2 0.10.9,
 base64 0.22.1 and getrandom 0.3.4, keeps the session in the `sessions` table, and answers
 a forged write with 419. Start it from the app's directory with `APP_KEY` set:
-`DB_DATABASE=<sqlite file> APP_KEY=<key> app <address>`.
+`DB_DATABASE=<sqlite file> APP_KEY=<key> app <address>`. A site's `bootstrap/app.php` may
+trust its proxies (`trustProxies(at: '*')`), which makes the server read the
+`X-Forwarded-*` headers as Symfony does, and prepend or append its own middleware, which
+convert as ordinary classes whose `handle()` takes the rest of the pipeline as `$next`
+(P2R-730 to P2R-734).
 
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
 behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all

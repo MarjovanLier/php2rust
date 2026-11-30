@@ -1934,7 +1934,7 @@ converts those forms.
   arm or a condition that is itself a `?:`, with or without parentheses,
   because Mago reads an unparenthesized nested `?:` from the left where PHP
   rejects it; an arm that assigns, `++` or `--`; a string arm of any other
-  form, such as a call, a joined string, `??` on a call, or a property read,
+  form, such as a call, `??` on a call, or a property read,
   list element or shape element on a call or `new`, because Rust drops that
   string at the
   end of the arm; an `if` of lists, or of strings or lists that may be null
@@ -1942,6 +1942,8 @@ converts those forms.
   be null where the type is not nullable (P2R-106). A check against null
   narrows inside an arm only in the forms of P2R-205, so
   `$x !== null ? $x + 1 : 0` gives `if let Some(x) = x { x + 1 } else { 0 }`.
+  A joined string arm converts by P2R-746, and a nullable string
+  condition by P2R-745.
 - **P2R-181** A function, method or static method MAY change a parameter of
   type `string` or `list<T>` by an assignment, `.=` or an append: the body
   MUST then start with one copy line per such parameter, in parameter
@@ -6184,11 +6186,12 @@ Version 4 of `SouthAfricanIDValidator` tries each century in turn:
   literal without a key, and whose declared type is `array` or none, MUST
   convert to `pub const NAME: [&str; N] = ["a", "b", ..];`, with `N` the
   number of elements and each value the PHP string value of its literal
-  (P2R-49). Its uses MUST be the list of a `foreach` only (P2R-41): the
+  (P2R-49). Its uses MUST be the list of a `foreach` (P2R-41) or of a
+  strict `in_array` (P2R-743) only: the
   loop iterates `C::NAME.map(String::from)`, so each value is an owned
   `String`, and a key counts from 0 as for any list (P2R-34). Every other
   use stops (a read by index, a value passed, returned or stored,
-  `count`, `in_array`), as does a list whose first element has no key and
+  `count`), as does a list whose first element has no key and
   a later element has a key or another form (another literal type, an
   expression, heredoc or nowdoc). An array whose first element has a key
   follows P2R-281, and an empty array stops by P2R-281.
@@ -6671,8 +6674,8 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
 - **P2R-741** `$r->headers->get('<name>') ?? <string>` MUST convert to the
   header's value, or the right side when the header is not sent.
 - **P2R-742** In such a middleware, `response('', <status>)` and
-  `response('', status: <status>)`, with a literal status of 200 to 599,
-  MUST convert to an answer of that status with an empty body,
+  `response('', status: <status>)`, with a literal status of 200 to 599
+  other than 204 and 304 (not measured; they stop), MUST convert to an answer of that status with an empty body,
   `Cache-Control: no-cache, private` and `Content-Type: text/html;
   charset=UTF-8`, the type PHP adds itself because Laravel does not
   prepare an answer that a global middleware gives; and `new
@@ -6692,6 +6695,16 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   `=== false` MUST convert to whether the string is, or is not, an IPv4
   or IPv6 address as `filter_var` reads it (P2R-732); any other use of
   `filter_var` stops by P2R-48.
+- **P2R-745** `$v ? <a> : <b>`, where `$v` is a variable of type
+  `?string` that the first arm reads, MUST convert to `if let Some(v) =
+  v.as_deref() && !v.is_empty() && v != "0" { a } else { b }`: PHP's
+  truthiness of a string that may be null, where `null`, `""` and `"0"`
+  are false, with `$v` read as a `string` in the first arm. Any other
+  condition that may be null still stops (P2R-106).
+- **P2R-746** In a `?:` of strings (P2R-180), an arm that joins strings
+  (`.` or an interpolated string) MUST convert to an owned `String`, and
+  then the other arm, lent as P2R-180 lends it, is copied with
+  `.to_owned()`; the `if` is an owned `String`, not a `&str`.
 
 ## Spec checklist
 

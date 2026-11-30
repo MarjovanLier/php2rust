@@ -156,8 +156,21 @@ impl Converter<'_> {
         if let Some(attributes) = declaration.attribute_lists.first() {
             self.refuse(attributes, "attributes are not supported (P2R-07)");
         }
+        let keys = declaration
+            .implements
+            .as_ref()
+            .map(|implements| self.implemented(implements))
+            .unwrap_or_default();
         if let Some(implements) = &declaration.implements {
-            match self.input_interfaces(&self.implemented(implements)) {
+            match self.input_interfaces(&keys) {
+                Some(Ok(interfaces))
+                    if interfaces.iter().any(|&i| self.interfaces[i].array_access) =>
+                {
+                    self.refuse(
+                        implements,
+                        "an enum cannot implement an interface that extends ArrayAccess (P2R-851)",
+                    );
+                }
                 Some(Ok(_)) => {}
                 Some(Err(message)) => self.refuse(implements, message),
                 None => self.refuse(
@@ -186,7 +199,10 @@ impl Converter<'_> {
                 ClassLikeMember::EnumCase(case) => case,
                 // Section 16 converts methods and constants (P2R-155, P2R-156).
                 ClassLikeMember::Method(method) => {
-                    self.method_shape(method, false);
+                    // A method of one of its interfaces may carry `#[Override]` (P2R-852).
+                    let overrides =
+                        self.interface_method(&keys, &method.name.value.to_ascii_lowercase());
+                    self.method_shape(method, overrides);
                     // PHP rejects a constructor in an enum, and Mago does not report it.
                     if method.name.value.eq_ignore_ascii_case(b"__construct") {
                         self.refuse(
@@ -539,8 +555,8 @@ impl Converter<'_> {
         };
         self.check_missing(&declaration.name, &declaration.members, class);
         let mut methods = Vec::new();
-        let mut traits: Vec<Vec<Vec<String>>> =
-            vec![Vec::new(); self.classes[class].interfaces.len()];
+        // The getters of the interfaces' properties come first (P2R-850).
+        let mut traits = self.property_getters(&declaration.name, class);
         for member in declaration.members.iter() {
             let ClassLikeMember::Method(method) = member else {
                 continue;
@@ -560,6 +576,28 @@ impl Converter<'_> {
             }
         }
         (methods, traits)
+    }
+
+    /// The body of the getter of the interface property `php` of type `ty` on the enum
+    /// `key`: its `value` or `name` helper, which the output then holds, or `None` for a
+    /// property the enum cannot give (P2R-850).
+    pub(super) fn enum_getter(&mut self, key: &[u8], php: &[u8], ty: &RustType) -> Option<String> {
+        let info = self.enums.iter_mut().find(|info| info.key == key)?;
+        match (php, &info.backing, ty) {
+            (b"value", Some(RustType::String), RustType::String) => {
+                info.used.value = true;
+                Some("self.value().to_string()".to_owned())
+            }
+            (b"value", Some(RustType::I64), RustType::I64) => {
+                info.used.value = true;
+                Some("self.value()".to_owned())
+            }
+            (b"name", _, RustType::String) => {
+                info.used.name = true;
+                Some("self.name().to_string()".to_owned())
+            }
+            _ => None,
+        }
     }
 
     /// The keys of the interfaces an `implements` list names (P2R-371).

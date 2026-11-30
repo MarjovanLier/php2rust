@@ -1,0 +1,5 @@
+input.php:7:5: an interface property converts only as public T $name { get; } (P2R-850)
+input.php:12:5: an interface property needs a type (P2R-850)
+input.php:17:5: an interface property converts only as public T $name { get; } (P2R-850)
+input.php:30:6: this class or enum does not give the property $title of the type its interface declares (P2R-850)
+input.php:35:22: this class or enum does not give the property $title of the type its interface declares (P2R-850)

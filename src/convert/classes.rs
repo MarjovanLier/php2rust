@@ -792,6 +792,11 @@ impl Converter<'_> {
         let array_access = self
             .class_index(declaration)
             .is_some_and(|index| self.classes[index].array_access.is_some());
+        let implemented = declaration
+            .implements
+            .as_ref()
+            .map(|implements| self.implemented(implements))
+            .unwrap_or_default();
         let mut constructors = 0;
         let mut hooks: Vec<Vec<u8>> = Vec::new();
         for member in declaration.members.iter() {
@@ -836,8 +841,12 @@ impl Converter<'_> {
                 }
                 continue;
             }
-            let overrides =
+            // A method of `ArrayAccess` or of an interface of the input may carry
+            // `#[Override]` (P2R-221, P2R-852).
+            let offset_method =
                 array_access && ARRAY_ACCESS_METHODS.contains(&lowercase(method).as_slice());
+            let overrides =
+                offset_method || self.interface_method(&implemented, &lowercase(method));
             self.method_shape(method, overrides);
             // PHP checks an override against the parent, which Mago does not always do.
             if data && self.laravel_data.has_method(method.name.value) {
@@ -845,7 +854,7 @@ impl Converter<'_> {
             }
             // PHP rejects a parameter that narrows the interface's mixed, and Mago does
             // not report it.
-            if overrides {
+            if offset_method {
                 let name = lowercase(method);
                 for (at, parameter) in method.parameter_list.parameters.iter().enumerate() {
                     let interface = at == 0 || (at == 1 && name == b"offsetset");
@@ -892,8 +901,13 @@ impl Converter<'_> {
             .collect();
         match self.input_interfaces(&keys) {
             Some(Ok(interfaces)) => {
+                // An interface that extends `ArrayAccess` brings its K and V (P2R-851).
+                let array_access = interfaces.iter().any(|&i| self.interfaces[i].array_access);
                 if let Some(index) = self.class_index(declaration) {
                     self.classes[index].interfaces = interfaces;
+                    if array_access {
+                        self.array_access_arguments(index, implements);
+                    }
                 }
                 return;
             }
@@ -910,9 +924,15 @@ impl Converter<'_> {
             );
             return;
         }
-        let Some(index) = self.class_index(declaration) else {
-            return;
-        };
+        if let Some(index) = self.class_index(declaration) {
+            self.array_access_arguments(index, implements);
+        }
+    }
+
+    /// Records the template arguments K and V of `ArrayAccess` that Mago gives the class at
+    /// `index`, from its own docblock or an interface's, when both have Rust types other
+    /// than float (P2R-220, P2R-851).
+    fn array_access_arguments(&mut self, index: usize, implements: &Implements<'_>) {
         let class = self.classes[index].key.clone();
         let arguments = self.codebase.get_class_like(&class).and_then(|meta| {
             let (_, found) = meta
@@ -982,13 +1002,8 @@ impl Converter<'_> {
     /// implements a method of `ArrayAccess` (P2R-221).
     pub(super) fn method_shape(&mut self, method: &Method<'_>, overrides: bool) {
         let form = MemberForm::of_method(method, self.analysed(method).resolved);
-        // PHP rejects a repeated `#[Override]`, and Mago does not report it.
-        let only_override = matches!(
-            form.attributes().collect::<Vec<_>>().as_slice(),
-            [attribute] if !attribute.arguments && attribute.name == b"override"
-        );
         if let Some(group) = form.attribute_groups.first()
-            && !(overrides && only_override)
+            && !(overrides && form.only_override())
         {
             self.refuse(group, "attributes are not supported (P2R-07)");
         }
@@ -1594,10 +1609,20 @@ impl Converter<'_> {
         let mut methods: Vec<MethodInfo> = Vec::new();
         // A `self::Case` default names this class or enum (P2R-168).
         let outer = std::mem::replace(&mut self.current_class, owner);
+        // An interface that extends `ArrayAccess` keeps its methods out of the trait
+        // (P2R-851).
+        let array_access = owner.is_none()
+            && self
+                .interfaces
+                .iter()
+                .any(|interface| interface.key == class && interface.array_access);
         for member in members.iter() {
             let ClassLikeMember::Method(method) = member else {
                 continue;
             };
+            if array_access && ARRAY_ACCESS_METHODS.contains(&lowercase(method).as_slice()) {
+                continue;
+            }
             // A hook is left out, or class_shape refuses its form (P2R-380).
             if is_constructor(method)
                 || method.name.value.starts_with(b"__")
@@ -2269,8 +2294,8 @@ impl Converter<'_> {
         }
         // A method an interface declares goes into that interface's trait (P2R-371).
         self.check_missing(&declaration.name, &declaration.members, index);
-        let mut traits: Vec<Vec<Vec<String>>> =
-            vec![Vec::new(); self.classes[index].interfaces.len()];
+        // The getters of the interfaces' properties come first (P2R-850).
+        let mut traits = self.property_getters(&declaration.name, index);
         for member in declaration.members.iter() {
             let ClassLikeMember::Method(method) = member else {
                 continue;
@@ -3528,7 +3553,7 @@ fn is_constructor(method: &Method<'_>) -> bool {
 }
 
 /// The methods of `ArrayAccess`, lowercase (P2R-220).
-const ARRAY_ACCESS_METHODS: [&[u8]; 4] =
+pub(super) const ARRAY_ACCESS_METHODS: [&[u8]; 4] =
     [b"offsetexists", b"offsetget", b"offsetset", b"offsetunset"];
 
 /// The lowercase name of `method`: PHP method names ignore letter case.

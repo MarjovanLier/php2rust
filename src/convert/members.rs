@@ -151,6 +151,15 @@ impl MemberForm {
             .flat_map(|group| group.attributes.iter())
     }
 
+    /// True for one `#[\Override]` without arguments and no other attribute; PHP rejects a
+    /// repeated one, and Mago does not report it (P2R-221).
+    pub(super) fn only_override(&self) -> bool {
+        matches!(
+            self.attributes().collect::<Vec<_>>().as_slice(),
+            [attribute] if !attribute.arguments && attribute.name == b"override"
+        )
+    }
+
     /// True for an attribute other than `#[\Override]`.
     pub(super) fn attributed_beyond_override(&self) -> bool {
         self.attributes()

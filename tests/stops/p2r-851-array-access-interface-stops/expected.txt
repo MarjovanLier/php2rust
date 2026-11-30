@@ -1,0 +1,4 @@
+input.php:5:22: an interface may extend ArrayAccess alone (P2R-851)
+input.php:16:5: attributes are not supported (P2R-07)
+input.php:20:6: Class `Keyed` does not implement the abstract method `offsetexists`. (unimplemented-abstract-method)
+input.php:20:20: an enum cannot implement an interface that extends ArrayAccess (P2R-851)

@@ -3,13 +3,14 @@
 
 use std::collections::HashSet;
 
+use heck::ToSnakeCase;
 use mago_syntax::cst::*;
 
-use super::classes::MethodInfo;
+use super::classes::{ARRAY_ACCESS_METHODS, MethodInfo};
 use super::control::emit;
 use super::members::{MemberForm, ModifierKind};
 use super::parameters::{DefaultValue, ParameterList};
-use super::{Converter, Mode, Signature};
+use super::{Converter, Mode, ParameterSignature, Signature};
 use crate::types::RustType;
 
 /// The methods that prelude traits give the output's types: `to_owned` and `clone_into` of
@@ -23,6 +24,13 @@ pub(super) struct InterfaceInfo {
     pub(super) key: Vec<u8>,
     pub(super) rust_name: String,
     pub(super) methods: Vec<MethodInfo>,
+    /// The lowercase names of its methods, known before any class or enum is checked
+    /// (P2R-852).
+    method_keys: Vec<Vec<u8>>,
+    /// True for an interface that extends `ArrayAccess` (P2R-851).
+    pub(super) array_access: bool,
+    /// Its properties, each a getter of its trait (P2R-850).
+    properties: Vec<ParameterSignature>,
 }
 
 impl Converter<'_> {
@@ -45,10 +53,29 @@ impl Converter<'_> {
             }
             let key = self.name_key(&declaration.name, declaration.name.value);
             self.type_names.traits.insert(rust_name.clone());
+            let array_access = declaration.extends.as_ref().is_some_and(|extends| {
+                let keys: Vec<Vec<u8>> = extends
+                    .types
+                    .iter()
+                    .map(|identifier| self.identifier_key(identifier))
+                    .collect();
+                keys == [b"arrayaccess".to_vec()]
+            });
+            let method_keys = declaration
+                .members
+                .iter()
+                .filter_map(|member| match member {
+                    ClassLikeMember::Method(method) => Some(method.name.value.to_ascii_lowercase()),
+                    _ => None,
+                })
+                .collect();
             self.interfaces.push(InterfaceInfo {
                 key,
                 rust_name,
                 methods: Vec::new(),
+                method_keys,
+                array_access,
+                properties: Vec::new(),
             });
         }
     }
@@ -106,33 +133,131 @@ impl Converter<'_> {
                     format!("{rust_name} is already the Rust name of an enum or class (P2R-370)"),
                 );
             }
-            self.interface_shape(declaration);
+            let array_access = self.interfaces[index].array_access;
+            self.interface_shape(declaration, array_access);
             let methods = self.method_infos(&key, &declaration.members, None, false, taken);
+            let mut properties: Vec<ParameterSignature> = Vec::new();
+            for member in declaration.members.iter() {
+                if let ClassLikeMember::Property(property) = member
+                    && let Some(property) = self.interface_property(&key, property)
+                {
+                    if methods
+                        .iter()
+                        .any(|m| m.signature.rust_name == property.rust_name)
+                        || properties.iter().any(|p| p.rust_name == property.rust_name)
+                    {
+                        self.refuse(
+                            member,
+                            format!("{} is already the Rust name of a method or property of this interface (P2R-850)", property.rust_name),
+                        );
+                        continue;
+                    }
+                    properties.push(property);
+                }
+            }
             self.interfaces[index].methods = methods;
+            self.interfaces[index].properties = properties;
         }
     }
 
-    /// Refuses what an interface of this slice may not hold (P2R-370).
-    fn interface_shape(&mut self, declaration: &Interface<'_>) {
+    /// A property `public T $name { get; }` of the interface `key`, with its type, or
+    /// `None` with a problem recorded (P2R-850).
+    fn interface_property(
+        &mut self,
+        key: &[u8],
+        property: &Property<'_>,
+    ) -> Option<ParameterSignature> {
+        const FORM: &str =
+            "an interface property converts only as public T $name { get; } (P2R-850)";
+        let Property::Hooked(hooked) = property else {
+            self.refuse(property, FORM);
+            return None;
+        };
+        let form = MemberForm::of_property(property, self.analysed(property).resolved);
+        if let Some(group) = form.attribute_groups.first() {
+            self.refuse(group, "attributes are not supported (P2R-07)");
+            return None;
+        }
+        let get_only = matches!(hooked.hook_list.hooks.as_slice(), [hook]
+            if hook.name.value.eq_ignore_ascii_case(b"get")
+                && hook.attribute_lists.is_empty()
+                && hook.modifiers.is_empty()
+                && hook.ampersand.is_none()
+                && hook.parameter_list.is_none()
+                && matches!(hook.body, PropertyHookBody::Abstract(_)));
+        let PropertyItem::Abstract(item) = &hooked.item else {
+            self.refuse(property, FORM);
+            return None;
+        };
+        if form.var.is_some() || !form.only(ModifierKind::Public) || !get_only {
+            self.refuse(property, FORM);
+            return None;
+        }
+        let Some(hint) = &hooked.hint else {
+            self.refuse(property, "an interface property needs a type (P2R-850)");
+            return None;
+        };
+        let php_name = &item.variable.name[1..];
+        let rust_name = self.rust_name(php_name, &item.variable)?;
+        let declared = self
+            .codebase
+            .get_property(key, item.variable.name)
+            .and_then(|p| p.type_metadata.as_ref())
+            .map(|t| &t.type_union);
+        let ty = self.declared_type(&item.variable, declared, Some(hint))?;
+        Some(ParameterSignature {
+            php_name: php_name.to_vec(),
+            rust_name,
+            snake: String::from_utf8_lossy(php_name).to_snake_case(),
+            ty,
+            mode: Mode::Shared,
+            default: None,
+        })
+    }
+
+    /// True when one of the input's interfaces that `keys` name declares a method of the
+    /// lowercase name `method` (P2R-852).
+    pub(super) fn interface_method(&self, keys: &[Vec<u8>], method: &[u8]) -> bool {
+        self.interfaces
+            .iter()
+            .filter(|interface| keys.contains(&interface.key))
+            .any(|interface| interface.method_keys.iter().any(|key| key == method))
+    }
+
+    /// Refuses what an interface of this slice may not hold (P2R-370, P2R-851).
+    fn interface_shape(&mut self, declaration: &Interface<'_>, array_access: bool) {
         if let Some(attributes) = declaration.attribute_lists.first() {
             self.refuse(attributes, "attributes are not supported (P2R-07)");
         }
-        if let Some(extends) = &declaration.extends {
+        if let Some(extends) = &declaration.extends
+            && !array_access
+        {
             self.refuse(
                 extends,
-                "an interface that extends another is not supported yet (P2R-370)",
+                "an interface may extend ArrayAccess alone (P2R-851)",
             );
         }
         for member in declaration.members.iter() {
-            let ClassLikeMember::Method(method) = member else {
-                self.refuse(
-                    member,
-                    "an interface may hold only methods; its constants and properties are not supported yet (P2R-370)",
-                );
-                continue;
+            let method = match member {
+                ClassLikeMember::Method(method) => method,
+                // Checked where its type is read (P2R-850).
+                ClassLikeMember::Property(_) => continue,
+                _ => {
+                    self.refuse(
+                        member,
+                        "an interface may hold only methods and properties; its constants are not supported yet (P2R-370)",
+                    );
+                    continue;
+                }
             };
             let form = MemberForm::of_method(method, self.analysed(method).resolved);
-            if let Some(group) = form.attribute_groups.first() {
+            // A method of `ArrayAccess` declared again may carry `#[Override]` (P2R-852).
+            let again = array_access
+                && ARRAY_ACCESS_METHODS
+                    .contains(&method.name.value.to_ascii_lowercase().as_slice());
+            if let Some(group) = form.attribute_groups.first()
+                && !(again && form.only_override())
+            {
                 self.refuse(group, "attributes are not supported (P2R-07)");
             }
             let rust_name = crate::names::rust_name(&String::from_utf8_lossy(method.name.value));
@@ -214,7 +339,8 @@ impl Converter<'_> {
         // A marker interface has no method whose receiver could differ.
         if implementers.contains(&true)
             && implementers.contains(&false)
-            && !self.interfaces[index].methods.is_empty()
+            && !(self.interfaces[index].methods.is_empty()
+                && self.interfaces[index].properties.is_empty())
         {
             self.refuse(
                 &declaration.name,
@@ -228,11 +354,22 @@ impl Converter<'_> {
         };
         let interface = &self.interfaces[index];
         let open = format!("pub trait {} {{", interface.rust_name);
-        if interface.methods.is_empty() {
+        if interface.methods.is_empty() && interface.properties.is_empty() {
             // rustfmt writes an empty trait on one line.
             return vec![format!("{open}}}")];
         }
         let mut lines = vec![open];
+        // A property is a getter, before the methods (P2R-850).
+        for property in &interface.properties {
+            lines.push(emit(
+                1,
+                format!(
+                    "fn {}({receiver}) -> {};",
+                    property.rust_name,
+                    property.ty.owned()
+                ),
+            ));
+        }
         for method in &interface.methods {
             let parameters: Vec<String> = std::iter::once(receiver.to_owned())
                 .chain(
@@ -341,6 +478,60 @@ impl Converter<'_> {
                 format!("this class or enum does not declare {method}(), a method of an interface it implements (P2R-371)"),
             );
         }
+    }
+
+    /// The getters of the properties of each interface of the class or enum at `class`, in
+    /// the order of its `implements` list, as the first lines of each trait impl: a class
+    /// reads its property of the same name and Rust type, an enum its `value` or `name`
+    /// helper (P2R-850).
+    pub(super) fn property_getters(
+        &mut self,
+        name: &LocalIdentifier<'_>,
+        class: usize,
+    ) -> Vec<Vec<Vec<String>>> {
+        let is_enum = self.classes[class].is_enum;
+        let receiver = if is_enum { "self" } else { "&self" };
+        let key = self.classes[class].key.clone();
+        let mut traits = Vec::new();
+        for interface in self.classes[class].interfaces.clone() {
+            let mut getters = Vec::new();
+            for property in self.interfaces[interface].properties.clone() {
+                let body = if is_enum {
+                    self.enum_getter(&key, &property.php_name, &property.ty)
+                } else {
+                    self.properties(class)
+                        .find(|field| {
+                            field.php_name == property.php_name && field.ty == property.ty
+                        })
+                        .map(|field| {
+                            let read = format!("self.{}", field.rust_name);
+                            if field.ty.is_copy() {
+                                read
+                            } else {
+                                format!("{read}.clone()")
+                            }
+                        })
+                };
+                let Some(body) = body else {
+                    self.refuse(
+                        name,
+                        format!(
+                            "this class or enum does not give the property ${} of the type its interface declares (P2R-850)",
+                            String::from_utf8_lossy(&property.php_name)
+                        ),
+                    );
+                    continue;
+                };
+                let open = format!(
+                    "fn {}({receiver}) -> {} {{",
+                    property.rust_name,
+                    property.ty.owned()
+                );
+                getters.push(vec![emit(1, open), emit(2, body), "    }".to_owned()]);
+            }
+            traits.push(getters);
+        }
+        traits
     }
 
     /// The `impl Trait for C` blocks of the class or enum at `class`, one per interface in

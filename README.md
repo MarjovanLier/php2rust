@@ -203,6 +203,9 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   (`$p->x`), method calls (`$p->m()`, also as a statement), `$this`, objects as
   parameters (`&C`) and return values, and lists of objects convert. An object is copied
   on assignment, as a string is, so no PHP code can tell that Rust holds two copies.
+  A readonly class may also declare typed properties without a default that its
+  constructor's body sets once each (`$this->isLegacy = $race?->isLegacy() === true;`):
+  `new` computes each value with a `let`, then builds the struct.
 - classes that are not readonly, which may also declare properties in their body with a
   type and a literal default (`public int $count = 0;`). Their properties can change:
   `$o->p = v`, `+=`, `-=`, `*=`, `.=`, `++`, `--` and `$o->p[] = v`, also through a
@@ -491,8 +494,8 @@ the others are findings of the Mago analyser. In short:
   `ArrayAccess`, uses a trait other than one of constants, implements `ArrayAccess` or
   uses a trait and comes after code outside functions (PHP declares it only when
   execution reaches it), or
-  holds a static property, a constructor with a body or a method whose name starts with
-  `__`. A declared property without a type or a literal default, or that is static,
+  holds a static property, a constructor with a body other than one that sets the
+  readonly class's own declared properties, or a method whose name starts with `__`. A declared property without a type or a literal default, or that is static,
   readonly or hooked. A nullable type that holds objects whose class changes them
   (`?Cell`, `?list<Cell>`), the type `parent` and `parent::`,
   a class that holds itself, a method named `clone` or `new`, a `final private` method,

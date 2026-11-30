@@ -195,6 +195,8 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
 - class and enum constants whose value is a literal or an enum case
   (`private const string TAG = 'x';` becomes `pub const TAG: &str = "x";`), read as
   `C::NAME`, `self::NAME` or `static::NAME`. Constant names become SCREAMING_SNAKE_CASE.
+  A list of string literals (`const array YEARS = ['19', '20'];`) becomes
+  `pub const YEARS: [&str; 2]`, which only a `foreach` reads, as owned strings.
 - readonly classes declared at the top level whose constructor only promotes typed
   properties (`public function __construct(public int $x) {}`): a `#[derive(Clone,
   Debug)]` struct with a `new` function and `&self` methods. `new C(...)`, property reads

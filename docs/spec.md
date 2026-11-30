@@ -6797,8 +6797,14 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   <expression> }}` writes `e(<expression>)`, except `{{ $slot }}` in a
   component, which writes the slot as it is; `{!! <expression> !!}` writes
   the expression; `{{-- .. --}}` writes nothing and leaves the text around
-  it; `@@` writes `@`; a word after `@` that Blade 13 does not compile is
-  text. A component view's first statement may be `@props([..])` of names
+  it; `@@<word>` writes `@<word>`; a word after `@` that Blade 13 does not
+  compile is text, as is any `@` after a letter, digit or `_`. `@if`,
+  `@elseif`, `@else`, `@unless`, `@isset`, `@foreach`, `@forelse` with
+  `@empty`, and their ends lower to the PHP blocks Blade compiles them to,
+  and `@php .. @endphp` and `@php(<expression>)` copy their PHP; each eats
+  the newline after it, except a directive without an argument that has
+  spaces after its name, which Blade keeps. A block left open, or ended by
+  the end of another kind, stops. A component view's first statement may be `@props([..])` of names
   and single-quoted string defaults, which eats the newline after it. A
   tag `<x-<name>>` .. `</x-<name>>` or `<x-<name> />` with attributes
   `name="text"` calls the view `components.<name>` with the text between

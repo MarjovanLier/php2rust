@@ -208,6 +208,8 @@ P2R-44 and the roadmap of section 10. Section 66 (a list constant of
 strings in a `foreach`) was written on 30 Nov 2026; it changes P2R-156
 and the roadmap of section 10. Section 67 (`?->` on a call, in a chain
 and on an enum) was written on 30 Nov 2026; it changes P2R-234 and the
+roadmap of section 10. Section 68 (a readonly property set in the
+constructor) was written on 30 Nov 2026; it changes P2R-130 and the
 roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
@@ -864,8 +866,9 @@ Each milestone gets its own requirements in this file when its work starts.
   calls, stopped 61 times, so the sections from 64 on convert what it
   adds, one form per section, with IDs from P2R-800: `strrev` (section
   64), the ordering of strings (section 65), a list constant of strings
-  in a `foreach` (section 66) and `?->` on a call, in a chain and on an
-  enum (section 67). Marjo decided on that day that a value typed by an interface of
+  in a `foreach` (section 66), `?->` on a call, in a chain and on an
+  enum (section 67), and a readonly property set in the constructor
+  (section 68). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -1152,8 +1155,9 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
     `implements` (other than the `ArrayAccess` of P2R-220 and the
     interfaces of P2R-371),
     `abstract`, a trait other than one of constants (P2R-280), a property that is not
-    promoted, a static property, a constructor parameter that is not
-    promoted, a constructor with a body, a constructor with a return type
+    promoted (other than those of P2R-840), a static property, a constructor
+    parameter that is not promoted, a constructor with a body (other than
+    that of P2R-840), a constructor with a return type
     or `static`, a modifier written twice or a second visibility on
     a class, method, promoted parameter or declared property (`final
     final`, `public public`), and a set visibility wider than the
@@ -6140,6 +6144,32 @@ it is null.
   link by link (`.and_then(..).map(..)`), each `?->` with its own `map`
   or `and_then`, so a null value skips every later link and its
   arguments, as in PHP. The other stops of P2R-234 apply.
+
+## 68. A readonly property set in the constructor (milestone 2, slice 56)
+
+Version 4 of `SouthAfricanIDValidator` derives a property from a
+constructor parameter: its readonly class declares `public bool
+$isLegacy;`, and the constructor's body is
+`$this->isLegacy = $raceIndicator?->isLegacy() === true;`. PHP runs the
+body after it stores the promoted parameters, and rejects a default on a
+readonly property.
+
+- **P2R-840** A readonly class (P2R-130) MAY declare properties in its
+  body, each with a type, no default, one visibility and an optional
+  `readonly`, when its constructor's body holds one statement
+  `$this->p = value;` for each of them, in any order, and nothing else.
+  Each such property MUST become a field after the promoted ones, in
+  source order, and `new` MUST compute each value in body order as
+  `let p = value;`, converted as a value returned with the property's
+  type (widened, wrapped and owned as P2R-25, P2R-102 and P2R-26 say),
+  then build the struct from the promoted parameters and these values. A
+  value reads the constructor's parameters as a method body does; it may
+  not read `$this`, because Rust has no struct yet. These stop the
+  conversion: such a property without a type, with a default, a hook,
+  `static`, `abstract` or an attribute; a property that the body does not
+  set or sets twice; a statement of another form in the body; a value
+  that reads `$this`; and a body in a class without such properties
+  (P2R-130).
 
 ## Spec checklist
 

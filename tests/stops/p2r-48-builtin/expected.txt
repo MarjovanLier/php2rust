@@ -1,1 +1,1 @@
-input.php:5:6: calls to strrev are not supported (P2R-48)
+input.php:5:6: calls to soundex are not supported (P2R-48)

@@ -33,10 +33,11 @@ pub(super) enum Helper {
     PhpDateFormat,
     PhpPregReplaceAround,
     PhpPregSplit,
+    PhpStrrev,
 }
 
 impl Helper {
-    const ALL: [Helper; 26] = [
+    const ALL: [Helper; 27] = [
         Helper::CtypeDigit,
         Helper::PhpInt,
         Helper::PhpOffset,
@@ -63,6 +64,7 @@ impl Helper {
         Helper::PhpDateFormat,
         Helper::PhpPregReplaceAround,
         Helper::PhpPregSplit,
+        Helper::PhpStrrev,
     ];
 
     fn name(self) -> &'static str {
@@ -93,6 +95,7 @@ impl Helper {
             Helper::PhpDateFormat => "php_date_format",
             Helper::PhpPregReplaceAround => "php_preg_replace_around",
             Helper::PhpPregSplit => "php_preg_split",
+            Helper::PhpStrrev => "php_strrev",
         }
     }
 
@@ -134,6 +137,7 @@ impl Helper {
             Helper::PhpDateFormat => PHP_DATE_FORMAT,
             Helper::PhpPregReplaceAround => PHP_PREG_REPLACE_AROUND,
             Helper::PhpPregSplit => PHP_PREG_SPLIT,
+            Helper::PhpStrrev => PHP_STRREV,
         }
     }
 
@@ -270,6 +274,13 @@ const PHP_LCFIRST: &str = r"fn php_lcfirst(text: &str) -> String {
         first.make_ascii_lowercase();
     }
     text
+}";
+
+/// `strrev()`, which reverses bytes: a reversed character of more than one byte is not
+/// UTF-8 and becomes U+FFFD (P2R-800).
+const PHP_STRREV: &str = r"fn php_strrev(text: &str) -> String {
+    let bytes: Vec<u8> = text.bytes().rev().collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }";
 
 /// `str_replace()`, which gives the subject unchanged for an empty search, where Rust's

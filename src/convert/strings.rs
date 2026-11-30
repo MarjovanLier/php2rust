@@ -271,15 +271,17 @@ impl Converter<'_> {
         Some((call, RustType::String))
     }
 
-    /// The name of the section 19 built-in function a call runs, when it runs one.
+    /// The name of the section 19 built-in function a call runs, when it runs one, or
+    /// `strrev` (P2R-800).
     pub(super) fn string_function_name(&self, call: &FunctionCall<'_>) -> Option<&'static str> {
-        const NAMES: [&str; 13] = [
+        const NAMES: [&str; 14] = [
             "trim",
             "ltrim",
             "rtrim",
             "ucfirst",
             "lcfirst",
             "ucwords",
+            "strrev",
             "strtolower",
             "strtoupper",
             "str_repeat",
@@ -316,6 +318,7 @@ impl Converter<'_> {
             "ucfirst" => self.string_helper(call, node, ("ucfirst", "P2R-183"), Helper::PhpUcfirst),
             "lcfirst" => self.string_helper(call, node, ("lcfirst", "P2R-183"), Helper::PhpLcfirst),
             "ucwords" => self.string_helper(call, node, ("ucwords", "P2R-303"), Helper::PhpUcwords),
+            "strrev" => self.string_helper(call, node, ("strrev", "P2R-800"), Helper::PhpStrrev),
             "strtolower" => self.ascii_case(call, node, "strtolower", "to_ascii_lowercase"),
             "strtoupper" => self.ascii_case(call, node, "strtoupper", "to_ascii_uppercase"),
             "str_repeat" => self.str_repeat(call, node),

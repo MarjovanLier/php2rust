@@ -1,0 +1,6 @@
+input.php:7:10: strrev() converts with one string argument only (P2R-800)
+input.php:8:10: strrev() converts with one string argument only (P2R-800)
+input.php:9:17: strrev() is supported only on a string (P2R-800)
+input.php:10:17: a value that may be null cannot go to a built-in function (P2R-106)
+input.php:11:10: a named argument of a built-in function converts only at the position of its parameter (P2R-530)
+input.php:12:10: a named or spread argument of a built-in function is not supported (P2R-169)

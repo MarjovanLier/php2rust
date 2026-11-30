@@ -175,6 +175,68 @@
       "response": {"status": 410, "body": ""}
     },
     {
+      "name": "appended-headers-on-a-redirect",
+      "request": {"method": "GET", "path": "/blog"},
+      "response": {
+        "status": 301,
+        "headers": {
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "SAMEORIGIN",
+          "Strict-Transport-Security": null,
+          "Content-Security-Policy": "default-src 'self' https://example.test; img-src 'self' data: https:; frame-ancestors 'self';"
+        },
+        "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/posts'\" />\n\n        <title>Redirecting to /posts</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/posts\">/posts</a>.\n    </body>\n</html>"
+      }
+    },
+    {
+      "name": "appended-headers-on-the-router-answers",
+      "request": {"method": "DELETE", "path": "/feed", "headers": {"Accept": "application/json"}},
+      "response": {"status": 405, "headers": {"X-Frame-Options": "SAMEORIGIN", "Allow": "GET, HEAD"}, "body": "{\n    \"message\": \"The DELETE method is not supported for route feed. Supported methods: GET, HEAD.\"\n}"}
+    },
+    {
+      "name": "appended-headers-on-options",
+      "request": {"method": "OPTIONS", "path": "/legacy.php"},
+      "response": {"status": 200, "headers": {"X-Frame-Options": "SAMEORIGIN", "Allow": "GET,HEAD"}, "body": ""}
+    },
+    {
+      "name": "appended-headers-on-a-forged-post",
+      "request": {"method": "POST", "path": "/home", "headers": {"Accept": "application/json"}},
+      "response": {"status": 419, "headers": {"X-Content-Type-Options": "nosniff"}, "body": "{\n    \"message\": \"CSRF token mismatch.\"\n}"}
+    },
+    {
+      "name": "no-appended-headers-on-a-malformed-path",
+      "request": {"method": "GET", "path": "/%C0", "headers": {"Accept": "application/json"}},
+      "response": {"status": 400, "headers": {"X-Frame-Options": null}, "body": "{\n    \"message\": \"Malformed URL.\"\n}"}
+    },
+    {
+      "name": "no-appended-headers-on-a-preflight",
+      "request": {"method": "OPTIONS", "path": "/api/notes", "headers": {"Access-Control-Request-Method": "POST"}},
+      "response": {"status": 204, "headers": {"X-Frame-Options": null, "Access-Control-Allow-Methods": "POST"}, "body": ""}
+    },
+    {
+      "name": "trusted-proxy-makes-the-cookies-secure",
+      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Host": "www.example.test"}},
+      "response": {
+        "status": 410,
+        "headers": {"Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; secure; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; secure; httponly; samesite=lax"},
+        "body": ""
+      }
+    },
+    {
+      "name": "trusted-proxy-proto-on-is-secure",
+      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Proto": "ON, http"}},
+      "response": {
+        "status": 410,
+        "headers": {"Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; secure; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; secure; httponly; samesite=lax"},
+        "body": ""
+      }
+    },
+    {
+      "name": "trusted-proxy-forwarded-host-refused",
+      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Host": "bad host", "Accept": "application/json"}},
+      "response": {"status": 400, "headers": {"Set-Cookie": null}, "body": "{\n    \"message\": \"Bad request.\"\n}"}
+    },
+    {
       "name": "cors-preflight",
       "request": {"method": "OPTIONS", "path": "/api/notes", "headers": {"Access-Control-Request-Method": "get"}},
       "response": {"status": 204, "headers": {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET", "Set-Cookie": null}, "body": ""}

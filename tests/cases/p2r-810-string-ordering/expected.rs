@@ -91,19 +91,20 @@ fn php_compare(left: &str, right: &str) -> std::cmp::Ordering {
         if !bytes[end..].iter().all(space) {
             return None;
         }
-        let value: f64 = text[start..end].parse().unwrap_or(0.0);
+        let number = &text[start..end];
         // Nineteen digits meet the limit up to the end of the text, spaces included.
         let limit = b"9223372036854775808".as_slice();
         let tail = &bytes[end - significant..];
         let overflows = significant >= 20
             || (!float && significant == 19 && !(tail < limit || (tail == limit && negative)));
         if overflows {
+            let value: f64 = number.parse().unwrap_or(0.0);
             return Some((None, value, if negative { -1 } else { 1 }));
         }
         if float {
-            return Some((None, value, 0));
+            return Some((None, number.parse().unwrap_or(0.0), 0));
         }
-        let int: i64 = text[start..end].parse().unwrap_or(0);
+        let int: i64 = number.parse().unwrap_or(0);
         Some((Some(int), int as f64, 0))
     }
     let (Some((left_int, x, a)), Some((right_int, y, b))) = (number(left), number(right)) else {

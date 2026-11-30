@@ -1883,6 +1883,20 @@ impl Converter<'_> {
             .rposition(|e| e.php_name == php_name && !closed(e))
     }
 
+    /// Records a read of the variable of the PHP name `name` (without `$`) at `span`, for
+    /// code the converter writes itself that reads it, such as `route()` in a view
+    /// (P2R-761).
+    pub(super) fn read_named(&mut self, name: &[u8], span: Span) {
+        let found = self
+            .variables
+            .entries
+            .iter()
+            .rposition(|e| e.php_name == name && !closed(e));
+        if let Some(var) = found {
+            self.variables.read(var, span);
+        }
+    }
+
     /// The type the variable holds where it is read, without recording a read (P2R-734).
     pub(super) fn known_type(&self, variable: &DirectVariable<'_>) -> Option<RustType> {
         let var = self.lookup(variable)?;

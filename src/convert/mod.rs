@@ -34,6 +34,7 @@ use variables::Variables;
 
 pub mod app;
 pub mod blade;
+pub mod blade_lower;
 mod booleans;
 mod changes;
 mod classes;
@@ -97,7 +98,13 @@ pub struct Input {
     pub shown: String,
     pub name: String,
     pub source: Vec<u8>,
+    /// For a lowered Blade view: the view's own source and its map (P2R-760).
+    pub view: Option<(Vec<u8>, ViewMap)>,
 }
+
+/// For each expression a lowered view copies from the view: its offset in the lowered
+/// source, its offset in the view and its length (P2R-760).
+pub type ViewMap = Vec<(usize, usize, usize)>;
 
 /// A file of `--include`, read for its symbols only: the name Mago knows it by, and its
 /// bytes (P2R-340).
@@ -126,6 +133,7 @@ pub fn convert(
         shown: path.to_owned(),
         name: path.to_owned(),
         source,
+        view: None,
     };
     let (mut written, _, _) = analyse(
         vec![input],
@@ -168,6 +176,18 @@ fn analyse(
     (targets, parts): (&[PHPVersion], &app::Parts),
 ) -> Result<Converted, Failure> {
     let shown: Vec<String> = inputs.iter().map(|input| input.shown.clone()).collect();
+    // A lowered view's problems print at the view's own lines (P2R-760).
+    let views: Vec<Option<(File, ViewMap)>> = inputs
+        .iter()
+        .map(|input| {
+            input.view.as_ref().map(|(source, map)| {
+                let name = format!("{}#view", input.name);
+                let file =
+                    File::ephemeral(Cow::Owned(name.into_bytes()), Cow::Owned(source.clone()));
+                (file, map.clone())
+            })
+        })
+        .collect();
     let files: Vec<File> = inputs
         .into_iter()
         .map(|input| {
@@ -177,7 +197,49 @@ fn analyse(
             )
         })
         .collect();
-    let named: Vec<(&str, &File)> = shown.iter().map(String::as_str).zip(&files).collect();
+    let named: Vec<(&str, &File)> = shown
+        .iter()
+        .map(String::as_str)
+        .zip(
+            files
+                .iter()
+                .zip(&views)
+                .map(|(file, view)| view.as_ref().map_or(file, |(view, _)| view)),
+        )
+        .collect();
+    let remap = |problems: Vec<Problem>| -> Vec<Problem> {
+        problems
+            .into_iter()
+            .map(|mut problem| {
+                let found = files
+                    .iter()
+                    .zip(&views)
+                    .find(|(file, _)| file.id == problem.file);
+                if let Some((_, Some((view, map)))) = found {
+                    let start = problem.start as usize;
+                    // The expression copied from the view that holds the span, or whose
+                    // `e(` the span starts at, or the view's start for the other code the
+                    // lowering writes itself.
+                    let (lowered, original, length) = map
+                        .iter()
+                        .copied()
+                        .find(|&(lowered, _, length)| {
+                            (lowered <= start && start <= lowered + length)
+                                || (start < lowered && lowered - start <= 2)
+                        })
+                        .unwrap_or((start, 0, 0));
+                    let shift = |at: u32| {
+                        let at = (at as usize).clamp(lowered, lowered + length);
+                        u32::try_from(original + at - lowered).unwrap_or(u32::MAX)
+                    };
+                    problem.start = shift(problem.start);
+                    problem.end = shift(problem.end);
+                    problem.file = view.id;
+                }
+                problem
+            })
+            .collect()
+    };
     let arena = LocalArena::new();
     let programs: Vec<&Program<'_>> = files.iter().map(|file| parse_file(&arena, file)).collect();
     // Mago recovers from broken input without failing, so its parse errors are checked here.
@@ -187,7 +249,10 @@ fn analyse(
         .map(|error| spanned(error, Origin::Tool, format!("syntax error: {error}")))
         .collect();
     if !errors.is_empty() {
-        return Err(Failure::Invalid(problem::render_files(&named, errors)));
+        return Err(Failure::Invalid(problem::render_files(
+            &named,
+            remap(errors),
+        )));
     }
     let resolved: Vec<ResolvedNames<'_>> = programs
         .iter()
@@ -208,7 +273,7 @@ fn analyse(
         )?;
         outcomes.push((version, outcome));
     }
-    merged(&named, outcomes)
+    merged(&named, outcomes, &remap)
 }
 
 /// The Rust files one target writes and the Rust call of each route of an app, `None` for
@@ -426,6 +491,7 @@ fn analyse_for(
 fn merged(
     named: &[(&str, &File)],
     outcomes: Vec<(PHPVersion, Outcome)>,
+    remap: &dyn Fn(Vec<Problem>) -> Vec<Problem>,
 ) -> Result<Converted, Failure> {
     let total = outcomes.len();
     let mut problems: Vec<(Problem, Vec<PHPVersion>)> = Vec::new();
@@ -476,7 +542,10 @@ fn merged(
                 problem
             })
             .collect();
-        return Err(Failure::Refused(problem::render_files(named, problems)));
+        return Err(Failure::Refused(problem::render_files(
+            named,
+            remap(problems),
+        )));
     }
     let (lowest, rust) = &written[0];
     if let Some((other, _)) = written.iter().find(|(_, files)| files != rust) {
@@ -1613,7 +1682,7 @@ mod tests {
             ),
             (TARGETS[2], Err(vec![problem(&f, 0, "all")])),
         ];
-        let lines = refused(merged(&[("t.php", &f)], outcomes));
+        let lines = refused(merged(&[("t.php", &f)], outcomes, &|problems| problems));
         assert_eq!(lines, "t.php:1:1: all\nt.php:1:3: PHP 8.3 and 8.4: old\n");
     }
 
@@ -1627,7 +1696,7 @@ mod tests {
             ),
             (TARGETS[1], Err(vec![problem(&f, 0, "z all")])),
         ];
-        let lines = refused(merged(&[("t.php", &f)], outcomes));
+        let lines = refused(merged(&[("t.php", &f)], outcomes, &|problems| problems));
         assert_eq!(lines, "t.php:1:1: z all\n");
     }
 
@@ -1635,7 +1704,9 @@ mod tests {
     fn the_same_rust_for_every_target_converts() {
         let f = file();
         let outcomes = vec![(TARGETS[0], rust("a")), (TARGETS[3], rust("a"))];
-        let written = merged(&[("t.php", &f)], outcomes).ok().expect("converts");
+        let written = merged(&[("t.php", &f)], outcomes, &|problems| problems)
+            .ok()
+            .expect("converts");
         let rust = vec![(String::new(), "a".to_owned())];
         assert_eq!(written, (rust, Vec::new(), Vec::new()));
     }
@@ -1648,7 +1719,7 @@ mod tests {
             (TARGETS[1], rust("a")),
             (TARGETS[2], rust("b")),
         ];
-        let lines = refused(merged(&[("t.php", &f)], outcomes));
+        let lines = refused(merged(&[("t.php", &f)], outcomes, &|problems| problems));
         assert_eq!(
             lines,
             "t.php: the Rust for PHP 8.3 differs from the Rust for PHP 8.5 (P2R-10)\n"

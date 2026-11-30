@@ -243,6 +243,37 @@ pub enum Action {
     Gone,
     /// The health route, outside the `web` group.
     Health,
+    /// A closure that returns `view('<name>')`: the view's function (P2R-761).
+    View(fn(&http::Request) -> String),
+}
+
+/// `e($value)` of a string: `htmlspecialchars` with `ENT_QUOTES` and `ENT_SUBSTITUTE`, which
+/// encodes `&` again (P2R-761).
+pub fn escaped(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#039;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `route('<name>')`: the request's root, its scheme and host through the trusted proxies
+/// and the forwarded prefix, then the named route's path (P2R-761).
+pub fn route(request: &http::Request, name: &str) -> String {
+    let lookup = |key: &str| header_of(request, key);
+    let origin = Origin::of(&lookup, "", request.trusted);
+    let path = routes::NAMES
+        .iter()
+        .find(|(other, _)| *other == name)
+        .map_or("", |(_, path)| path);
+    format!("{}{}{path}", origin.scheme_and_host(), origin.prefix)
 }
 
 /// A route: the methods it serves, the pattern Laravel compiles from its path, and what it
@@ -844,6 +875,15 @@ fn web(
     let mut answer = if reading || same_origin || matched {
         let mut answer = match route.action {
             Action::Redirect(to) => redirect(to),
+            // A view's page, which reads the request through the trusted proxies (P2R-761).
+            Action::View(view) => Response {
+                status: 200,
+                headers: vec![
+                    ("Cache-Control", b"no-cache, private".to_vec()),
+                    ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                ],
+                body: view(&request.clone().with_headers(headers, routes::TRUSTED)),
+            },
             _ => Response {
                 status: 410,
                 headers: vec![

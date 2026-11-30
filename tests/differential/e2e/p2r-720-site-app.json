@@ -242,6 +242,23 @@
       "response": {"status": 410, "headers": {"X-Frame-Options": "SAMEORIGIN", "X-Served-Host": "10.0.0.1"}, "body": ""}
     },
     {
+      "name": "view-page-in-a-layout",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, private", "X-Frame-Options": "SAMEORIGIN"},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Example - Example</title>\n</head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Welcome</h1>\n    <p>Notes on <a href=\"http://localhost/about\">this site</a> &amp; its \"pages\".</p>\n    </main>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "view-prop-escaped-and-forwarded-root",
+      "request": {"method": "GET", "path": "/about", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "example.test", "X-Forwarded-Prefix": "/site/"}},
+      "response": {
+        "status": 200,
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>About &lt;us&gt; - Example</title>\n</head>\n<body>\n    \n    <nav>\n        <a href=\"https://example.test/site\">Home</a>\n        <a href=\"https://example.test/site/about\">About</a>\n    </nav>\n    <main>\n        <h1>About</h1>\n\n    <p>Back to the <a href=\"https://example.test/site\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
+      }
+    },
+    {
       "name": "appended-reads-the-plain-host",
       "request": {"method": "GET", "path": "/feed", "headers": {"Host": "Example.TEST:8080"}},
       "response": {"status": 410, "headers": {"X-Served-Host": "example.test"}, "body": ""}

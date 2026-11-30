@@ -13,6 +13,10 @@ Route::permanentRedirect('/home', '/');
 Route::permanentRedirect('/archive', '/posts');
 Route::permanentRedirect('/archive/', '/');
 
+// Pages of the site, each a view in the site's layout.
+Route::get('/', static fn() => view('pages.home'))->name('home');
+Route::get('/about', static fn() => view('pages.about'))->name('about');
+
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');
 Route::get('/feed', static fn() => response('', 410));

@@ -418,7 +418,7 @@ fn routes(cursor: &mut Cursor<'_>) -> Result<Vec<(String, String, String, String
 
 /// The module `routes` of a site app from `routes/web.php` in the form of P2R-721, with the
 /// health route first when `health` is set (P2R-726); or its problem line.
-pub fn web_table(file: ReadFile, health: bool) -> Result<String, String> {
+pub fn web_table(file: ReadFile, health: bool, views: &[String]) -> Result<String, String> {
     let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
     let tokens = tokens(&parsed);
     let mut cursor = Cursor {
@@ -438,15 +438,24 @@ pub fn web_table(file: ReadFile, health: bool) -> Result<String, String> {
             "Action::Health".to_owned(),
         ));
     }
-    match web_routes(&mut cursor, health) {
+    let mut names = Vec::new();
+    match web_routes(&mut cursor, health, views, &mut names) {
         Ok(routes) => {
             for (methods, pattern, action) in routes {
                 entries.push(web_entry(methods, &pattern, action));
             }
+            let names: Vec<String> = names
+                .iter()
+                .map(|(name, path)| {
+                    format!("    ({}, {}),", printer::quote(name), printer::quote(path))
+                })
+                .collect();
             Ok(format!(
-                "//! The routes of routes/web.php in their order, after the health route of\n//! bootstrap/app.php (P2R-721, P2R-726).\n\nuse crate::php2rust::web::{{Action, Route}};\n\n/// Each route's methods, the pattern Laravel compiles from its path, and its answer.\npub const ROUTES: [Route; {}] = [\n{}\n];\n",
+                "//! The routes of routes/web.php in their order, after the health route of\n//! bootstrap/app.php (P2R-721, P2R-726).\n\nuse crate::php2rust::web::{{Action, Route}};\n\n/// Each route's methods, the pattern Laravel compiles from its path, and its answer.\npub const ROUTES: [Route; {}] = [\n{}\n];\n\n/// Each named route and its path, which `route()` writes after the request's root\n/// (P2R-761).\npub const NAMES: [(&str, &str); {}] = [\n{}\n];\n",
                 entries.len(),
-                entries.join("\n")
+                entries.join("\n"),
+                names.len(),
+                names.join("\n")
             ))
         }
         Err(at) => {
@@ -487,7 +496,12 @@ fn web_entry(methods: &[&str], pattern: &str, action: String) -> String {
 type WebRoute = (&'static [&'static str], String, String);
 
 /// The statements of `routes/web.php`.
-fn web_routes(cursor: &mut Cursor<'_>, health: bool) -> Result<Vec<WebRoute>, usize> {
+fn web_routes(
+    cursor: &mut Cursor<'_>,
+    health: bool,
+    views: &[String],
+    names: &mut Vec<(String, String)>,
+) -> Result<Vec<WebRoute>, usize> {
     const ANY: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
     const GET: [&str; 2] = ["GET", "HEAD"];
     let uses = cursor.preamble(true)?;
@@ -550,17 +564,59 @@ fn web_routes(cursor: &mut Cursor<'_>, health: bool) -> Result<Vec<WebRoute>, us
             format!("Action::Redirect({})", printer::quote(&to))
         } else {
             cursor.eat("static");
-            if cursor.eat("fn") {
+            let arrow = cursor.eat("fn");
+            if arrow {
                 cursor.expect_all("( ) =>")?;
-                gone(cursor)?;
             } else {
                 cursor.expect_all("function ( ) { return")?;
+            }
+            // `view('<name>')` of a view of `resources/views` (P2R-761).
+            let action = if cursor.eat("view") {
+                cursor.expect("(")?;
+                let view_at = cursor.at;
+                let view = single_quoted(cursor)?;
+                if !views.contains(&view) {
+                    return Err(view_at);
+                }
+                cursor.close(")")?;
+                format!(
+                    "Action::View(crate::blade_views::{})",
+                    super::blade_lower::function_name(&view)
+                )
+            } else {
                 gone(cursor)?;
+                "Action::Gone".to_owned()
+            };
+            if !arrow {
                 cursor.expect_all("; }")?;
             }
-            "Action::Gone".to_owned()
+            action
         };
         cursor.close(")")?;
+        // `->name('<name>')` on a route without parameters (P2R-761).
+        if cursor.peek() == Some("->")
+            && cursor
+                .tokens
+                .get(cursor.at + 1)
+                .is_some_and(|t| t.text == "name")
+        {
+            cursor.expect_all("-> name (")?;
+            let name_at = cursor.at;
+            let name = single_quoted(cursor)?;
+            if redirect
+                || segments.iter().any(|segment| parameter(segment).is_some())
+                || names.iter().any(|(other, _)| *other == name)
+            {
+                return Err(name_at);
+            }
+            cursor.close(")")?;
+            let shown = if root {
+                String::new()
+            } else {
+                format!("/{}", segments.join("/"))
+            };
+            names.push((name, shown));
+        }
         // `->where('<name>', '.*')` on the last parameter lets it match `/` too.
         let mut open = None;
         if cursor.eat("->") {

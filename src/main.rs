@@ -182,6 +182,7 @@ fn read_inputs(
             shown,
             name,
             source,
+            view: None,
         });
     }
     Ok(inputs)
@@ -267,6 +268,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
     let (mut converted, mut read, mut stray) = (Vec::new(), Vec::new(), Vec::new());
     // The route files of a site app, which an API app does not read (P2R-720).
     let mut site_paths = Vec::new();
+    let mut views = Vec::new();
     for path in relative {
         let parts: Vec<String> = path
             .components()
@@ -280,6 +282,10 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             | ["config", _]
             | ["routes", "api.php"] => read.push(path),
             ["routes", "web.php" | "console.php"] => site_paths.push(path),
+            // A site's own Blade views lower to PHP (ADR 0018, P2R-760).
+            ["resources", "views", .., last] if last.ends_with(".blade.php") => {
+                views.push(path);
+            }
             ["app", ..] => converted.push(path),
             _ => stray.push(path),
         }
@@ -323,6 +329,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             site_files,
             converted: &converted,
             stray: &stray,
+            views: &views,
             included,
             migrations,
             targets,
@@ -331,6 +338,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
     }
     let mut problems = read.problems.clone();
     stray.extend(site_paths);
+    stray.extend(views);
     stray.sort_by(|a, b| {
         a.as_os_str()
             .as_encoded_bytes()
@@ -442,9 +450,91 @@ struct SiteApp<'a> {
     site_files: Vec<convert::Input>,
     converted: &'a [PathBuf],
     stray: &'a [PathBuf],
+    /// The site's own Blade views, which lower to PHP (P2R-760).
+    views: &'a [PathBuf],
     included: Vec<convert::Included>,
     migrations: Option<Vec<convert::Migration>>,
     targets: &'a [mago_php_version::PHPVersion],
+}
+
+/// The site's own Blade views lowered to PHP inputs in the namespace `BladeViews`, one
+/// function each (P2R-760); the error is the problem lines of the views that do not lower.
+fn lower_views(
+    input: &Path,
+    below: &dyn Fn(&str) -> String,
+    views: &[PathBuf],
+) -> Result<Vec<convert::Input>, String> {
+    let mut sources = Vec::new();
+    for path in views {
+        let name = path.to_string_lossy().replace('\\', "/");
+        let view = name
+            .trim_start_matches("resources/views/")
+            .trim_end_matches(".blade.php")
+            .replace('/', ".");
+        let source = fs::read(input.join(path)).unwrap_or_default();
+        sources.push((name, view, String::from_utf8_lossy(&source).into_owned()));
+    }
+    let mut problems = String::new();
+    let mut props = Vec::new();
+    for (name, view, source) in &sources {
+        match convert::blade_lower::props(source) {
+            Ok(found) => props.push((view.clone(), found)),
+            Err(at) => problems.push_str(&view_problem(below(name), source, at)),
+        }
+    }
+    let component = |view: &str| {
+        props
+            .iter()
+            .find(|(other, _)| other == view)
+            .map(|(_, found)| found.clone())
+    };
+    let mut lowered = Vec::new();
+    for (name, view, source) in &sources {
+        if view.starts_with("errors.") {
+            problems.push_str(&format!(
+                "{}:1:1: a site's own error view replaces Laravel's, which the converted site does not serve yet (P2R-760)\n",
+                below(name)
+            ));
+            continue;
+        }
+        let own = component(view).unwrap_or_default();
+        match convert::blade_lower::lower(view, source, &own, &component) {
+            Ok(done) => {
+                let header = "<?php\n\ndeclare(strict_types=1);\n\nnamespace BladeViews;\n\n";
+                let map = done
+                    .map
+                    .iter()
+                    .map(|&(lowered, view, length)| (lowered + header.len(), view, length))
+                    .collect();
+                lowered.push(convert::Input {
+                    shown: below(name),
+                    name: name.clone(),
+                    source: format!("{header}{}", done.php).into_bytes(),
+                    view: Some((source.clone().into_bytes(), map)),
+                });
+            }
+            Err(at) => problems.push_str(&view_problem(below(name), source, at)),
+        }
+    }
+    if problems.is_empty() {
+        Ok(lowered)
+    } else {
+        Err(problems)
+    }
+}
+
+/// The problem line of a view at the byte offset `at`, which the lowering does not read.
+fn view_problem(shown: String, source: &str, at: usize) -> String {
+    let before = &source[..at.min(source.len())];
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .count()
+        + 1;
+    format!("{shown}:{line}:{column}: {}\n", convert::blade_lower::FORM)
 }
 
 /// Converts a site app whole (P2R-720 to P2R-727): its read files, `routes/web.php`, the
@@ -472,7 +562,18 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
             continue;
         }
         web_seen = true;
-        match convert::app::web_table(file, app.site.health) {
+        let views: Vec<String> = app
+            .views
+            .iter()
+            .map(|path| {
+                path.to_string_lossy()
+                    .replace('\\', "/")
+                    .trim_start_matches("resources/views/")
+                    .trim_end_matches(".blade.php")
+                    .replace('/', ".")
+            })
+            .collect();
+        match convert::app::web_table(file, app.site.health, &views) {
             Ok(text) => routes_text = Some(text),
             Err(lines) => problems.push_str(&lines),
         }
@@ -559,10 +660,14 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
             problems.push_str(&lines);
             String::new()
         });
-    let inputs = match read_inputs(app.input, shown, &converted) {
+    let mut inputs = match read_inputs(app.input, shown, &converted) {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
+    match lower_views(app.input, &below, app.views) {
+        Ok(lowered) => inputs.extend(lowered),
+        Err(lines) => problems.push_str(&lines),
+    }
     let converted = if inputs.is_empty() {
         Ok((
             Vec::new(),

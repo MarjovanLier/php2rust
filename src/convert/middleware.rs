@@ -16,6 +16,8 @@ const MIDDLEWARE: &str =
     "a middleware converts only as handle() that sets headers on the answer of $next (P2R-717)";
 const SITE_MIDDLEWARE: &str = "a middleware of a site converts only as a final class with handle(Request $request, Closure $next): Response (P2R-733)";
 pub(super) const NEXT: &str = "$next converts only as $next($request) (P2R-733)";
+const VIEW: &str =
+    "a view converts e() only of a string and route() only of a route's name (P2R-761)";
 const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
 
@@ -276,6 +278,61 @@ impl Converter<'_> {
         };
         let text = format!("crate::php2rust::web::bare({status})");
         Some(Some((RExpr::Raw(text), Some(RustType::Response))))
+    }
+
+    /// `e(<string>)` and `route('<name>')` in a lowered Blade view, the functions of the
+    /// namespace `BladeViews` (P2R-761); `None` for a call of another function.
+    pub(super) fn view_call(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        let Expression::Identifier(name) = unparenthesized(call.function) else {
+            return None;
+        };
+        let key = self.identifier_key(name);
+        let helper = match key.as_slice() {
+            b"bladeviews\\e" => "escaped",
+            b"bladeviews\\route" => "route",
+            _ => return None,
+        };
+        if !self.site || self.functions.contains_key(&key) {
+            return None;
+        }
+        let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {
+            self.refuse_expression(node, VIEW);
+            return Some(None);
+        };
+        let text = if helper == "route" {
+            let Expression::Literal(Literal::String(text)) = unparenthesized(argument) else {
+                self.refuse_expression(node, VIEW);
+                return Some(None);
+            };
+            let Some(route) = text.value.and_then(|text| std::str::from_utf8(text).ok()) else {
+                self.refuse_expression(node, VIEW);
+                return Some(None);
+            };
+            // The lowering names the view's request `$request`.
+            self.read_named(b"request", node.span());
+            format!(
+                "crate::php2rust::web::route(request, {})",
+                printer::quote(route)
+            )
+        } else {
+            // The argument's own stop is the problem.
+            let Some((value, ty)) = self.expression(argument) else {
+                return Some(None);
+            };
+            if ty != RustType::String {
+                self.refuse_expression(node, VIEW);
+                return Some(None);
+            }
+            format!(
+                "crate::php2rust::web::escaped({})",
+                printer::expr(&self.borrowed(value, &ty), false)
+            )
+        };
+        Some(Some((RExpr::Raw(text), Some(RustType::String))))
     }
 
     /// `new RedirectResponse(<url>, <status>)` of Symfony in a site's middleware (P2R-742).

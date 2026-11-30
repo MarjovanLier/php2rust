@@ -2991,7 +2991,57 @@ fn a_site_view_outside_its_forms_stops() {
     };
     stops(
         &dir,
-        "app/resources/views/errors/404.blade.php:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n",
+        "app/resources/views/errors/404.blade.php:1:1: a site's own error view replaces Laravel's, which the converted site does not serve yet (P2R-760)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-760, P2R-761: a site's own views lower to PHP, and a stop in a view prints the
+/// view's own line and column: a directive the lowering does not read, a value `e()` does
+/// not take, and a converter's stop in a copied expression.
+#[test]
+fn a_site_view_stops_at_its_own_line() {
+    let layout = "@props(['title' => 'Example'])\n<title>{{ $title }}</title>\n{{ $slot }}\n";
+    let page = "<x-layouts.page title=\"Start\">\n    @if(true)\n</x-layouts.page>\n";
+    let views = |page: &'static str| {
+        move |root: &Path| {
+            // Laravel's `Request` and helpers, which the lowered views name.
+            let vendor = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/differential/apps/site/vendor");
+            fs::remove_dir_all(root.join("vendor")).expect("the copied vendor files");
+            std::os::unix::fs::symlink(vendor, root.join("vendor")).expect("link vendor");
+            for (path, text) in [
+                ("resources/views/components/layouts/page.blade.php", layout),
+                ("resources/views/pages/start.blade.php", page),
+            ] {
+                let file = root.join(path);
+                fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+                fs::write(file, text).expect("write");
+            }
+        }
+    };
+    let Some(dir) = site("view-directive", views(page)) else {
+        return;
+    };
+    stops(
+        &dir,
+        &format!(
+            "app/resources/views/pages/start.blade.php:{}: this Blade form is outside the forms the tool lowers (P2R-760)\n",
+            at(page, "@if")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    let page = "<x-layouts.page>\n    <p>{{ 5 }} and {{ $missing }}</p>\n</x-layouts.page>\n";
+    let Some(dir) = site("view-values", views(page)) else {
+        return;
+    };
+    stops(
+        &dir,
+        &format!(
+            "app/resources/views/pages/start.blade.php:{}: a view converts e() only of a string and route() only of a route's name (P2R-761)\napp/resources/views/pages/start.blade.php:{}: the variable $missing is not assigned on every path to this read (P2R-34)\n",
+            at(page, "5 }}"),
+            at(page, "$missing")
+        ),
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }

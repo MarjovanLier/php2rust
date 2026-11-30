@@ -213,7 +213,8 @@ constructor) was written on 30 Nov 2026; it changes P2R-130 and the
 roadmap of section 10. Section 69 (properties of interfaces, interfaces
 that extend `ArrayAccess`, and `#[Override]`) was written on 30 Nov
 2026; it changes P2R-10, P2R-220, P2R-221, P2R-370 and the roadmap of
-section 10.
+section 10. Section 70 (a value typed by an interface) was written on 30
+Nov 2026; it changes P2R-372 and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -875,8 +876,9 @@ Each milestone gets its own requirements in this file when its work starts.
   64), the ordering of strings (section 65), a list constant of strings
   in a `foreach` (section 66), `?->` on a call, in a chain and on an
   enum (section 67), a readonly property set in the constructor
-  (section 68), and properties of interfaces, interfaces that extend
-  `ArrayAccess` and `#[Override]` (section 69). Marjo decided on that day that a value typed by an interface of
+  (section 68), properties of interfaces, interfaces that extend
+  `ArrayAccess` and `#[Override]` (section 69), and a value typed by an
+  interface (section 70). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -3821,8 +3823,8 @@ interface that extends another, its constants and its static methods.
   a call in a `default` arm that P2R-121 leaves out is no call. The
   interface's name anywhere else stops, as the name of a class that does
   not convert does: as the type of a parameter, property, return value or
-  variable, also in a docblock (P2R-22), with `instanceof`, `::class` or a
-  static call.
+  variable, also in a docblock (P2R-22), other than the types of P2R-860,
+  and with `instanceof`, `::class` or a static call.
 
 ## 39. laravel-data's request hooks left out (milestone 2, slice 29)
 
@@ -6230,6 +6232,28 @@ method with `#[Override]`. A property in an interface is PHP 8.4 syntax
   interfaces of the input (P2R-371), and on a method of an interface of
   P2R-851 that declares a method of `ArrayAccess` again. PHP checks it
   when it compiles the file.
+
+## 70. A value typed by an interface (milestone 2, slice 58)
+
+Version 4 of `SouthAfricanIDValidator` types the properties of its result
+by interface (`public ?GenderInterface $gender`) and compares them with
+enum cases (`$this->gender === Gender::Male`). In the library one enum or
+class implements each interface. Marjo decided on 30 Nov 2026 that such a
+value takes the Rust type of that one implementer, not a trait object,
+which could not compare with an enum case without a downcast.
+
+- **P2R-860** A type that names an interface of the input (P2R-370), as
+  the type of a parameter, property, return value or variable, also in a
+  docblock and inside another type (`?I`, `list<I>`, a shape field), MUST
+  map to the Rust type of the one class or enum of the input whose
+  `implements` list names that interface, when exactly one does. Its
+  values then convert as values of that class or enum: `?GenderInterface`
+  is `Option<Gender>`, and `$gender === Gender::Male` compares two
+  `Gender` values. A Rust caller can pass only that type, where PHP takes
+  any class that implements the interface. These stop the conversion
+  (P2R-22): an interface that no class or enum of the input implements,
+  and one that two or more implement. `instanceof`, `::class` and a static
+  call on the interface still stop (P2R-372).
 
 ## Spec checklist
 

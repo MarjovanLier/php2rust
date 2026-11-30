@@ -1,0 +1,2 @@
+input.php:31:16: the type Lonely has no Rust type (P2R-22)
+input.php:36:17: the type Shared has no Rust type (P2R-22)

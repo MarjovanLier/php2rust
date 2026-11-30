@@ -80,6 +80,37 @@ impl Converter<'_> {
         }
     }
 
+    /// Maps each interface of the input that exactly one class or enum of the input
+    /// implements to the Rust type of that class or enum, so a type that names the
+    /// interface takes it (P2R-860). Runs once the enums and classes have their names.
+    pub(super) fn register_interface_types(&mut self, program: &Program<'_>) {
+        let mut implementers: Vec<Vec<Vec<u8>>> = vec![Vec::new(); self.interfaces.len()];
+        for statement in program.statements.iter() {
+            let (name, implements) = match statement {
+                Statement::Class(declaration) => (&declaration.name, &declaration.implements),
+                Statement::Enum(declaration) => (&declaration.name, &declaration.implements),
+                _ => continue,
+            };
+            let Some(implements) = implements else {
+                continue;
+            };
+            let key = self.name_key(name, name.value);
+            for interface in self.implemented(implements) {
+                if let Some(at) = self.interfaces.iter().position(|i| i.key == interface) {
+                    implementers[at].push(key.clone());
+                }
+            }
+        }
+        for (at, keys) in implementers.into_iter().enumerate() {
+            if let [key] = keys.as_slice()
+                && let Some(ty) = self.type_names.get(key).cloned()
+            {
+                let interface = self.interfaces[at].key.clone();
+                self.type_names.insert(interface, ty);
+            }
+        }
+    }
+
     /// The input's own interfaces that the keys of an `implements` list name: `None` when
     /// it names none of them, and a problem when it names another interface beside them
     /// (P2R-371).

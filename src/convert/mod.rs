@@ -1240,6 +1240,8 @@ impl<'c> Converter<'c> {
         // An exception class of the input takes no struct (P2R-390).
         self.register_exceptions(&program);
         self.register_class_names(&program);
+        // A type that names an interface takes its one implementer's type (P2R-860).
+        self.register_interface_types(&program);
         // A parameter default may read a class constant (P2R-540).
         self.register_class_constants(&program);
         self.register(&program);

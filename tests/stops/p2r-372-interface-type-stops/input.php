@@ -21,7 +21,7 @@ final readonly class Square implements Shape
     }
 }
 
-// A value of the interface's type needs dyn or a generic, a later slice.
+// The interface's one implementer gives these types (P2R-860).
 function measured(Shape $shape): int
 {
     return $shape->area();

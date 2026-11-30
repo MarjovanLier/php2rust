@@ -298,10 +298,13 @@ pub fn start() -> Result<(), String> {
             .map_or(Value::Null, |(_, value)| value.clone())
     };
     let refused = |key: &str, value: &Value| {
-        format!(
-            "config {key} gives {}, which a converted site does not serve (P2R-752)",
+        // Previous keys and a DSN are secrets, which the line does not print.
+        let shown = if matches!(key, "app.previous_keys" | "sentry.dsn") {
+            "a value that is set".to_owned()
+        } else {
             value.shown()
-        )
+        };
+        format!("config {key} gives {shown}, which a converted site does not serve (P2R-752)")
     };
     for (key, wanted) in served() {
         let given = value(key);

@@ -2818,7 +2818,7 @@ fn the_config_names_the_cookie_and_refuses_a_driver() {
     }
     assert_eq!(
         app::php2rust::web::start(),
-        Err("config sentry.dsn gives 'https://key@sentry.example.test/1', which a converted site does not serve (P2R-752)".to_owned())
+        Err("config sentry.dsn gives a value that is set, which a converted site does not serve (P2R-752)".to_owned())
     );
     unsafe { std::env::remove_var("SENTRY_DSN") };
     assert_eq!(app::php2rust::web::start(), Ok(()));

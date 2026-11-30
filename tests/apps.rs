@@ -1766,6 +1766,108 @@ fn a_site_app_in_the_closed_forms_converts() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// The crate test of `the_query_string_normalises_as_symfony_does`: each line of
+/// `queries.txt` is a query string in hex, and the same line of `expected.txt` what
+/// Symfony's `normalizeQueryString` gives for it, in hex.
+const QUERY_TEST: &str = r#"
+#[test]
+fn every_query_normalises_as_symfony_does() {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let unhex = |text: &str| {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect::<Vec<u8>>()
+    };
+    let queries = std::fs::read_to_string("queries.txt").expect("queries.txt");
+    let expected = std::fs::read_to_string("expected.txt").expect("expected.txt");
+    let mut wrong = Vec::new();
+    for (query, want) in queries.lines().zip(expected.lines()) {
+        let query = unhex(query);
+        let got = hex(app::php2rust::web::normalized_query(&query).as_bytes());
+        if got != want {
+            wrong.push(format!(
+                "{:?}: Rust {:?}, PHP {:?}",
+                String::from_utf8_lossy(&query),
+                String::from_utf8_lossy(&unhex(&got)),
+                String::from_utf8_lossy(&unhex(want))
+            ));
+        }
+    }
+    assert_eq!(queries.lines().count(), expected.lines().count());
+    assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), queries.lines().count(), wrong[..wrong.len().min(20)].join("\n"));
+}
+"#;
+
+/// P2R-723: the converted site normalises a query string as Symfony's
+/// `normalizeQueryString` does, over seeded queries of keys with brackets, numbers, dots,
+/// spaces, NUL and bytes that are not UTF-8, checked against PHP.
+#[test]
+fn the_query_string_normalises_as_symfony_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    let Some(dir) = site("query", |_| {}) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let keys = [
+        "a", "b", "A", "0", "1", "10", "-1", "01", "1.5", "1e2", " x", "x.y", "x y", "a[", "a[]",
+        "a[b]", "a[0]", "a[b][c]", "[x]", "%5Bx%5D", "%00a", "a%00b", "%FF", "%C3%A9", "+", "%2B",
+        "_", "a_b", "",
+    ];
+    let values = ["", "v", "%41", "a=b", "+", "%FF", "1", "%26"];
+    // A linear congruential generator, so every run sends the same queries.
+    let mut state: u64 = 0x005e_ed0f_ce11;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let mut queries = Vec::new();
+    for _ in 0..3000 {
+        let pairs: Vec<String> = (0..1 + next(6))
+            .map(|_| match next(3) {
+                0 => keys[next(keys.len())].to_owned(),
+                _ => format!("{}={}", keys[next(keys.len())], values[next(values.len())]),
+            })
+            .collect();
+        queries.push(pairs.join(if next(8) == 0 { "&&" } else { "&" }));
+    }
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let lines: Vec<String> = queries.iter().map(|query| hex(query.as_bytes())).collect();
+    fs::write(dir.join("out/queries.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { echo bin2hex(Symfony\\Component\\HttpFoundation\\Request::normalizeQueryString(hex2bin($line))), \"\\n\"; }";
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/queries.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/expected.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/query.rs"), QUERY_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-720: a site app's `bootstrap/app.php` with a middleware call stops.
 #[test]
 fn a_site_bootstrap_outside_its_form_stops() {

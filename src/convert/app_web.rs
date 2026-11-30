@@ -353,7 +353,10 @@ fn web(
     let same_origin = header("Sec-Fetch-Site") == Some(b"same-origin".as_slice());
     // `tokensMatch` needs the session's token to be a string.
     let token = session.text("_token").map(str::to_owned);
-    let matched = token.is_some() && sent_token(&request, &header, &settings.key) == token;
+    let matched = match (&token, sent_token(&request, &header, &settings.key)) {
+        (Some(token), Some(sent)) => hash_equals(token.as_bytes(), sent.as_bytes()),
+        _ => false,
+    };
     let token = token.unwrap_or_default();
     let mut answer = if reading || same_origin || matched {
         let mut answer = match route.action {
@@ -380,8 +383,8 @@ fn web(
         .iter()
         .any(|name| header(name).is_some_and(|value| value.eq_ignore_ascii_case(b"prefetch")));
     if method == "GET" && !ajax && !prefetch {
-        let host = String::from_utf8_lossy(header("Host").unwrap_or_default()).to_ascii_lowercase();
-        session.put("_previous", "url", Value::Text(full_url(&host, target)));
+        let url = full_url(header("Host").unwrap_or_default(), target);
+        session.put("_previous", "url", Value::Text(url));
         session.put("_previous", "route", Value::Null);
     }
     session.save(peer, header("User-Agent").unwrap_or_default());
@@ -447,9 +450,18 @@ fn redirect(to: &'static str) -> Response {
     }
 }
 
-/// The request's full URL as `fullUrl()` writes it: `http://`, the host, the path without
-/// its trailing `/`, and the query string as Symfony normalises it.
-fn full_url(host: &str, target: &str) -> String {
+/// The request's full URL as `fullUrl()` writes it: `http://`, the `Host` header as
+/// Symfony's `getHttpHost()` gives it (in lower case, without a port of 80), the path
+/// without its trailing `/`, and the query string as `normalizeQueryString` writes it
+/// (P2R-723).
+fn full_url(host: &[u8], target: &str) -> String {
+    let host = String::from_utf8_lossy(host).trim().to_ascii_lowercase();
+    // `getPort()` reads the digits after the last `:`, after `]` for an IPv6 address.
+    let after = host.rfind(']').map_or(0, |at| at + 1);
+    let host = match host[after..].rfind(':') {
+        Some(at) if host[after + at + 1..] == *"80" => host[..after + at].to_owned(),
+        _ => host,
+    };
     let info = http::path_info(target);
     let path = info.trim_end_matches('/');
     let query = target
@@ -458,7 +470,9 @@ fn full_url(host: &str, target: &str) -> String {
         .unwrap_or_default()
         .split_once('?')
         .map(|(_, query)| query);
-    let normalized = query.map(normalized_query).unwrap_or_default();
+    let normalized = query
+        .map(|query| normalized_query(query.as_bytes()))
+        .unwrap_or_default();
     if normalized.is_empty() {
         format!("http://{host}{path}")
     } else {
@@ -467,36 +481,131 @@ fn full_url(host: &str, target: &str) -> String {
     }
 }
 
-/// Symfony's `normalizeQueryString`: each pair decoded and encoded again, sorted by its
-/// decoded key. A key that PHP would compare as a number is a known difference (P2R-60),
-/// which no route of this section reads.
-fn normalized_query(query: &str) -> String {
-    let mut parts: Vec<(String, String)> = query
-        .split('&')
-        .filter(|pair| !pair.is_empty() && !pair.starts_with('='))
-        .map(|pair| {
-            let (key, value) = match pair.split_once('=') {
-                Some((key, value)) => (key, Some(value)),
-                None => (pair, None),
-            };
-            let key = url_decode(key.as_bytes());
-            let shown = match value {
-                Some(value) => format!(
-                    "{}={}",
-                    raw_url_encode(&key),
-                    raw_url_encode(&url_decode(value.as_bytes()))
-                ),
-                None => raw_url_encode(&key),
-            };
-            (String::from_utf8_lossy(&key).into_owned(), shown)
-        })
-        .collect();
-    parts.sort_by(|a, b| a.0.cmp(&b.0));
-    parts
-        .into_iter()
-        .map(|(_, shown)| shown)
-        .collect::<Vec<_>>()
-        .join("&")
+/// A key of a PHP array: an int, or the bytes of a string that is no decimal int.
+#[derive(Clone, Debug, PartialEq)]
+enum ArrayKey {
+    Int(i64),
+    Text(Vec<u8>),
+}
+
+impl ArrayKey {
+    /// The key PHP makes of `bytes`: an int for a canonical decimal int, as `$a["5"]` is
+    /// `$a[5]`.
+    fn of(bytes: Vec<u8>) -> ArrayKey {
+        let digits = bytes.strip_prefix(b"-").unwrap_or(&bytes);
+        let canonical = !digits.is_empty()
+            && digits.iter().all(u8::is_ascii_digit)
+            && (digits == b"0" || digits[0] != b'0')
+            && bytes != b"-0";
+        match std::str::from_utf8(&bytes).ok().filter(|_| canonical) {
+            Some(text) => text
+                .parse()
+                .map_or(ArrayKey::Text(bytes.clone()), ArrayKey::Int),
+            None => ArrayKey::Text(bytes),
+        }
+    }
+
+    /// The key as `http_build_query` writes it with `PHP_QUERY_RFC3986`.
+    fn shown(&self) -> String {
+        match self {
+            ArrayKey::Int(number) => number.to_string(),
+            ArrayKey::Text(bytes) => raw_url_encode(bytes),
+        }
+    }
+}
+
+/// Symfony's `Request::normalizeQueryString` of `query` (P2R-723): each key's base name
+/// hex-encoded and the rest given to PHP's `parse_str`, the keys decoded, the top level
+/// sorted by `ksort`, and the whole written by `http_build_query` with `PHP_QUERY_RFC3986`.
+/// A key in brackets that is not UTF-8 is left out, a known difference (P2R-60).
+pub fn normalized_query(query: &[u8]) -> String {
+    if query.is_empty() {
+        return String::new();
+    }
+    // `HeaderUtils::parseQuery`, which keeps the bytes of a base name that `parse_str`
+    // would change.
+    let mut encoded: Vec<Vec<u8>> = Vec::new();
+    for pair in query.split(|&byte| byte == b'&') {
+        let pair = pair.split(|&byte| byte == 0).next().unwrap_or_default();
+        let (key, value) = match pair.iter().position(|&byte| byte == b'=') {
+            Some(at) => (url_decode(&pair[..at]), &pair[at..]),
+            None => (url_decode(pair), &b""[..]),
+        };
+        let key = key.split(|&byte| byte == 0).next().unwrap_or_default();
+        let key = &key[key.iter().take_while(|&&byte| byte == b' ').count()..];
+        let mut part = match key.iter().position(|&byte| byte == b'[') {
+            Some(at) => format!("{}{}", hex(&key[..at]), raw_url_encode(&key[at..])),
+            None => hex(key),
+        };
+        // The value goes through as hex too, so its bytes need not be UTF-8; `parse_str`
+        // decodes a value as `urldecode` does and does nothing else with it.
+        if let Some(value) = value.strip_prefix(b"=") {
+            part.push('=');
+            part.push_str(&hex(&url_decode(value)));
+        }
+        encoded.push(part.into_bytes());
+    }
+    let mut items: Vec<(ArrayKey, Input)> = Vec::new();
+    for (key, value) in http::parse_str(&encoded.join(&b'&')) {
+        // The base name is hex; a `[` that `parse_str` found unclosed became `_`.
+        let bytes = match key.find('_') {
+            Some(at) => {
+                let mut bytes = unhex(&key[..at]);
+                bytes.push(b'[');
+                bytes.extend_from_slice(key[at + 1..].as_bytes());
+                bytes
+            }
+            None => unhex(&key),
+        };
+        let key = ArrayKey::of(bytes);
+        match items.iter_mut().find(|(other, _)| *other == key) {
+            Some(item) => item.1 = value,
+            None => items.push((key, value)),
+        }
+    }
+    // `ksort` is stable from PHP 8 and compares two keys as `zend_compare` does: an int
+    // with a string as its decimal text with that string, two strings as PHP 8 does.
+    let text = |key: &ArrayKey| match key {
+        ArrayKey::Int(number) => number.to_string(),
+        ArrayKey::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    items.sort_by(|(a, _), (b, _)| match (a, b) {
+        (ArrayKey::Int(a), ArrayKey::Int(b)) => a.cmp(b),
+        _ => php_compare(&text(a), &text(b)),
+    });
+    let mut out = Vec::new();
+    built_query(&items, None, &mut out);
+    out.join("&")
+}
+
+/// `http_build_query` of `items` below the encoded key `prefix`, each pair added to `out`.
+fn built_query(items: &[(ArrayKey, Input)], prefix: Option<&str>, out: &mut Vec<String>) {
+    for (key, value) in items {
+        let name = match prefix {
+            Some(prefix) => format!("{prefix}%5B{}%5D", key.shown()),
+            None => key.shown(),
+        };
+        match value {
+            Input::Text(text) => out.push(format!("{name}={}", raw_url_encode(&unhex(text)))),
+            Input::Array(inner) => {
+                let inner: Vec<(ArrayKey, Input)> = inner
+                    .iter()
+                    .map(|(key, value)| (ArrayKey::of(key.clone().into_bytes()), value.clone()))
+                    .collect();
+                built_query(&inner, Some(&name), out);
+            }
+            // `parse_str` gives strings and arrays only.
+            _ => {}
+        }
+    }
+}
+
+/// PHP's `hex2bin` of hex digits that `bin2hex` wrote.
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
 }
 
 /// PHP's `urldecode`: `+` as a space and `%XX` as its byte.
@@ -659,6 +768,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// PHP's `hash_equals`: false at once for another length, else a comparison whose time does
+/// not depend on where the bytes differ, so a guess of a MAC or token learns nothing.
+fn hash_equals(known: &[u8], given: &[u8]) -> bool {
+    known.len() == given.len()
+        && known
+            .iter()
+            .zip(given)
+            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
 /// Laravel's `Encrypter::encrypt($plain, false)` under AES-256-CBC: the base64 of
 /// `{"iv":..,"value":..,"mac":..,"tag":""}` with slashes unescaped.
 fn encrypt(key: &[u8], plain: &[u8]) -> String {
@@ -700,7 +820,8 @@ fn decrypt(key: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
     if php_base64_decode(iv.as_bytes(), true)?.len() != 16 {
         return None;
     }
-    if hex(&hmac_sha256(key, format!("{iv}{value}").as_bytes())) != mac {
+    let expected = hex(&hmac_sha256(key, format!("{iv}{value}").as_bytes()));
+    if !hash_equals(expected.as_bytes(), mac.as_bytes()) {
         return None;
     }
     let iv = php_base64_decode(iv.as_bytes(), false)?;

@@ -101,6 +101,9 @@ const WEB: &str = include_str!("app_web.rs");
 /// The binary `app` of a site app's crate (P2R-712, P2R-723).
 const SITE_SERVER: &str = include_str!("app_site_main.rs");
 
+/// PHP 8's comparison of two strings, which `ksort` uses on a query's keys (P2R-723).
+const COMPARE: &str = include_str!("helper_code/php_compare.rs");
+
 /// The crate of a site app: its converted modules (or a `lib.rs` of its own when `app/`
 /// holds no code), the module `php2rust` with `config`, `database`, `http`, `routes`, `views`
 /// and `web`, and the server; `None` when a namespace of the app gives `php2rust`.
@@ -131,13 +134,14 @@ pub fn site_crate(
         "php2rust.rs".to_owned(),
         format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\npub mod http;\npub mod routes;\npub mod views;\npub mod web;\n"),
     ));
+    let web = format!("{WEB}\n{COMPARE}");
     for (name, text) in [
         ("config", config),
         ("database", DATABASE),
         ("http", HTTP),
         ("routes", routes),
         ("views", views),
-        ("web", WEB),
+        ("web", web.as_str()),
     ] {
         files.push((format!("php2rust/{name}.rs"), format!("{header}\n\n{text}")));
     }

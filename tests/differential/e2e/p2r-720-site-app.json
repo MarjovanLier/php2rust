@@ -3,6 +3,7 @@
   "masks": [
     {"pattern": "(XSRF-TOKEN|laravel_session)=[^;]+", "with": "$1=<value>"},
     {"pattern": "expires=[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", "with": "expires=<date>"},
+    {"pattern": "Max-Age=7199;", "with": "Max-Age=7200;"},
     {"pattern": "rendered in [0-9]+ms", "with": "rendered in <n>ms"},
     {"pattern": "/\\*! normalize\\.css v8\\.0\\.1 [^\\n]*", "with": "<normalize.css>"}
   ],

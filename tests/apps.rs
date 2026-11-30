@@ -497,6 +497,14 @@ fn cargo_test(dir: &Path) {
     let _held = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // CI gives each PHP version its own `CARGO_TARGET_DIR`; the app crates build there
+    // too, so the jobs of two versions on one runner never clean each other's build.
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target"),
+            PathBuf::from,
+        )
+        .join("app-crates");
     for command in [["clean", "--package=app"], ["test", "--quiet"]] {
         let run = Command::new("cargo")
             .env("RUSTFLAGS", "-D warnings")
@@ -504,7 +512,7 @@ fn cargo_test(dir: &Path) {
             .arg("--manifest-path")
             .arg(dir.join("out/Cargo.toml"))
             .arg("--target-dir")
-            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/app-crates"))
+            .arg(&target)
             .output()
             .expect("cargo runs");
         assert!(

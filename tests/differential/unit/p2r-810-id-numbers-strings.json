@@ -1,0 +1,15 @@
+{
+    "subject": "id-numbers",
+    "cases": [
+        {"name": "letters-by-bytes", "function": "Ids\\compare", "arguments": ["abc", "b"], "type": "string", "returns": "<<=---"},
+        {"name": "numbers-not-bytes", "function": "Ids\\compare", "arguments": ["10", "9"], "type": "string", "returns": "--->>="},
+        {"name": "leading-space-numeric", "function": "Ids\\compare", "arguments": [" 1", "2"], "type": "string", "returns": "<<=---"},
+        {"name": "exponent-equals-int", "function": "Ids\\compare", "arguments": ["1e3", "1000"], "type": "string", "returns": "-<=->="},
+        {"name": "overflowed-same-float", "function": "Ids\\compare", "arguments": ["9223372036854775808", "9223372036854775809"], "type": "string", "returns": "<<=---"},
+        {"name": "trailing-space-overflows", "function": "Ids\\compare", "arguments": ["-9223372036854775808 ", "-9223372036854775808"], "type": "string", "returns": "<<=---"},
+        {"name": "two-infinities-by-bytes", "function": "Ids\\compare", "arguments": ["1e999", "2e999"], "type": "string", "returns": "<<=---"},
+        {"name": "same-text", "function": "Ids\\compare", "arguments": ["abc", "abc"], "type": "string", "returns": "-<=->="},
+        {"name": "upper-before-lower", "function": "Ids\\compare", "arguments": ["Z", "a"], "type": "string", "returns": "<<=---"},
+        {"name": "digit-byte-bounds", "function": "Ids\\compare", "arguments": ["/", "0"], "type": "string", "returns": "<<=---"}
+    ]
+}

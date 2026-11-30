@@ -1,0 +1,6 @@
+{
+    "subject": "id-numbers-program",
+    "cases": [
+        {"name": "run", "stdout": "8001015009087 modern\n8701105800085 modern\n8001015009088 rejected\n123 rejected\n4806010046080 modern\n8001015009004 legacy\nvalid 4\n", "exit": 0}
+    ]
+}

@@ -309,7 +309,9 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   a check against null does.
   Other uses of a union value (echo, maths, comparisons) stop.
 - `$o?->p` and `$o?->m($x)` on a nullable object become `o.as_ref().map(|o| ..)`,
-  and `??` works on the result.
+  and `??` works on the result. On a call or an earlier `?->` (`C::find($id)?->a()?->b()`)
+  each link gets its own `map` or `and_then` over the value, whose argument may be any
+  expression that does not throw, and `?->` calls an enum's methods too.
 - maps (`array<string, V>`, `array<int, V>`, `array<array-key, V>`): each becomes an
   `IndexMap`, which keeps PHP's key order. A string or `array-key` key becomes text, so an
   int key `5` and the key `'5'` are one key, as in PHP. A literal with a key on every
@@ -504,9 +506,10 @@ the others are findings of the Mago analyser. In short:
   `tryFrom` or `cases`.
 - Comparing, printing, cloning or testing an object (`==`, `===`, `echo`, `clone`,
   `instanceof`, `if ($object)`), and `??` on a property or a method call. `?->` on a
-  value that cannot be null, on a call result, in a chain (`$a?->b->c`), on a class that
-  changes its objects, on a void method or one that throws, and with an argument that is
-  more than a literal, a constant, a variable or a property read.
+  value that cannot be null, before `->` in a chain (`$a?->b->c`), on a class that
+  changes its objects, on a void method or one that throws, and, on a variable or
+  property, with an argument that is more than a literal, a constant, a variable or a
+  property read.
 - A union inside a list, a union field of a shape no declared type names, a union whose
   PHP type and docblock type
   disagree on int and float, `(string)` of a union that may hold a float, a list, a map,

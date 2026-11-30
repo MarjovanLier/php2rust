@@ -1868,6 +1868,35 @@ fn the_query_string_normalises_as_symfony_does() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-728: each file of an admin panel on Filament stops by name and is not converted.
+#[test]
+fn an_admin_panel_on_filament_stops() {
+    let Some(dir) = site("panel", |root| {
+        for path in [
+            "app/Filament/Resources/NoteResource.php",
+            "app/Providers/Filament/AdminPanelProvider.php",
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            fs::write(
+                file,
+                "<?php\n\nnamespace App\\Panel;\n\nfinal class Note extends Missing {}\n",
+            )
+            .expect("write");
+        }
+    }) else {
+        return;
+    };
+    let message = "an admin panel built on Filament does not convert, because its behaviour lives in vendor/filament and vendor/livewire, which php2rust does not convert (P2R-728)";
+    stops(
+        &dir,
+        &format!(
+            "app/app/Filament/Resources/NoteResource.php:1:1: {message}\napp/app/Providers/Filament/AdminPanelProvider.php:1:1: {message}\n"
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-720: a site app's `bootstrap/app.php` with a middleware call stops.
 #[test]
 fn a_site_bootstrap_outside_its_form_stops() {

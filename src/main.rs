@@ -495,6 +495,19 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
             below(&name)
         ));
     }
+    // An admin panel on Filament stops by name and is not converted (P2R-728).
+    let (panel, converted): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        app.converted.iter().partition(|path| {
+            path.starts_with("app/Filament") || path.starts_with("app/Providers/Filament")
+        });
+    for path in panel {
+        let name = path.to_string_lossy().replace('\\', "/");
+        problems.push_str(&format!(
+            "{}:1:1: an admin panel built on Filament does not convert, because its behaviour lives in vendor/filament and vendor/livewire, which php2rust does not convert (P2R-728)\n",
+            below(&name)
+        ));
+    }
+    let converted: Vec<PathBuf> = converted.into_iter().cloned().collect();
     // Laravel's own views that a site app answers with, from its vendor/ (P2R-727).
     let source = |name: &str, path: &str| convert::blade::Source {
         name: name.to_owned(),
@@ -528,7 +541,7 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
             None
         }
     };
-    let inputs = match read_inputs(app.input, shown, app.converted) {
+    let inputs = match read_inputs(app.input, shown, &converted) {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };

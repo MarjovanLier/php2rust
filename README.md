@@ -302,6 +302,12 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   `gettype($v)` gives its answer from `$v`'s type, and so does `is_scalar($v)` for a
   scalar `$v`; for any other `$v`, Mago reports the check as impossible and the
   conversion stops.
+- the input's own interfaces, as traits: a get-only property (`public string $value
+  { get; }`) becomes a getter that a class gives from its property and a backed enum
+  from its `value` or `name`. An interface may extend `ArrayAccess` with
+  `@extends ArrayAccess<K, V>`, whose methods stay plain methods of the class, and
+  `#[Override]` on a method of an interface is left out. A property of an interface is
+  PHP 8.4 syntax, and it converts for PHP 8.3 too.
 - declared union types (`int|string $id`, `bool|array{...}|string|null`): each becomes
   a generated enum with one variant per member (`IntOrString { Int(i64), String(String)
   }`), values go into it as `IntOrString::Int(5)`, and `is_scalar()`, `gettype()` and

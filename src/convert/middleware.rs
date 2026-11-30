@@ -137,6 +137,17 @@ impl Converter<'_> {
         self.site && self.listed_middleware(declaration)
     }
 
+    /// True while the code of a site's middleware class converts, where the request reads
+    /// and the answers of P2R-740 to P2R-742 convert.
+    pub(super) fn in_site_middleware(&self) -> bool {
+        self.site
+            && self.current_class.is_some_and(|index| {
+                self.middleware
+                    .iter()
+                    .any(|class| class.as_bytes() == self.classes[index].key.as_slice())
+            })
+    }
+
     fn listed_middleware(&self, declaration: &Class<'_>) -> bool {
         let key = self.name_key(&declaration.name, declaration.name.value);
         self.middleware
@@ -246,7 +257,9 @@ impl Converter<'_> {
         } else {
             &key
         };
-        if !self.site || global != b"response" || self.functions.contains_key(&self.call_key(name))
+        if !self.in_site_middleware()
+            || global != b"response"
+            || self.functions.contains_key(&self.call_key(name))
         {
             return None;
         }
@@ -315,7 +328,7 @@ impl Converter<'_> {
         let Expression::Call(Call::Function(call)) = unparenthesized(call_node) else {
             return None;
         };
-        if !self.app || !self.calls_built_in(call, b"filter_var") {
+        if !self.in_site_middleware() || !self.calls_built_in(call, b"filter_var") {
             return None;
         }
         let arguments = self.built_in_arguments(
@@ -360,7 +373,7 @@ impl Converter<'_> {
         let request = matches!(unparenthesized(bag.object),
             Expression::Variable(Variable::Direct(variable))
                 if self.known_type(variable) == Some(RustType::Request));
-        self.site && get && headers && request
+        self.in_site_middleware() && get && headers && request
     }
 
     /// A read of the request in a site's middleware: `$r->query->has(..)`,
@@ -371,7 +384,7 @@ impl Converter<'_> {
         call: &MethodCall<'_>,
         node: &Expression<'_>,
     ) -> Option<Option<(RExpr, Option<RustType>)>> {
-        if !self.site {
+        if !self.in_site_middleware() {
             return None;
         }
         let method = match &call.method {

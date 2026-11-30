@@ -2573,7 +2573,7 @@ impl Converter<'_> {
         {
             return self.json_response(instantiation, node);
         }
-        if self.site
+        if self.in_site_middleware()
             && index.is_none()
             && key.as_deref() == Some(b"symfony\\component\\httpfoundation\\redirectresponse")
         {

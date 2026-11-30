@@ -2381,6 +2381,30 @@ fn a_site_middleware_outside_its_form_stops() {
     }
 }
 
+/// P2R-740 to P2R-742: the answers and request reads of a site's middleware convert only
+/// in its middleware class; in any other class of the site they stop as before.
+#[test]
+fn a_middleware_answer_outside_a_middleware_stops() {
+    let class = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Support;\n\nuse Symfony\\Component\\HttpFoundation\\Response;\n\nfinal class Gone\n{\n    public function answer(): Response\n    {\n        return response('', 410);\n    }\n}\n";
+    let Some(dir) = site("answer-outside", |root| {
+        with_middleware(root);
+        let file = root.join("app/Support/Gone.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, class).expect("write");
+    }) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    let line = format!(
+        "app/app/Support/Gone.php:{}: calls to response are not supported (P2R-48)\n",
+        at(class, "response('', 410)")
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains(&line), "{stderr}");
+    assert_eq!(out.status.code(), Some(1));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-702: a config file of a name Laravel reads itself, and a `.env` file, stop even in
 /// the form of literals.
 #[test]

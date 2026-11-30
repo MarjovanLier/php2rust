@@ -797,6 +797,26 @@ pub struct Parts {
     pub site: bool,
 }
 
+/// The names of Laravel 13's own config files, which Laravel reads itself (P2R-702).
+const LARAVEL_CONFIG: [&str; 16] = [
+    "app",
+    "auth",
+    "broadcasting",
+    "cache",
+    "concurrency",
+    "cors",
+    "database",
+    "filesystems",
+    "hashing",
+    "images",
+    "logging",
+    "mail",
+    "queue",
+    "services",
+    "session",
+    "view",
+];
+
 /// The read files of an app in their forms (P2R-701 to P2R-703).
 pub fn read(files: Vec<ReadFile>) -> Read {
     let mut text = String::new();
@@ -825,6 +845,18 @@ pub fn read(files: Vec<ReadFile>) -> Read {
             }
             _ => "a config file is read only as an array of literals and env() calls (P2R-702)",
         };
+        // Laravel reads a config file of its own name itself, which the converted server
+        // does not (P2R-702).
+        if let Some(name) = config_name
+            .as_deref()
+            .filter(|name| LARAVEL_CONFIG.contains(name))
+        {
+            text.push_str(&format!(
+                "{}:1:1: Laravel reads config/{name}.php itself, which a converted app does not read yet (P2R-702)\n",
+                file.shown
+            ));
+            continue;
+        }
         let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
         let tokens = tokens(&parsed);
         let mut cursor = Cursor {
@@ -859,7 +891,7 @@ pub fn read(files: Vec<ReadFile>) -> Read {
         } else {
             // A site's middleware are no part of P2R-717's form (P2R-730).
             let message = if site.is_some() {
-                "a middleware converts only as a class of the app (P2R-730)"
+                "a middleware converts only as a class of the app in the form of P2R-733 (P2R-730)"
             } else {
                 "a middleware converts only as a class of the app (P2R-717)"
             };

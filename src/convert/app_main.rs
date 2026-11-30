@@ -25,6 +25,10 @@ fn main() -> ExitCode {
     let Ok(path) = std::env::var("DB_DATABASE") else {
         return stop("DB_DATABASE names no SQLite file");
     };
+    // Laravel would read `.env`, which the converted server does not (P2R-702, P2R-712).
+    if std::path::Path::new(".env").exists() {
+        return stop(".env exists, which Laravel would read and the converted app does not");
+    }
     if let Err(error) = database::open(&path) {
         return stop(&format!("{path}: {error}"));
     }

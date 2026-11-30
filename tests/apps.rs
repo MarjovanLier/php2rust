@@ -1920,6 +1920,181 @@ fn a_host_is_refused_as_symfony_does() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// The crate test of `a_forwarded_request_reads_as_symfony_does`: each line of
+/// `requests.txt` is a target and `name=value` headers, each in hex and split by spaces, and
+/// the same line of `read.txt` what Laravel's request gives for it, in hex.
+const ORIGIN_TEST: &str = r#"
+#[test]
+fn every_request_reads_as_symfony_does() {
+    let unhex = |text: &str| {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect::<Vec<u8>>()
+    };
+    let requests = std::fs::read_to_string("requests.txt").expect("requests.txt");
+    let read = std::fs::read_to_string("read.txt").expect("read.txt");
+    let mut wrong = Vec::new();
+    for (line, php) in requests.lines().zip(read.lines()) {
+        let mut parts = line.split(' ');
+        let target = String::from_utf8(unhex(parts.next().expect("target"))).expect("utf-8");
+        let headers: Vec<(String, Vec<u8>)> = parts
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').expect("name=value");
+                (String::from_utf8(unhex(name)).expect("utf-8"), unhex(value))
+            })
+            .collect();
+        let rust = app::php2rust::web::Origin::described(&headers, "127.0.0.1", &target, true);
+        let php = String::from_utf8(unhex(php)).expect("utf-8");
+        if rust != php {
+            wrong.push(format!("{target} {headers:?}: Rust {rust:?}, PHP {php:?}"));
+        }
+    }
+    assert_eq!(requests.lines().count(), read.lines().count());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+}
+"#;
+
+/// P2R-732: with every proxy trusted, the converted site reads the host, scheme, port,
+/// client address and full URL of a request as Laravel's request does, over seeded
+/// requests of `Host` and the `X-Forwarded-*` headers, checked against PHP.
+#[test]
+fn a_forwarded_request_reads_as_symfony_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    let Some(dir) = site("origin", |_| {}) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pools: [(&str, &[&str]); 6] = [
+        (
+            "Host",
+            &[
+                "127.0.0.1:8000",
+                "example.test",
+                "Example.TEST:8443",
+                "[::1]:8080",
+                "a.test:80",
+                "bad_host!",
+            ],
+        ),
+        (
+            "X-Forwarded-Host",
+            &[
+                "",
+                ", a.test",
+                "www.example.test",
+                "a.test:8443",
+                "[::1]:9000",
+                "a.test, b.test",
+                "bad host",
+                "a.test:0",
+                "a.test:00",
+            ],
+        ),
+        (
+            "X-Forwarded-Port",
+            &["", "0", "00", "8080", "abc", " 443 ", "-1"],
+        ),
+        (
+            "X-Forwarded-Proto",
+            &["", "https", "HTTPS", "on", "ssl", "1", "http, https", "off"],
+        ),
+        (
+            "X-Forwarded-For",
+            &[
+                "",
+                "1.2.3.4",
+                "1.2.3.4:5678",
+                "[2001:db8::1]:80, 9.9.9.9",
+                "bad, 2.2.2.2",
+                "[::1",
+                "::1",
+                "01.2.3.4, 5.6.7.8",
+            ],
+        ),
+        ("X-Forwarded-Prefix", &["", "/sub", "/sub/", "/a/b/"]),
+    ];
+    let targets = ["/feed", "/feed/", "/", "/a/b?b=2&a", "/x%20y/?q=1"];
+    let mut state: u64 = 0x0000_0000_0f0e_d0c5;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let mut lines = Vec::new();
+    for _ in 0..3000 {
+        let mut line = hex(targets[next(targets.len())].as_bytes());
+        for (index, (name, values)) in pools.iter().enumerate() {
+            // The Host is always sent; each forwarded header half of the time.
+            if index > 0 && next(2) == 0 {
+                continue;
+            }
+            let value = values[next(values.len())];
+            line.push_str(&format!(
+                " {}={}",
+                hex(name.as_bytes()),
+                hex(value.as_bytes())
+            ));
+        }
+        lines.push(line);
+    }
+    fs::write(dir.join("out/requests.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = r#"require $argv[1] . '/vendor/autoload.php';
+use Illuminate\Http\Request;
+// Laravel turns a warning into an exception, and answers 500.
+set_error_handler(function ($severity, $message) { throw new ErrorException($message, 0, $severity); });
+Request::setTrustedProxies(['0.0.0.0/0', '::/0'], Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_HOST | Request::HEADER_X_FORWARDED_PORT | Request::HEADER_X_FORWARDED_PROTO | Request::HEADER_X_FORWARDED_PREFIX | Request::HEADER_X_FORWARDED_AWS_ELB);
+foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
+    $parts = explode(' ', $line);
+    $target = hex2bin(array_shift($parts));
+    $server = ['REMOTE_ADDR' => '127.0.0.1'];
+    foreach ($parts as $pair) {
+        [$name, $value] = explode('=', $pair);
+        $server['HTTP_' . strtoupper(str_replace('-', '_', hex2bin($name)))] = hex2bin($value);
+    }
+    $request = Request::create($target, 'GET', [], [], [], $server);
+    try {
+        $out = $request->getHost() . '|' . $request->getScheme() . '|' . $request->getPort() . '|' . $request->getClientIp() . '|' . $request->fullUrl();
+    } catch (Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException) {
+        $out = 'refused';
+    } catch (ErrorException) {
+        $out = 'error';
+    }
+    echo bin2hex($out), "\n";
+}"#;
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/requests.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/read.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/origin.rs"), ORIGIN_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-723: the converted site normalises a query string as Symfony's
 /// `normalizeQueryString` does, over seeded queries of keys with brackets, numbers, dots,
 /// spaces, NUL and bytes that are not UTF-8, checked against PHP.
@@ -2129,7 +2304,7 @@ fn a_site_middleware_outside_its_form_stops() {
     stops(
         &dir,
         &format!(
-            "app/bootstrap/app.php:{}: a middleware converts only as a class of the app (P2R-730)\n",
+            "app/bootstrap/app.php:{}: a middleware converts only as a class of the app in the form of P2R-733 (P2R-730)\n",
             at(&text, "\\Illuminate\\Http\\Middleware\\HandleCors")
         ),
     );
@@ -2174,6 +2349,30 @@ fn a_site_middleware_outside_its_form_stops() {
         assert_eq!(out.status.code(), Some(1), "{test}");
         fs::remove_dir_all(&dir).expect("clean up");
     }
+}
+
+/// P2R-702: a config file of a name Laravel reads itself, and a `.env` file, stop even in
+/// the form of literals.
+#[test]
+fn a_config_file_laravel_reads_and_dotenv_stop() {
+    let Some(dir) = site("laravel-config", |root| {
+        let file = root.join("config/session.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, "<?php\n\nreturn [\n    'lifetime' => 1,\n];\n").expect("write");
+        fs::write(
+            root.join("config/shop.php"),
+            "<?php\n\nreturn ['name' => 'x'];\n",
+        )
+        .expect("write");
+        fs::write(root.join(".env"), "APP_NAME=Shop\n").expect("write");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/config/session.php:1:1: Laravel reads config/session.php itself, which a converted app does not read yet (P2R-702)\napp/.env: Laravel reads .env, which a converted app does not read; give its values in the environment (P2R-702)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
 }
 
 /// P2R-728: each file of an admin panel on Filament stops by name and is not converted.

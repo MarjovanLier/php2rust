@@ -296,7 +296,18 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             source: file.source,
         })
         .partition(|file| file.name == "routes/api.php");
-    let read = convert::app::read(read);
+    let mut read = convert::app::read(read);
+    // Laravel reads `.env`, which the converted server does not (P2R-702).
+    if input.join(".env").exists() {
+        let at = if shown.ends_with('/') {
+            format!("{shown}.env")
+        } else {
+            format!("{shown}/.env")
+        };
+        read.problems.push_str(&format!(
+            "{at}: Laravel reads .env, which a converted app does not read; give its values in the environment (P2R-702)\n"
+        ));
+    }
     if let Some(site) = read.site {
         let site_files = match read_inputs(input, &shown, &site_paths) {
             Ok(files) => files,

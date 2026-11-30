@@ -152,6 +152,11 @@ pub fn handle(
         let origin = Origin::of(&header, peer, routes::TRUSTED);
         let asked_method = header("Access-Control-Request-Method");
         let asked_headers = header("Access-Control-Request-Headers");
+        // `getPort()` reads past an empty forwarded host, a warning that Laravel answers
+        // with 500, before its CORS (P2R-732).
+        if origin.empty_forwarded_host {
+            return error(500, "Server Error", json);
+        }
         if http::host_refused(&origin.host_header) {
             return error(400, "Bad request.", json);
         }
@@ -183,6 +188,9 @@ pub fn handle(
 pub struct Origin {
     /// The value whose host P2R-712 checks: the first forwarded host, or the `Host`.
     host_header: Vec<u8>,
+    /// Whether a trusted `X-Forwarded-Host` is sent with an empty first value, on which
+    /// `getPort()` reads past the end of a string and Laravel answers 500 (P2R-732).
+    empty_forwarded_host: bool,
     secure: bool,
     /// The host in lower case, without its port.
     host: String,
@@ -196,19 +204,13 @@ pub struct Origin {
 
 impl Origin {
     fn of<'h>(header: &impl Fn(&str) -> Option<&'h [u8]>, peer: &str, trusted: bool) -> Origin {
-        // The trimmed values of a forwarded header, split by `,`, when the proxies are trusted.
-        let forwarded = |name: &str| -> Vec<String> {
-            if !trusted {
-                return Vec::new();
-            }
-            header(name).map_or_else(Vec::new, |value| {
-                String::from_utf8_lossy(value)
-                    .split(',')
-                    .map(|part| part.trim().to_owned())
-                    .collect()
-            })
+        // `getTrustedValues()`: a trusted forwarded header that is sent gives its values,
+        // split by `,` and trimmed, an empty first value included.
+        let first = |name: &str| -> Option<String> {
+            let value = header(name).filter(|_| trusted)?;
+            let text = String::from_utf8_lossy(value);
+            Some(text.split(',').next().unwrap_or_default().trim().to_owned())
         };
-        let first = |name: &str| forwarded(name).into_iter().next().filter(|v| !v.is_empty());
         let secure = first("X-Forwarded-Proto").is_some_and(|proto| {
             matches!(
                 proto.to_ascii_lowercase().as_str(),
@@ -225,34 +227,85 @@ impl Origin {
             .to_ascii_lowercase();
         let host = cut_port(&shown).to_owned();
         let default = if secure { 443 } else { 80 };
-        // `getPort()`: the forwarded port, else the port of the forwarded host, else the
-        // `Host` header's, each after its last `:` (after `]` for IPv6).
-        let port_of = |text: &str| -> Option<i64> {
-            let after = if text.starts_with('[') {
-                text.rfind(']').map_or(0, |at| at)
+        // `getPort()`: what follows the first `:` after the last `]` of an IPv6 host, or
+        // the last `:`, read by `(int)` unless PHP takes it as false (`""` or `"0"`).
+        let port_of = |text: &str| -> i64 {
+            let at = if text.starts_with('[') {
+                let after = text.rfind(']').unwrap_or(0);
+                text[after..].find(':').map(|at| at + after)
             } else {
-                0
+                text.rfind(':')
             };
-            let at = text[after..].rfind(':')? + after;
-            let digits = &text[at + 1..];
-            (!digits.is_empty()).then(|| php_int(digits))
+            match at.map(|at| &text[at + 1..]) {
+                Some(digits) if !digits.is_empty() && digits != "0" => php_int(digits),
+                _ => default,
+            }
         };
-        let port = match first("X-Forwarded-Port") {
-            Some(port) => php_int(&port),
-            None => port_of(&shown).unwrap_or(default),
+        let port = match (first("X-Forwarded-Port"), &forwarded_host) {
+            // Symfony reads the port as the host `0.0.0.0:<port>`.
+            (Some(port), _) => port_of(&format!("0.0.0.0:{port}")),
+            (None, Some(forwarded)) => port_of(forwarded),
+            (None, None) => port_of(&String::from_utf8_lossy(header("Host").unwrap_or_default())),
         };
-        let ip = client_ip(&forwarded("X-Forwarded-For"), peer);
+        let all = |name: &str| -> Vec<String> {
+            header(name)
+                .filter(|_| trusted)
+                .map(|value| {
+                    String::from_utf8_lossy(value)
+                        .split(',')
+                        .map(|part| part.trim().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let ip = client_ip(&all("X-Forwarded-For"), peer);
         let prefix = first("X-Forwarded-Prefix")
             .map(|prefix| prefix.trim_end_matches('/').to_owned())
             .unwrap_or_default();
         Origin {
             host_header,
+            // `getPort()` reads the host only without a forwarded port.
+            empty_forwarded_host: forwarded_host.is_some_and(|host| host.is_empty())
+                && first("X-Forwarded-Port").is_none(),
             secure,
             host,
             port,
             ip,
             prefix,
         }
+    }
+
+    /// The host, scheme, port, client address and full URL of `target` as Symfony and
+    /// Laravel read them, joined by `|`; `refused` for a host that P2R-712 refuses and
+    /// `error` for an empty forwarded host, which Laravel answers with 500 (P2R-732). The
+    /// tests compare it with PHP.
+    pub fn described(
+        headers: &[(String, Vec<u8>)],
+        peer: &str,
+        target: &str,
+        trusted: bool,
+    ) -> String {
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_slice())
+        };
+        let origin = Origin::of(&header, peer, trusted);
+        if origin.empty_forwarded_host {
+            return "error".to_owned();
+        }
+        if http::host_refused(&origin.host_header) {
+            return "refused".to_owned();
+        }
+        let scheme = if origin.secure { "https" } else { "http" };
+        format!(
+            "{}|{scheme}|{}|{}|{}",
+            origin.host,
+            origin.port,
+            origin.ip,
+            full_url(&origin, target)
+        )
     }
 
     /// `getSchemeAndHttpHost()`: the scheme, the host and a port that is not the default.
@@ -299,7 +352,11 @@ fn client_ip(forwarded: &[String], peer: &str) -> String {
         .iter()
         .map(|value| {
             if let Some(rest) = value.strip_prefix('[') {
-                rest.find(']').map_or(rest, |end| &rest[..end]).to_owned()
+                // `substr($ip, 1, strpos($ip, ']', 1) - 1)`; without `]` PHP's length is -1.
+                match rest.find(']') {
+                    Some(end) => rest[..end].to_owned(),
+                    None => rest[..rest.len().saturating_sub(1)].to_owned(),
+                }
             } else if value.find('.').is_some_and(|at| at > 0) && value.matches(':').count() == 1 {
                 value.split(':').next().unwrap_or_default().to_owned()
             } else {
@@ -607,10 +664,10 @@ fn redirect(to: &'static str) -> Response {
 /// (P2R-723).
 fn full_url(origin: &Origin, target: &str) -> String {
     let info = http::path_info(target);
-    // `url()` trims the `/` after the prefix and the path together.
-    let path = format!("{}{info}", origin.prefix);
-    let path = path.trim_end_matches('/');
-    let host = origin.scheme_and_host();
+    // `url()` trims every `/` at the end of the whole URL, also of `http://` when the host
+    // and the path are empty.
+    let url = format!("{}{}{info}", origin.scheme_and_host(), origin.prefix);
+    let url = url.trim_end_matches('/');
     let query = target
         .split('#')
         .next()
@@ -621,14 +678,14 @@ fn full_url(origin: &Origin, target: &str) -> String {
         .map(|query| normalized_query(query.as_bytes()))
         .unwrap_or_default();
     if normalized.is_empty() {
-        format!("{host}{path}")
+        url.to_owned()
     } else {
         let question = if format!("{}{info}", origin.prefix) == "/" {
             "/?"
         } else {
             "?"
         };
-        format!("{host}{path}{question}{normalized}")
+        format!("{url}{question}{normalized}")
     }
 }
 

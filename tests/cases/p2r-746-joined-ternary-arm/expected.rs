@@ -28,10 +28,44 @@ pub fn both(count: i64, text: &str) -> String {
     };
 }
 
+pub fn uses(wanted: bool, text: &str, given: Option<&str>) -> String {
+    let length = (if wanted {
+        format!("{}!", text)
+    } else {
+        "x".to_owned()
+    })
+    .len() as i64;
+    let chosen = given.map(ToOwned::to_owned).unwrap_or_else(|| {
+        if wanted {
+            format!("g{}", text)
+        } else {
+            "none".to_owned()
+        }
+    });
+    let same = (if (if wanted {
+        format!("a{}", text)
+    } else {
+        "b".to_owned()
+    }) == "ax"
+    {
+        "same"
+    } else {
+        "other"
+    })
+    .to_string();
+    return format!("{} {} {} {}", length, chosen, same, suffix(!wanted, text));
+}
+
 fn main() {
     print!("{}", suffix(true, "a=1"));
     print!(" ");
     print!("{}", suffix(false, "a=1"));
+    print!("\n");
+    print!("{}", uses(true, "x", None));
+    print!(" ");
+    print!("{}", uses(false, "x", Some("set")));
+    print!(" ");
+    print!("{}", uses(true, "y", Some("set")));
     print!("\n");
     print!("{}", prefix(true, "x"));
     print!(" ");

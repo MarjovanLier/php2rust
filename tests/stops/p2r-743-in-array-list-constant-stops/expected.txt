@@ -1,0 +1,2 @@
+input.php:11:25: in_array() on a list constant converts only a string needle (P2R-743)
+input.php:16:16: in_array() converts only with three positional arguments, the last true, because PHP otherwise compares loosely (P2R-163)

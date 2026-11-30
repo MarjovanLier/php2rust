@@ -239,7 +239,17 @@
     {
       "name": "prepended-forwarded-address-passes",
       "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Host": "10.0.0.1"}},
-      "response": {"status": 410, "headers": {"X-Frame-Options": "SAMEORIGIN"}, "body": ""}
+      "response": {"status": 410, "headers": {"X-Frame-Options": "SAMEORIGIN", "X-Served-Host": "10.0.0.1"}, "body": ""}
+    },
+    {
+      "name": "appended-reads-the-plain-host",
+      "request": {"method": "GET", "path": "/feed", "headers": {"Host": "Example.TEST:8080"}},
+      "response": {"status": 410, "headers": {"X-Served-Host": "example.test"}, "body": ""}
+    },
+    {
+      "name": "appended-refuses-a-forwarded-host",
+      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Host": "::1", "Accept": "application/json"}},
+      "response": {"status": 400, "headers": {"Set-Cookie": null, "X-Frame-Options": null}, "body": "{\n    \"message\": \"Bad request.\"\n}"}
     },
     {
       "name": "prepended-foreign-host-keeps-the-raw-target",

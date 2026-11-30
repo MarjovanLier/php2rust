@@ -22,6 +22,8 @@ final class SecurityHeaders
 
         $response->headers->set('X-Content-Type-Options', 'nosniff');
         $response->headers->set('X-Frame-Options', 'SAMEORIGIN');
+        // The host as the trusted proxy names it, for the access log.
+        $response->headers->set('X-Served-Host', $request->getHost());
 
         // The server's own name is no business of the client.
         $response->headers->remove('X-Powered-By');

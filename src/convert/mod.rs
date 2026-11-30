@@ -1002,8 +1002,9 @@ struct Converter<'c> {
     /// True while the arguments of a `?->` on a call convert, inside its closure (P2R-830).
     nullsafe_arguments: bool,
     /// The type of each `mixed` parameter of a static method, by class key, lowercase
-    /// method name and position, joined from the input's calls (P2R-870).
-    mixed_parameters: HashMap<(Vec<u8>, Vec<u8>, usize), TUnion>,
+    /// method name and position, joined from the input's calls, or why there is none
+    /// (P2R-870).
+    mixed_parameters: HashMap<mixed::Slot, Result<TUnion, &'static str>>,
     /// The flow blocks of the `throw`s and calls that throw so far in the body of the `try`
     /// that is converting, which lead to its handlers (P2R-214).
     attempt: Option<Vec<usize>>,

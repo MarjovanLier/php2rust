@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::union::TUnion;
-use mago_span::{HasSpan, Span};
 use mago_syntax::cst::*;
 use mago_syntax::walker::Walker;
 
@@ -14,14 +13,15 @@ use super::classes::ARRAY_ACCESS_METHODS;
 use super::lists::unparenthesized;
 
 /// A `mixed` parameter: its class key, lowercase method name and position.
-type Slot = (Vec<u8>, Vec<u8>, usize);
+pub(super) type Slot = (Vec<u8>, Vec<u8>, usize);
 
-/// A `mixed` parameter with its PHP name without `$` and the span of its declaration.
-type Wanted = (Slot, Vec<u8>, Span);
+/// A `mixed` parameter with its PHP name without `$`.
+type Wanted = (Slot, Vec<u8>);
 
-/// Why a call gives a `mixed` parameter no type. The problem stands on the parameter: a
-/// call of a method whose parameter has no type is refused, and its span contains the
-/// argument's, so a problem on the argument would never print (P2R-03).
+/// Why a call gives a `mixed` parameter no type. The signature reads it where it would
+/// report P2R-22, on the parameter, so a method the tool leaves out reports nothing, and
+/// a call of a method whose parameter has no type is refused with a span that contains
+/// the argument's, so a problem on the argument would never print (P2R-03).
 const SPREAD: &str =
     "a call passes this mixed parameter a spread argument, which gives it no type (P2R-870)";
 const MIXED: &str =
@@ -45,7 +45,7 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Vec<&'ast StaticMethodCall<'arena>>> for
 impl Converter<'_> {
     /// Joins, for each `mixed` parameter of a static method of a class or enum of the
     /// input, the types of the arguments the input's calls pass for it, and records the
-    /// joined type for the method's signature (P2R-870).
+    /// joined type, or why there is none, for the method's signature (P2R-870).
     pub(super) fn decide_mixed_parameters(&mut self, program: &Program<'_>) {
         let wanted = self.mixed_slots(program);
         if wanted.is_empty() {
@@ -88,16 +88,14 @@ impl Converter<'_> {
                 }
             }
         }
-        for (at, (slot, _, span)) in wanted.into_iter().enumerate() {
+        for (at, (slot, _)) in wanted.into_iter().enumerate() {
             let atomics = std::mem::take(&mut joined[at]);
-            match failed.get(&at) {
-                Some(problem) => self.refuse(&span, *problem),
-                None if atomics.is_empty() => self.refuse(&span, NO_CALL),
-                None => {
-                    self.mixed_parameters
-                        .insert(slot, TUnion::from_vec(atomics));
-                }
-            }
+            let joined = match failed.get(&at) {
+                Some(problem) => Err(*problem),
+                None if atomics.is_empty() => Err(NO_CALL),
+                None => Ok(TUnion::from_vec(atomics)),
+            };
+            self.mixed_parameters.insert(slot, joined);
         }
     }
 
@@ -139,7 +137,7 @@ impl Converter<'_> {
                     {
                         let slot = (class.clone(), method.name.value.to_ascii_lowercase(), at);
                         let name = parameter.variable.name[1..].to_vec();
-                        wanted.push((slot, name, parameter.span()));
+                        wanted.push((slot, name));
                     }
                 }
             }
@@ -170,7 +168,7 @@ impl Converter<'_> {
             return;
         };
         let method = name.value.to_ascii_lowercase();
-        for (at, ((owner, called, position), php, _)) in wanted.iter().enumerate() {
+        for (at, ((owner, called, position), php)) in wanted.iter().enumerate() {
             if *owner != class || *called != method {
                 continue;
             }

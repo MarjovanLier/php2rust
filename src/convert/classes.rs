@@ -1732,15 +1732,18 @@ impl Converter<'_> {
                         .cloned(),
                     None => declared.cloned(),
                 };
-                // A static method's `mixed` takes the types its calls pass (P2R-870).
-                let declared = match declared {
-                    Some(union) if union.is_mixed() => Some(
-                        self.mixed_parameters
-                            .get(&(class.to_vec(), key.clone(), parameters.len()))
-                            .cloned()
-                            .unwrap_or(union),
-                    ),
-                    other => other,
+                // A static method's `mixed` takes the types its calls pass, and its
+                // problem stands here, where a method that converts reads it (P2R-870).
+                let slot = (class.to_vec(), key.clone(), parameters.len());
+                let declared = match (declared, self.mixed_parameters.get(&slot)) {
+                    (Some(union), Some(joined)) if union.is_mixed() => match joined.clone() {
+                        Ok(joined) => Some(joined),
+                        Err(problem) => {
+                            self.refuse(parameter, problem);
+                            Some(union)
+                        }
+                    },
+                    (declared, _) => declared,
                 };
                 // K and V are never mixed, so a mixed type that is gone was replaced.
                 if mixed && !declared.as_ref().is_some_and(TUnion::is_mixed) {

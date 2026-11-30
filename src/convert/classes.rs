@@ -32,6 +32,9 @@ pub(super) struct ClassInfo {
     /// The properties the class body declares, each with the Rust text of its default,
     /// after `fields` in the struct (P2R-140).
     declared: Vec<(ParameterSignature, String)>,
+    /// The properties a readonly class declares in its body, which the constructor's body
+    /// sets, after `fields` in the struct (P2R-840).
+    derived: Vec<ParameterSignature>,
     /// False when a constructor parameter was refused, so `new` cannot check its
     /// arguments against `fields`.
     complete: bool,
@@ -77,6 +80,7 @@ impl ClassInfo {
             rust_name,
             fields: Vec::new(),
             declared: Vec::new(),
+            derived: Vec::new(),
             complete: true,
             writable: false,
             changing: false,
@@ -615,6 +619,7 @@ impl Converter<'_> {
             .fields
             .iter()
             .chain(class.declared.iter().map(|(f, _)| f))
+            .chain(&class.derived)
     }
 
     /// The class a class declaration registered, when its name converts.
@@ -794,7 +799,8 @@ impl Converter<'_> {
                 ClassLikeMember::Method(method) => method,
                 // Checked where the constants are read (P2R-280).
                 ClassLikeMember::Constant(_) | ClassLikeMember::TraitUse(_) => continue,
-                ClassLikeMember::Property(_) if !readonly => continue,
+                // A readonly class's properties are checked where they are read (P2R-840).
+                ClassLikeMember::Property(_) => continue,
                 _ if readonly => {
                     self.refuse(
                         member,
@@ -864,7 +870,14 @@ impl Converter<'_> {
                         "a class can have one constructor only (P2R-130)",
                     );
                 }
-                self.constructor_shape(method, data);
+                // The body of a readonly class that declares properties sets them, which
+                // `new` checks (P2R-840).
+                let derived = readonly
+                    && declaration
+                        .members
+                        .iter()
+                        .any(|member| matches!(member, ClassLikeMember::Property(_)));
+                self.constructor_shape(method, data, derived);
             }
         }
     }
@@ -1130,10 +1143,11 @@ impl Converter<'_> {
     /// A constructor converts only when every parameter promotes to a typed property and
     /// its body is empty (P2R-130). laravel-data's attributes are left out on every class
     /// (P2R-381); `data` (the class extends Spatie's `Data`) adds the check of the names
-    /// `Data` declares (P2R-350).
-    fn constructor_shape(&mut self, method: &Method<'_>, data: bool) {
+    /// `Data` declares (P2R-350). With `derived`, the body sets the properties a readonly
+    /// class declares, which `new` checks as it converts it (P2R-840).
+    fn constructor_shape(&mut self, method: &Method<'_>, data: bool, derived: bool) {
         match &method.body {
-            MethodBody::Concrete(block) if block.statements.is_empty() => {}
+            MethodBody::Concrete(block) if block.statements.is_empty() || derived => {}
             _ => self.refuse(
                 &method.name,
                 "a constructor with a body is not supported (P2R-130)",
@@ -1279,6 +1293,7 @@ impl Converter<'_> {
     /// and a literal default (P2R-140). Each one can change.
     fn declared_properties(&mut self, declaration: &Class<'_>, index: usize) {
         if is_readonly(declaration) {
+            self.derived_properties(declaration, index);
             return;
         }
         for member in declaration.members.iter() {
@@ -1334,6 +1349,98 @@ impl Converter<'_> {
                 }
             }
         }
+    }
+
+    /// The properties a readonly class declares in its body, each with a type and no
+    /// default, which its constructor's body sets (P2R-840).
+    fn derived_properties(&mut self, declaration: &Class<'_>, index: usize) {
+        for member in declaration.members.iter() {
+            let ClassLikeMember::Property(property) = member else {
+                continue;
+            };
+            let Property::Plain(plain) = property else {
+                self.refuse(property, "a property hook is not supported (P2R-840)");
+                continue;
+            };
+            let form = MemberForm::of_property(property, self.analysed(property).resolved);
+            let problem = if let Some(var) = form.var {
+                Some((var, "var is not supported (P2R-140)"))
+            } else if let Some(group) = form.attribute_groups.first() {
+                Some((group.span, "attributes are not supported (P2R-07)"))
+            } else if let Some(modifier) = form.doubled() {
+                Some((modifier.span, DOUBLED_MODIFIER))
+            } else if let Some(modifier) = form.wider_set() {
+                Some((modifier.span, WIDER_SET))
+            } else {
+                form.first(&[ModifierKind::Static, ModifierKind::Abstract])
+                    .map(|modifier| {
+                        (
+                            modifier.span,
+                            "a static or abstract property is not supported (P2R-840)",
+                        )
+                    })
+            };
+            if let Some((span, message)) = problem {
+                self.refuse(&span, message);
+                continue;
+            }
+            for item in plain.items.iter() {
+                match item {
+                    PropertyItem::Abstract(item) if plain.hint.is_some() => {
+                        self.derived_property(declaration, index, &item.variable, plain.hint.as_ref());
+                    }
+                    _ => self.refuse(
+                        item,
+                        "a property of a readonly class needs a type and no default, and the constructor sets it (P2R-840)",
+                    ),
+                }
+            }
+        }
+    }
+
+    /// One property of a readonly class that its constructor's body sets, added to the
+    /// class at `index` when its type converts (P2R-840).
+    fn derived_property(
+        &mut self,
+        declaration: &Class<'_>,
+        index: usize,
+        variable: &DirectVariable<'_>,
+        hint: Option<&Hint<'_>>,
+    ) {
+        let php_name = &variable.name[1..];
+        let Some(rust_name) = self.rust_name(php_name, variable) else {
+            return;
+        };
+        if self.properties(index).any(|f| f.rust_name == rust_name) {
+            self.refuse(
+                variable,
+                format!("{rust_name} is already the Rust name of another property (P2R-131)"),
+            );
+            return;
+        }
+        let class = self.name_key(&declaration.name, declaration.name.value);
+        let declared = self
+            .codebase
+            .get_property(&class, variable.name)
+            .and_then(|p| p.type_metadata.as_ref())
+            .map(|t| &t.type_union);
+        let Some(ty) = self.declared_type(variable, declared, hint) else {
+            return;
+        };
+        if types::nullable_object(&ty) {
+            self.refuse(variable, types::NULLABLE_OBJECT);
+            return;
+        }
+        self.classes[index].derived.push(ParameterSignature {
+            php_name: php_name.to_vec(),
+            rust_name,
+            snake: std::str::from_utf8(php_name)
+                .unwrap_or_default()
+                .to_snake_case(),
+            ty,
+            mode: Mode::Shared,
+            default: None,
+        });
     }
 
     /// One declared property with a type and a default, added to the class at `index`
@@ -2134,7 +2241,6 @@ impl Converter<'_> {
     /// and the converted methods (P2R-130, P2R-135, P2R-137).
     pub(super) fn class_item(&mut self, declaration: &Class<'_>, index: usize) -> Vec<String> {
         let name = self.classes[index].rust_name.clone();
-        let fields = self.classes[index].fields.clone();
         let properties: Vec<ParameterSignature> = self.properties(index).cloned().collect();
         // A value of a changing type is never copied (P2R-141).
         let derive = if self.classes[index].changing {
@@ -2156,29 +2262,11 @@ impl Converter<'_> {
         lines.push(String::new());
         lines.push(format!("impl {name} {{"));
         lines.extend(self.constant_lines(index));
-        let parameters: Vec<String> = fields
-            .iter()
-            .map(|f| format!("{}: {}", f.rust_name, f.mode.parameter(&f.ty)))
-            .collect();
-        let open = format!("pub fn new({}) -> {name} {{", parameters.join(", "));
-        lines.push(emit(1, open));
-        let stores: Vec<String> = fields
-            .iter()
-            .map(store)
-            .chain(
-                self.classes[index]
-                    .declared
-                    .iter()
-                    .map(|(f, default)| format!("{}: {default}", f.rust_name)),
-            )
-            .collect();
-        let literal = if stores.is_empty() {
-            format!("{name} {{}}")
+        if self.classes[index].derived.is_empty() {
+            lines.extend(self.plain_new(index));
         } else {
-            format!("{name} {{ {} }}", stores.join(", "))
-        };
-        lines.push(emit(2, literal));
-        lines.push("    }".to_owned());
+            lines.extend(self.derived_new(declaration, index));
+        }
         // A method an interface declares goes into that interface's trait (P2R-371).
         self.check_missing(&declaration.name, &declaration.members, index);
         let mut traits: Vec<Vec<Vec<String>>> =
@@ -2206,6 +2294,127 @@ impl Converter<'_> {
         }
         lines.push("}".to_owned());
         lines.extend(self.trait_impls(index, traits));
+        lines
+    }
+
+    /// `new` of the class at `index`, which stores its parameters and the defaults of its
+    /// declared properties (P2R-133, P2R-140).
+    fn plain_new(&self, index: usize) -> Vec<String> {
+        let name = &self.classes[index].rust_name;
+        let fields = &self.classes[index].fields;
+        let parameters: Vec<String> = fields
+            .iter()
+            .map(|f| format!("{}: {}", f.rust_name, f.mode.parameter(&f.ty)))
+            .collect();
+        let open = format!("pub fn new({}) -> {name} {{", parameters.join(", "));
+        let stores: Vec<String> = fields
+            .iter()
+            .map(store)
+            .chain(
+                self.classes[index]
+                    .declared
+                    .iter()
+                    .map(|(f, default)| format!("{}: {default}", f.rust_name)),
+            )
+            .collect();
+        let literal = if stores.is_empty() {
+            format!("{name} {{}}")
+        } else {
+            format!("{name} {{ {} }}", stores.join(", "))
+        };
+        vec![emit(1, open), emit(2, literal), "    }".to_owned()]
+    }
+
+    /// `new` of a readonly class whose constructor's body sets the properties the class
+    /// declares: a `let` per value in body order, then the struct (P2R-840).
+    fn derived_new(&mut self, declaration: &Class<'_>, index: usize) -> Vec<String> {
+        let name = self.classes[index].rust_name.clone();
+        let fields = self.classes[index].fields.clone();
+        let derived = self.classes[index].derived.clone();
+        let constructor = declaration.members.iter().find_map(|member| match member {
+            ClassLikeMember::Method(method) if is_constructor(method) => Some(method),
+            _ => None,
+        });
+        let statements: Vec<&Statement<'_>> = match constructor.map(|c| &c.body) {
+            Some(MethodBody::Concrete(block)) => block.statements.iter().collect(),
+            _ => Vec::new(),
+        };
+        let mut sets: Vec<(usize, &Expression<'_>)> = Vec::new();
+        for statement in &statements {
+            let found = derived_assignment(statement).and_then(|(php, value)| {
+                Some((derived.iter().position(|f| f.php_name == php)?, value))
+            });
+            match found {
+                Some((at, _)) if sets.iter().any(|(set, _)| *set == at) => self.refuse(
+                    *statement,
+                    "the constructor sets this property twice (P2R-840)",
+                ),
+                Some((_, value)) if reads_this(value) => self.refuse(
+                    value,
+                    "a value that sets a property may not read $this, because Rust has no struct yet (P2R-840)",
+                ),
+                Some(set) => sets.push(set),
+                None => self.refuse(
+                    *statement,
+                    "the constructor's body may only set the properties the class declares in its body (P2R-840)",
+                ),
+            }
+        }
+        for (at, field) in derived.iter().enumerate() {
+            if !sets.iter().any(|(set, _)| *set == at) {
+                self.refuse(
+                    &declaration.name,
+                    format!(
+                        "the constructor does not set the property ${}, which PHP rejects when it is read (P2R-840)",
+                        String::from_utf8_lossy(&field.php_name)
+                    ),
+                );
+            }
+        }
+        let signature = Signature {
+            rust_name: "new".to_owned(),
+            parameters: fields.clone(),
+            returns: None,
+            throws: false,
+        };
+        let of = BodyOf {
+            name: constructor.map_or(&declaration.name, |c| &c.name),
+            kind: "method",
+            signature: &signature,
+            parameters: &fields,
+            templated: &[],
+            depth: 2,
+        };
+        let span = constructor.map_or(declaration.span(), HasSpan::span);
+        let outer_class = self.current_class.replace(index);
+        let (body, parameters) = self.convert_body(&of, &[], |this, body| {
+            for (at, value) in &sets {
+                let field = &derived[*at];
+                if let Some(value) = this.returned_value(value, &field.ty) {
+                    let text = format!(
+                        "let {} = {};",
+                        field.rust_name,
+                        printer::expr(&value, false)
+                    );
+                    body.push(emit(2, text));
+                }
+            }
+            // The struct reads every parameter, after the values.
+            for var in 0..fields.len() {
+                this.variables.read(var, span);
+            }
+            let stores: Vec<String> = fields
+                .iter()
+                .map(store)
+                .chain(derived.iter().map(|f| f.rust_name.clone()))
+                .collect();
+            body.push(emit(2, format!("{name} {{ {} }}", stores.join(", "))));
+        });
+        self.current_class = outer_class;
+        let open = format!("pub fn new({}) -> {name} {{", parameters.join(", "));
+        let mut lines = vec![emit(1, open)];
+        lines.extend(body);
+        lines.push("    }".to_owned());
         lines
     }
 
@@ -3376,6 +3585,35 @@ fn bad_constant_modifiers(modifiers: &Sequence<'_, Modifier<'_>>) -> bool {
 /// How `new` stores a parameter in its field: a Copy value or a value it takes by value as
 /// it is, with the shorthand, and any other value as an owned copy (P2R-133, P2R-137,
 /// P2R-144).
+/// The PHP name and the value of `$this->p = value;` (P2R-840).
+fn derived_assignment<'a>(statement: &'a Statement<'a>) -> Option<(&'a [u8], &'a Expression<'a>)> {
+    let Statement::Expression(statement) = statement else {
+        return None;
+    };
+    let Expression::Assignment(assignment) = lists::unparenthesized(statement.expression) else {
+        return None;
+    };
+    let Expression::Access(Access::Property(access)) = assignment.lhs else {
+        return None;
+    };
+    let (
+        AssignmentOperator::Assign(_),
+        Expression::Variable(Variable::Direct(object)),
+        ClassLikeMemberSelector::Identifier(property),
+    ) = (&assignment.operator, access.object, &access.property)
+    else {
+        return None;
+    };
+    (object.name.get(1..) == Some(THIS)).then_some((property.value, assignment.rhs))
+}
+
+/// True when `value` reads `$this` (P2R-840).
+fn reads_this(value: &Expression<'_>) -> bool {
+    let mut found = Vec::new();
+    super::nullsafe::Variables.walk_expression(value, &mut found);
+    found.iter().any(|name| name.get(1..) == Some(THIS))
+}
+
 fn store(field: &ParameterSignature) -> String {
     let name = &field.rust_name;
     match &field.ty {

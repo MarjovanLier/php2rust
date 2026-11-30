@@ -1,0 +1,8 @@
+input.php:13:9: the constructor sets this property twice (P2R-840)
+input.php:17:22: the constructor does not set the property $other, which PHP rejects when it is read (P2R-840)
+input.php:30:22: the constructor does not set the property $copy, which PHP rejects when it is read (P2R-840)
+input.php:37:23: a value that sets a property may not read $this, because Rust has no struct yet (P2R-840)
+input.php:38:9: the constructor's body may only set the properties the class declares in its body (P2R-840)
+input.php:44:12: a static or abstract property is not supported (P2R-840)
+input.php:46:12: a property of a readonly class needs a type and no default, and the constructor sets it (P2R-840)
+input.php:53:21: a constructor with a body is not supported (P2R-130)

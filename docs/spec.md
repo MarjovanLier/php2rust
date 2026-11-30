@@ -6596,7 +6596,13 @@ a copy of the site demo app with probe middleware under `php -S` on PHP
   applies to it; the port is the first value of `X-Forwarded-Port`, else
   the port after the forwarded host's last `:`, else the scheme's default
   when a forwarded host is given, else the `Host` header's port, else
-  the scheme's default, each read as PHP's `(int)` reads it (`abc` is 0);
+  the scheme's default, each read as PHP's `(int)` reads it (`abc` is 0),
+  apart from an empty port and `0`, which PHP takes as false and which
+  give the scheme's default; a forwarded host whose first value is empty
+  gives an empty host, and without a forwarded port Laravel answers it
+  500 with the body of P2R-724 (`Server Error` as JSON) where P2R-712's
+  refusal would answer, because `getPort()` then reads past the end of a
+  string;
   the client's address is the leftmost value of `X-Forwarded-For`, with a
   `:<port>` after an IPv4 address and the brackets and port of an IPv6
   address dropped, that is an IPv4 or IPv6 address as `filter_var` reads
@@ -6606,7 +6612,10 @@ a copy of the site demo app with probe middleware under `php -S` on PHP
   default is left out) and puts the prefix before the path, the
   session's `ip_address` is that client address, and for `https` each
   cookie of P2R-723 gains `; secure` after `path=/`. The prefix changes
-  no route and no `Location`.
+  no route and no `Location`. The full URL loses every `/` at its end,
+  as `url()` trims it, so an empty host and the path `/` give `http:`.
+  Checked against `Illuminate\Http\Request` with these proxies trusted on
+  3000 seeded requests on PHP 8.3 to 8.6.
 - **P2R-733** In a site app, a class that P2R-730 prepends or appends MUST
   convert through the class converter, not by P2R-717: a class of the app
   that is `final` or has no modifier, has no attribute, no parent and no

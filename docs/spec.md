@@ -5258,7 +5258,8 @@ own tests check them (P2R-609).
   the router, all from the app's directory, with `DB_CONNECTION=sqlite`,
   `DB_DATABASE` naming that file, `APP_ENV=testing` and `APP_DEBUG=false`,
   and send the cases in order to that one server, each on a new connection
-  with `Connection: close`. It MUST compare the status code (not the status
+  with `Connection: close` and `Host: 127.0.0.1:<port>`, or the `Host` the
+  case's request names in its place. It MUST compare the status code (not the status
   line), each header the case names, matched without regard to case, and
   the whole body, first PHP against the case; a header the case does not
   name is not compared. When the app's `vendor/` is missing, the harness
@@ -5628,6 +5629,20 @@ and whitespace do not matter and anything else is a stop.
   module `php2rust::http` MUST answer a request as Laravel 13 does, in
   this order, measured on a copy of the demo app under `php -S` on PHP 8.3
   to 8.5 on 29 Nov 2026:
+  - a `Host` header that Symfony's `getHost()` refuses answers 400 with
+    the body `{"message": "Bad request."}`, written as P2R-707 writes its
+    bodies, with `Cache-Control: no-cache, private`, `Content-Type:
+    application/json` and no CORS header, before anything else. The host
+    is the header's value trimmed and without a last `:` and digits; as
+    Symfony 7.4's `isHostValid` reads it, it is refused when it is not
+    empty and is not one of: `[`, an IPv6 address and `]`; an IPv4
+    address, when it ends in `.` and digits and an optional `.`; runs of
+    ASCII letters, digits, `-` and `_`, each followed by at most one `.`.
+    The addresses are read as PHP's `filter_var` with
+    `FILTER_VALIDATE_IP` reads them. Measured on the demo app under `php
+    -S` on PHP 8.5 on 30 Nov 2026 (`bad_host!`, `a..b` and `x y` are
+    refused; `[::1]:80`, `EXAMPLE.test.` and `-a.test` are not), and
+    checked against `getHost()` on 6000 seeded hosts on PHP 8.3 to 8.6;
   - a preflight of P2R-707 answers 204, and a path whose `rawurldecode` is
     not UTF-8 answers 400 (P2R-707), whatever the length of the body;
   - a body longer than 8388608 bytes (PHP's `post_max_size` of `8M`)
@@ -6378,6 +6393,9 @@ on each version apart from those P2R-712 already lists.
   of routes/web.php that the tool reads (P2R-721)`.
 - **P2R-722** The module `php2rust::http` MUST route a site app's request
   as Laravel 13 does:
+  - a `Host` header that P2R-712 refuses answers 400 with the body of
+    P2R-724 (`Bad request.` as JSON), no cookie and no CORS header,
+    before anything else;
   - the path is read as P2R-707 reads it, and a trailing `/` of a route's
     own path is dropped, so `'/journal/'` matches `/journal` and
     `/journal/`; a literal segment matches with the same letter case;

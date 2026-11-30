@@ -200,7 +200,16 @@ impl Converter<'_> {
             self.refuse(&parameter.variable, helpers::HELPER_NAME);
             return None;
         }
-        let ty = self.declared_type(parameter, declared, parameter.hint.as_ref())?;
+        // The `Closure` of a site middleware's `handle()` is the rest of the pipeline
+        // (P2R-733).
+        let next = self.next_parameter
+            && matches!(parameter.hint.as_ref(), Some(Hint::Identifier(identifier))
+                if self.identifier_key(identifier) == b"closure");
+        let ty = if next {
+            RustType::Next
+        } else {
+            self.declared_type(parameter, declared, parameter.hint.as_ref())?
+        };
         if types::nullable_object(&ty) {
             self.refuse(parameter, types::NULLABLE_OBJECT);
             return None;

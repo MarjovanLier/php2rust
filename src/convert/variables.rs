@@ -738,6 +738,11 @@ impl Converter<'_> {
         self.settle(var, variable);
         let entry = &self.variables.entries[var];
         let known = entry.ty.clone()?;
+        // Mago types `$next` as a closure, which has no Rust type; the parameter is the rest
+        // of the pipeline and never changes (P2R-733).
+        if known == RustType::Next {
+            return Some((RExpr::Var(entry.rust_name.clone()), known));
+        }
         match self.later_type(var, &known, variable, true) {
             Ok(ty) => {
                 let name = entry.rust_name.clone();
@@ -1876,6 +1881,12 @@ impl Converter<'_> {
             .entries
             .iter()
             .rposition(|e| e.php_name == php_name && !closed(e))
+    }
+
+    /// The type the variable holds where it is read, without recording a read (P2R-734).
+    pub(super) fn known_type(&self, variable: &DirectVariable<'_>) -> Option<RustType> {
+        let var = self.lookup(variable)?;
+        self.variables.entries[var].ty.clone()
     }
 
     /// The Rust type of the value Mago found at `node` (P2R-21, P2R-22).

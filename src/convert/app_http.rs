@@ -25,6 +25,13 @@ impl Response {
             None => self.headers.push((name, value)),
         }
     }
+
+    /// `$response->headers->remove('<name>')`: the header of that name, in any letter case,
+    /// is gone (P2R-734).
+    pub fn remove(&mut self, name: &str) {
+        self.headers
+            .retain(|(other, _)| !other.eq_ignore_ascii_case(name));
+    }
 }
 
 /// Where a request goes: the index of its route in the table with each parameter decoded,
@@ -232,6 +239,11 @@ pub fn host_refused(host: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// `filter_var($text, FILTER_VALIDATE_IP) !== false`: an IPv4 or an IPv6 address.
+pub fn filter_ip(text: &[u8]) -> bool {
+    ipv4(text) || ipv6(text)
 }
 
 /// PHP's `_php_filter_validate_ipv4`: four decimal parts of 0 to 255, split by `.`, without

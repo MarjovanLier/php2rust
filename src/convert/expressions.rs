@@ -43,7 +43,15 @@ impl Converter<'_> {
                 );
                 None
             }
-            Expression::Variable(Variable::Direct(variable)) => self.variable(variable),
+            Expression::Variable(Variable::Direct(variable)) => {
+                let converted = self.variable(variable)?;
+                // The rest of a pipeline converts only in `$next($request)` (P2R-733).
+                if converted.1 == RustType::Next {
+                    self.refuse(variable, super::middleware::NEXT);
+                    return None;
+                }
+                Some(converted)
+            }
             Expression::UnaryPrefix(unary)
                 if matches!(unary.operator, UnaryPrefixOperator::Negation(_)) =>
             {
@@ -393,6 +401,7 @@ impl Converter<'_> {
             RustType::Vec(_) | RustType::Shape(_) | RustType::Map(..) => "array",
             RustType::Enum(_) | RustType::Class(_) | RustType::DateTime => "object",
             RustType::Response | RustType::Request | RustType::FormRequest(_) => "object",
+            RustType::Next => "object",
             RustType::Option(_) => {
                 self.refuse(arguments[0], nulls::NULL_BUILT_IN);
                 return None;
@@ -422,6 +431,9 @@ impl Converter<'_> {
         call: &FunctionCall<'_>,
         node: &Expression<'_>,
     ) -> Option<(RExpr, Option<RustType>)> {
+        if let Some(converted) = self.next_call(call, node) {
+            return converted;
+        }
         let Expression::Identifier(name) = call.function else {
             self.refuse_expression(
                 node,

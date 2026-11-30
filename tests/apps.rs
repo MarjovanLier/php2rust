@@ -1989,6 +1989,193 @@ fn the_query_string_normalises_as_symfony_does() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// A middleware of a site in the form of P2R-733, appended by `bootstrap/app.php`.
+const SITE_MIDDLEWARE: &str = "<?php
+
+declare(strict_types=1);
+
+namespace App\\Http\\Middleware;
+
+use Closure;
+use Illuminate\\Http\\Request;
+use Symfony\\Component\\HttpFoundation\\Response;
+
+final class Headers
+{
+    /**
+     * @param Closure(Request): Response $next
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        $response = $next($request);
+        $response->headers->set('X-Kind', 'site');
+        if (app()->isProduction()) {
+            $response->headers->set('Strict-Transport-Security', 'max-age=1');
+        }
+
+        return $response;
+    }
+}
+";
+
+/// The crate test of `a_site_middleware_converts_as_a_class`: the header that
+/// `app()->isProduction()` guards is set when `APP_ENV` is missing or `production`.
+const MIDDLEWARE_TEST: &str = r#"
+#[test]
+fn the_production_header_follows_app_env() {
+    let request = app::php2rust::http::Request::new("GET", "/", "", b"");
+    let base = app::php2rust::http::Response { status: 200, headers: Vec::new(), body: String::new() };
+    let set = |answer: &app::php2rust::http::Response| {
+        answer.headers.iter().any(|(name, value)| *name == "Strict-Transport-Security" && value == b"max-age=1")
+    };
+    for (value, production) in [(None, true), (Some("production"), true), (Some("local"), false), (Some("\"production\""), true)] {
+        // SAFETY: this crate's one test reads the variable on this thread only.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var("APP_ENV", value),
+                None => std::env::remove_var("APP_ENV"),
+            }
+        }
+        let answer = app::Headers::new().handle(&request, &|_| base.clone());
+        assert_eq!(set(&answer), production, "APP_ENV {value:?}");
+        assert!(answer.headers.iter().any(|(name, value)| *name == "X-Kind" && value == b"site"));
+    }
+}
+"#;
+
+/// The site app of `site` with `SITE_MIDDLEWARE` appended and the proxies trusted, and the
+/// site demo app's whole `vendor/` linked in for Laravel's request and answer classes; no
+/// test that changes a vendor file uses it.
+fn with_middleware(root: &Path) {
+    let vendor =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+    fs::remove_dir_all(root.join("vendor")).expect("the copied vendor files");
+    std::os::unix::fs::symlink(vendor, root.join("vendor")).expect("link vendor");
+    let file = root.join("app/Http/Middleware/Headers.php");
+    fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+    fs::write(file, SITE_MIDDLEWARE).expect("write");
+    replace(
+        root,
+        "bootstrap/app.php",
+        "    ->withMiddleware(function (Middleware $middleware): void {\n        //\n",
+        "    ->withMiddleware(function (Middleware $middleware): void {\n        $middleware->trustProxies(at: '*');\n        $middleware->append(\\App\\Http\\Middleware\\Headers::class);\n",
+    );
+}
+
+/// P2R-733, P2R-734: a site's middleware converts as a class whose `handle()` takes the
+/// rest of the pipeline, and its `app()->isProduction()` reads `APP_ENV`.
+#[test]
+fn a_site_middleware_converts_as_a_class() {
+    let Some(dir) = site("middleware", with_middleware) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    let routes = fs::read_to_string(dir.join("out/php2rust/routes.rs")).expect("routes.rs");
+    assert!(
+        routes.contains("pub const TRUSTED: bool = true;"),
+        "{routes}"
+    );
+    assert!(
+        routes.contains("crate::Headers::new().handle(request,"),
+        "{routes}"
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/middleware.rs"), MIDDLEWARE_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-730, P2R-733, P2R-734: a middleware call that `withMiddleware` does not read, a
+/// class that is no class of the app, `$next` read alone, and a header set to an int stop.
+#[test]
+fn a_site_middleware_outside_its_form_stops() {
+    let from = "        $middleware->trustProxies(at: '*');\n";
+    let to = "        $middleware->validateCsrfTokens(except: ['x']);\n";
+    let Some(dir) = site("middleware-call", |root| {
+        with_middleware(root);
+        replace(root, "bootstrap/app.php", from, to);
+    }) else {
+        return;
+    };
+    let text = fs::read_to_string(dir.join("app/bootstrap/app.php")).expect("bootstrap");
+    // The class that `append` would have named then converts as any class, with its own
+    // problems after this line.
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    let line = format!(
+        "app/bootstrap/app.php:{}: this is outside the form of bootstrap/app.php that the tool reads (P2R-701)\n",
+        at(&text, "validateCsrfTokens")
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with(&line));
+    assert_eq!(out.status.code(), Some(1));
+    fs::remove_dir_all(&dir).expect("clean up");
+    let from = "\\App\\Http\\Middleware\\Headers::class";
+    let to = "\\Illuminate\\Http\\Middleware\\HandleCors::class";
+    // The line counts once the rest of the app converts, so the app holds no other class.
+    let Some(dir) = site("middleware-foreign", |root| {
+        with_middleware(root);
+        replace(root, "bootstrap/app.php", from, to);
+        fs::remove_file(root.join("app/Http/Middleware/Headers.php")).expect("remove");
+    }) else {
+        return;
+    };
+    let text = fs::read_to_string(dir.join("app/bootstrap/app.php")).expect("bootstrap");
+    stops(
+        &dir,
+        &format!(
+            "app/bootstrap/app.php:{}: a middleware converts only as a class of the app (P2R-730)\n",
+            at(&text, "\\Illuminate\\Http\\Middleware\\HandleCors")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    for (test, from, to, needle, message) in [
+        (
+            "middleware-next",
+            "        $response = $next($request);\n",
+            "        $step = $next;\n        $response = $next($request);\n",
+            "$next;",
+            "$next converts only as $next($request) (P2R-733)",
+        ),
+        (
+            "middleware-int",
+            "set('X-Kind', 'site')",
+            "set('X-Kind', 5)",
+            "$response->headers->set('X-Kind', 5)",
+            "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)",
+        ),
+        (
+            "middleware-form",
+            "public function handle(Request $request, Closure $next): Response",
+            "public function handle(Request $request, Closure $next, string $guard): Response",
+            "Headers\n",
+            "a middleware of a site converts only as a final class with handle(Request $request, Closure $next): Response (P2R-733)",
+        ),
+    ] {
+        let Some(dir) = site(test, |root| {
+            with_middleware(root);
+            replace(root, "app/Http/Middleware/Headers.php", from, to);
+        }) else {
+            return;
+        };
+        let text = SITE_MIDDLEWARE.replacen(from, to, 1);
+        let out = php2rust(&dir, &["app", "-o", "out"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let line = format!(
+            "app/app/Http/Middleware/Headers.php:{}: {message}\n",
+            at(&text, needle)
+        );
+        assert!(stderr.contains(&line), "{test}: {stderr}");
+        assert_eq!(out.status.code(), Some(1), "{test}");
+        fs::remove_dir_all(&dir).expect("clean up");
+    }
+}
+
 /// P2R-728: each file of an admin panel on Filament stops by name and is not converted.
 #[test]
 fn an_admin_panel_on_filament_stops() {
@@ -2022,7 +2209,8 @@ fn an_admin_panel_on_filament_stops() {
 #[test]
 fn a_site_bootstrap_outside_its_form_stops() {
     let from = "        //\n    })\n    ->withExceptions";
-    let to = "        $middleware->trustProxies(at: '*');\n    })\n    ->withExceptions";
+    // `trustProxies`, `prepend` and `append` read (P2R-730); this call does not.
+    let to = "        $middleware->redirectGuestsTo('/login');\n    })\n    ->withExceptions";
     let Some(dir) = site("bootstrap", |root| {
         replace(root, "bootstrap/app.php", from, to)
     }) else {
@@ -2033,7 +2221,7 @@ fn a_site_bootstrap_outside_its_form_stops() {
         &dir,
         &format!(
             "app/bootstrap/app.php:{}: this is outside the form of bootstrap/app.php that the tool reads (P2R-701)\n",
-            at(&text, "$middleware->")
+            at(&text, "redirectGuestsTo")
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");

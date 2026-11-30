@@ -368,6 +368,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             .map(|(class, _)| class.clone())
             .collect(),
         config: read.config.clone(),
+        site: false,
     };
     let converted = convert::convert_crate(inputs, included, migrations, targets, (true, &parts));
     if let (true, Some(table), Ok((files, calls, middleware))) =
@@ -546,12 +547,21 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
         Err(reason) => return invalid(reason),
     };
     let converted = if inputs.is_empty() {
-        Ok(Vec::new())
+        Ok((
+            Vec::new(),
+            app.read.middleware.iter().map(|_| None).collect(),
+        ))
     } else {
         let parts = convert::app::Parts {
             routes: Vec::new(),
-            middleware: Vec::new(),
+            middleware: app
+                .read
+                .middleware
+                .iter()
+                .map(|(class, _)| class.clone())
+                .collect(),
             config: app.read.config.clone(),
+            site: true,
         };
         convert::convert_crate(
             inputs,
@@ -560,10 +570,30 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
             app.targets,
             (true, &parts),
         )
-        .map(|(files, _, _)| files)
+        .map(|(files, _, middleware)| (files, middleware))
     };
     match (problems.is_empty(), routes_text, views, converted) {
-        (true, Some(routes), Some(views), Ok(files)) => {
+        (true, Some(routes), Some(views), Ok((files, paths))) => {
+            // The middleware count once the rest of the app converts (P2R-730, P2R-733).
+            let foreign: String = paths
+                .iter()
+                .zip(&app.read.middleware)
+                .filter(|(path, _)| path.is_none())
+                .map(|(_, (_, line))| line.as_str())
+                .collect();
+            if !foreign.is_empty() {
+                eprint!("{foreign}");
+                return ExitCode::from(1);
+            }
+            let paths: Vec<(&String, bool)> = paths
+                .iter()
+                .flatten()
+                .zip(app.read.prepended.iter().copied())
+                .collect();
+            let routes = format!(
+                "{routes}{}",
+                convert::app::pipeline(&paths, app.site.trusted)
+            );
             let config = convert::app::config_module(&app.read.config);
             let files = convert::app::site_crate(files, &routes, &config, &views).ok_or_else(|| {
                 Failure::Refused(format!(

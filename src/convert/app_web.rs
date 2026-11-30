@@ -145,26 +145,175 @@ pub fn handle(
         header("X-Requested-With"),
         header("X-PJAX"),
     );
-    let asked_method = header("Access-Control-Request-Method");
-    let asked_headers = header("Access-Control-Request-Headers");
-    let mut answer = if http::host_refused(header("Host").unwrap_or_default()) {
-        error(400, "Bad request.", json)
-    } else if let Some(answer) = http::preflight(method, target, asked_method, asked_headers) {
-        answer
-    } else if let Some(shown) = http::raw_url_decode(http::shown_path(http::path_info(target))) {
+    let content_type = String::from_utf8_lossy(header("Content-Type").unwrap_or_default());
+    let request = http::Request::new(method, target, &content_type, body.unwrap_or_default());
+    // Laravel's global pipeline: the prepended middleware first, outermost (P2R-731).
+    let mut answer = routes::prepended(&request, &|request: &http::Request| {
+        let origin = Origin::of(&header, peer, routes::TRUSTED);
+        let asked_method = header("Access-Control-Request-Method");
+        let asked_headers = header("Access-Control-Request-Headers");
+        if http::host_refused(&origin.host_header) {
+            return error(400, "Bad request.", json);
+        }
+        if let Some(answer) = http::preflight(method, target, asked_method, asked_headers) {
+            return answer;
+        }
+        let Some(shown) = http::raw_url_decode(http::shown_path(http::path_info(target))) else {
+            return error(400, "Malformed URL.", json);
+        };
         let answer = match body {
             None => error(413, "The POST data is too large.", json),
-            Some(body) => routed(method, target, headers, body, peer, arrived, json),
+            // The appended middleware wrap the router, inside Laravel's CORS (P2R-731).
+            Some(body) => routes::appended(request, &|_: &http::Request| {
+                routed(method, target, headers, body, &origin, arrived, json)
+            }),
         };
         http::with_cors(answer, method, &shown)
-    } else {
-        error(400, "Malformed URL.", json)
-    };
+    });
     // Laravel answers `HEAD` as `GET` and the server drops the body.
     if method == "HEAD" {
         answer.body.clear();
     }
     answer
+}
+
+/// What a request says of where it came from, as Symfony reads it once Laravel's
+/// `TrustProxies` has run: through the `X-Forwarded-*` headers when the site trusts its
+/// proxies, else from the `Host` header and the peer (P2R-732).
+pub struct Origin {
+    /// The value whose host P2R-712 checks: the first forwarded host, or the `Host`.
+    host_header: Vec<u8>,
+    secure: bool,
+    /// The host in lower case, without its port.
+    host: String,
+    /// The port as PHP's `(int)` reads it.
+    port: i64,
+    /// The client's address.
+    ip: String,
+    /// The forwarded prefix, without its trailing `/`.
+    prefix: String,
+}
+
+impl Origin {
+    fn of<'h>(header: &impl Fn(&str) -> Option<&'h [u8]>, peer: &str, trusted: bool) -> Origin {
+        // The trimmed values of a forwarded header, split by `,`, when the proxies are trusted.
+        let forwarded = |name: &str| -> Vec<String> {
+            if !trusted {
+                return Vec::new();
+            }
+            header(name).map_or_else(Vec::new, |value| {
+                String::from_utf8_lossy(value)
+                    .split(',')
+                    .map(|part| part.trim().to_owned())
+                    .collect()
+            })
+        };
+        let first = |name: &str| forwarded(name).into_iter().next().filter(|v| !v.is_empty());
+        let secure = first("X-Forwarded-Proto").is_some_and(|proto| {
+            matches!(
+                proto.to_ascii_lowercase().as_str(),
+                "https" | "on" | "ssl" | "1"
+            )
+        });
+        let forwarded_host = first("X-Forwarded-Host");
+        let host_header = match &forwarded_host {
+            Some(host) => host.as_bytes().to_vec(),
+            None => header("Host").unwrap_or_default().to_vec(),
+        };
+        let shown = String::from_utf8_lossy(&host_header)
+            .trim()
+            .to_ascii_lowercase();
+        let host = cut_port(&shown).to_owned();
+        let default = if secure { 443 } else { 80 };
+        // `getPort()`: the forwarded port, else the port of the forwarded host, else the
+        // `Host` header's, each after its last `:` (after `]` for IPv6).
+        let port_of = |text: &str| -> Option<i64> {
+            let after = if text.starts_with('[') {
+                text.rfind(']').map_or(0, |at| at)
+            } else {
+                0
+            };
+            let at = text[after..].rfind(':')? + after;
+            let digits = &text[at + 1..];
+            (!digits.is_empty()).then(|| php_int(digits))
+        };
+        let port = match first("X-Forwarded-Port") {
+            Some(port) => php_int(&port),
+            None => port_of(&shown).unwrap_or(default),
+        };
+        let ip = client_ip(&forwarded("X-Forwarded-For"), peer);
+        let prefix = first("X-Forwarded-Prefix")
+            .map(|prefix| prefix.trim_end_matches('/').to_owned())
+            .unwrap_or_default();
+        Origin {
+            host_header,
+            secure,
+            host,
+            port,
+            ip,
+            prefix,
+        }
+    }
+
+    /// `getSchemeAndHttpHost()`: the scheme, the host and a port that is not the default.
+    fn scheme_and_host(&self) -> String {
+        let (scheme, default) = if self.secure {
+            ("https", 443)
+        } else {
+            ("http", 80)
+        };
+        if self.port == default {
+            format!("{scheme}://{}", self.host)
+        } else {
+            format!("{scheme}://{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// A host without a last `:` that only digits follow, as `getHost()` cuts it.
+fn cut_port(host: &str) -> &str {
+    match host.rfind(':') {
+        Some(at) if at + 1 < host.len() && host[at + 1..].bytes().all(|b| b.is_ascii_digit()) => {
+            &host[..at]
+        }
+        _ => host,
+    }
+}
+
+/// PHP's `(int)` of a string: its leading decimal digits after an optional sign, or 0.
+fn php_int(text: &str) -> i64 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse::<i64>().map_or(0, |number| sign * number)
+}
+
+/// The client's address as Symfony's `getClientIp()` gives it when every proxy is trusted:
+/// the leftmost forwarded address, without the port of an IPv4 address or the brackets and
+/// port of an IPv6 one, that `filter_var` reads as an address, else the peer (P2R-732).
+fn client_ip(forwarded: &[String], peer: &str) -> String {
+    forwarded
+        .iter()
+        .map(|value| {
+            if let Some(rest) = value.strip_prefix('[') {
+                rest.find(']').map_or(rest, |end| &rest[..end]).to_owned()
+            } else if value.find('.').is_some_and(|at| at > 0) && value.matches(':').count() == 1 {
+                value.split(':').next().unwrap_or_default().to_owned()
+            } else {
+                value.clone()
+            }
+        })
+        .find(|address| http::filter_ip(address.as_bytes()))
+        .unwrap_or_else(|| peer.to_owned())
+}
+
+/// `app()->isProduction()`: whether `APP_ENV`, as Laravel's default config reads it, is
+/// `production`, which it is when the variable is not set (P2R-734).
+pub fn is_production() -> bool {
+    crate::php2rust::config::env("APP_ENV").is_none_or(|value| value == "production")
 }
 
 /// Whether the request expects JSON, as Laravel's `expectsJson()` reads its `Accept`,
@@ -253,7 +402,7 @@ fn routed(
     target: &str,
     headers: &[(String, Vec<u8>)],
     body: &[u8],
-    peer: &str,
+    origin: &Origin,
     arrived: Instant,
     json: bool,
 ) -> Response {
@@ -278,8 +427,10 @@ fn routed(
                 body: views::health_up(&settings().app_name, elapsed.round() as u128),
             };
         }
-        return std::panic::catch_unwind(|| web(route, method, target, headers, body, peer, json))
-            .unwrap_or_else(|_| error(500, "Server Error", json));
+        return std::panic::catch_unwind(|| {
+            web(route, method, target, headers, body, origin, json)
+        })
+        .unwrap_or_else(|_| error(500, "Server Error", json));
     }
     let path = http::shown_path(info);
     let others: Vec<&str> = VERBS
@@ -320,7 +471,7 @@ fn web(
     target: &str,
     headers: &[(String, Vec<u8>)],
     body: &[u8],
-    peer: &str,
+    origin: &Origin,
     json: bool,
 ) -> Response {
     let header = |name: &str| {
@@ -372,7 +523,7 @@ fn web(
         };
         answer.headers.push((
             "Set-Cookie",
-            cookie_header("XSRF-TOKEN", &token, false, &settings.key),
+            cookie_header("XSRF-TOKEN", &token, false, origin.secure, &settings.key),
         ));
         answer
     } else {
@@ -383,15 +534,15 @@ fn web(
         .iter()
         .any(|name| header(name).is_some_and(|value| value.eq_ignore_ascii_case(b"prefetch")));
     if method == "GET" && !ajax && !prefetch {
-        let url = full_url(header("Host").unwrap_or_default(), target);
+        let url = full_url(origin, target);
         session.put("_previous", "url", Value::Text(url));
         session.put("_previous", "route", Value::Null);
     }
-    session.save(peer, header("User-Agent").unwrap_or_default());
+    session.save(&origin.ip, header("User-Agent").unwrap_or_default());
     let id = session.id.clone();
     answer.headers.push((
         "Set-Cookie",
-        cookie_header(&settings.cookie, &id, true, &settings.key),
+        cookie_header(&settings.cookie, &id, true, origin.secure, &settings.key),
     ));
     answer
 }
@@ -454,16 +605,12 @@ fn redirect(to: &'static str) -> Response {
 /// Symfony's `getHttpHost()` gives it (in lower case, without a port of 80), the path
 /// without its trailing `/`, and the query string as `normalizeQueryString` writes it
 /// (P2R-723).
-fn full_url(host: &[u8], target: &str) -> String {
-    let host = String::from_utf8_lossy(host).trim().to_ascii_lowercase();
-    // `getPort()` reads the digits after the last `:`, after `]` for an IPv6 address.
-    let after = host.rfind(']').map_or(0, |at| at + 1);
-    let host = match host[after..].rfind(':') {
-        Some(at) if host[after + at + 1..] == *"80" => host[..after + at].to_owned(),
-        _ => host,
-    };
+fn full_url(origin: &Origin, target: &str) -> String {
     let info = http::path_info(target);
-    let path = info.trim_end_matches('/');
+    // `url()` trims the `/` after the prefix and the path together.
+    let path = format!("{}{info}", origin.prefix);
+    let path = path.trim_end_matches('/');
+    let host = origin.scheme_and_host();
     let query = target
         .split('#')
         .next()
@@ -474,10 +621,14 @@ fn full_url(host: &[u8], target: &str) -> String {
         .map(|query| normalized_query(query.as_bytes()))
         .unwrap_or_default();
     if normalized.is_empty() {
-        format!("http://{host}{path}")
+        format!("{host}{path}")
     } else {
-        let question = if info == "/" { "/?" } else { "?" };
-        format!("http://{host}{path}{question}{normalized}")
+        let question = if format!("{}{info}", origin.prefix) == "/" {
+            "/?"
+        } else {
+            "?"
+        };
+        format!("{host}{path}{question}{normalized}")
     }
 }
 
@@ -679,14 +830,17 @@ fn request_cookies(header: &[u8], key: &[u8]) -> Vec<(String, String)> {
 
 /// A `Set-Cookie` value as Symfony's `Cookie` writes it, encrypted as `EncryptCookies` does,
 /// for the session's lifetime (P2R-723).
-fn cookie_header(name: &str, value: &str, http_only: bool, key: &[u8]) -> Vec<u8> {
+fn cookie_header(name: &str, value: &str, http_only: bool, secure: bool, key: &[u8]) -> Vec<u8> {
     let prefix = hex(&hmac_sha1(key, format!("{name}v2").as_bytes()));
     let payload = encrypt(key, format!("{prefix}|{value}").as_bytes());
     let expires = gmdate(now() + LIFETIME_MINUTES * 60);
     let max_age = LIFETIME_MINUTES * 60;
+    // A cookie without a `secure` setting takes the request's, as Symfony's `prepare` does
+    // (P2R-732).
+    let secure = if secure { "; secure" } else { "" };
     let only = if http_only { "; httponly" } else { "" };
     format!(
-        "{name}={}; expires={expires}; Max-Age={max_age}; path=/{only}; samesite=lax",
+        "{name}={}; expires={expires}; Max-Age={max_age}; path=/{secure}{only}; samesite=lax",
         raw_url_encode(payload.as_bytes())
     )
     .into_bytes()

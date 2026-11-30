@@ -266,6 +266,14 @@ impl Converter<'_> {
                     }
                     continue;
                 }
+                // A site's middleware converts as any class, in the form of P2R-733.
+                Statement::Class(declaration) if self.is_site_middleware(declaration) => {
+                    if self.class_index(declaration).is_some() {
+                        self.site_middleware_form(declaration);
+                        self.class_shape(declaration);
+                    }
+                    (&declaration.name, &declaration.members)
+                }
                 Statement::Class(declaration) => {
                     if self.class_index(declaration).is_some() {
                         self.class_shape(declaration);
@@ -1696,6 +1704,14 @@ impl Converter<'_> {
             let mut converted = self.defaults_last(&method.parameter_list);
             let mut parameters: Vec<ParameterSignature> = Vec::new();
             let mut templated = Vec::new();
+            // The `Closure` of a site middleware's `handle()` is the rest of the pipeline
+            // (P2R-733).
+            self.next_parameter = self.site
+                && self
+                    .middleware
+                    .iter()
+                    .any(|listed| listed.as_bytes() == class)
+                && method.name.value.eq_ignore_ascii_case(b"handle");
             for (parameter, meta) in method
                 .parameter_list
                 .parameters
@@ -1754,6 +1770,7 @@ impl Converter<'_> {
                     None => converted = false,
                 }
             }
+            self.next_parameter = false;
             if let Some(hint) = &method.return_type_hint
                 && names(&hint.hint, is_parent)
             {
@@ -2672,6 +2689,9 @@ impl Converter<'_> {
             return converted.map(|(call, ty)| (call, Some(ty)));
         }
         if let Some(converted) = self.request_call(call, node) {
+            return converted;
+        }
+        if let Some(converted) = self.answer_call(call, node) {
             return converted;
         }
         if let Some(converted) = self.model_save(call, node) {

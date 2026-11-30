@@ -291,6 +291,7 @@ pub fn route_table(file: ReadFile) -> Result<RouteTable, String> {
         classes: Vec::new(),
         values: Vec::new(),
         site: None,
+        prepended: Vec::new(),
     };
     match routes(&mut cursor) {
         Ok(routes) => {
@@ -427,6 +428,7 @@ pub fn web_table(file: ReadFile, health: bool) -> Result<String, String> {
         classes: Vec::new(),
         values: Vec::new(),
         site: None,
+        prepended: Vec::new(),
     };
     let mut entries = Vec::new();
     if health {
@@ -663,6 +665,7 @@ pub fn read_console(file: ReadFile, site: Site) -> String {
         classes: Vec::new(),
         values: Vec::new(),
         site: Some(site),
+        prepended: Vec::new(),
     };
     match console(&mut cursor) {
         Ok(()) => String::new(),
@@ -682,6 +685,27 @@ pub fn read_console(file: ReadFile, site: Site) -> String {
             problem::render_files(&[(file.shown.as_str(), &parsed)], vec![problem])
         }
     }
+}
+
+/// The functions of a site app's module `routes` that run the prepended and the appended
+/// middleware around the rest of the pipeline, the first of each outermost, given each
+/// class's Rust path and whether it is prepended; and whether the proxies are trusted
+/// (P2R-731, P2R-732).
+pub fn pipeline(paths: &[(&String, bool)], trusted: bool) -> String {
+    let chain = |prepended: bool| {
+        let mut inner = "next(request)".to_owned();
+        for (path, _) in paths.iter().rev().filter(|(_, first)| *first == prepended) {
+            inner = format!(
+                "{path}::new().handle(request, &|request: &crate::php2rust::http::Request| {inner})"
+            );
+        }
+        inner
+    };
+    format!(
+        "\n/// Whether `bootstrap/app.php` trusts the proxies in front of the site (P2R-732).\npub const TRUSTED: bool = {trusted};\n\n/// The middleware the site prepends, the first outermost, around `next` (P2R-731).\npub fn prepended(request: &crate::php2rust::http::Request, next: &dyn Fn(&crate::php2rust::http::Request) -> crate::php2rust::http::Response) -> crate::php2rust::http::Response {{\n    {}\n}}\n\n/// The middleware the site appends, the first outermost, around `next` (P2R-731).\npub fn appended(request: &crate::php2rust::http::Request, next: &dyn Fn(&crate::php2rust::http::Request) -> crate::php2rust::http::Response) -> crate::php2rust::http::Response {{\n    {}\n}}\n",
+        chain(true),
+        chain(false)
+    )
 }
 
 /// `response('', 410)`, the answer of a closure route of P2R-721.
@@ -758,6 +782,8 @@ pub struct Read {
     pub config: Vec<(String, ConfigValue)>,
     /// What `bootstrap/app.php` gives a site app, `None` for an API app (P2R-720).
     pub site: Option<Site>,
+    /// Beside each class of `middleware`, whether a site app prepends it (P2R-730).
+    pub prepended: Vec<bool>,
 }
 
 /// What the converter takes from the files of an app that it reads: the routes (P2R-711),
@@ -767,6 +793,8 @@ pub struct Parts {
     pub routes: Vec<Route>,
     pub middleware: Vec<String>,
     pub config: Vec<(String, ConfigValue)>,
+    /// True for a site app, whose middleware convert as classes (P2R-733).
+    pub site: bool,
 }
 
 /// The read files of an app in their forms (P2R-701 to P2R-703).
@@ -776,6 +804,7 @@ pub fn read(files: Vec<ReadFile>) -> Read {
     let mut entries = Vec::new();
     // `bootstrap/app.php` comes first in path order and says whether the app is a site.
     let mut site = None;
+    let mut prepended = Vec::new();
     for file in files {
         let config_name = file
             .name
@@ -805,9 +834,13 @@ pub fn read(files: Vec<ReadFile>) -> Read {
             classes: Vec::new(),
             values: Vec::new(),
             site,
+            prepended: Vec::new(),
         };
         let read = reader(&mut cursor);
         site = cursor.site;
+        if !cursor.prepended.is_empty() {
+            prepended.clone_from(&cursor.prepended);
+        }
         if let Err(at) = read {
             let (start, end) = tokens
                 .get(at)
@@ -824,14 +857,19 @@ pub fn read(files: Vec<ReadFile>) -> Read {
                 vec![problem],
             ));
         } else {
+            // A site's middleware are no part of P2R-717's form (P2R-730).
+            let message = if site.is_some() {
+                "a middleware converts only as a class of the app (P2R-730)"
+            } else {
+                "a middleware converts only as a class of the app (P2R-717)"
+            };
             for (&at, class) in cursor.marks.iter().zip(&cursor.classes) {
                 let problem = Problem {
                     file: parsed.id,
                     start: tokens[at].start,
                     end: tokens[at].end,
                     origin: Origin::Tool,
-                    message: "a middleware converts only as a class of the app (P2R-717)"
-                        .to_owned(),
+                    message: message.to_owned(),
                 };
                 let line = problem::render_files(&[(file.shown.as_str(), &parsed)], vec![problem]);
                 middleware.push((class.clone(), line));
@@ -848,6 +886,7 @@ pub fn read(files: Vec<ReadFile>) -> Read {
         middleware,
         config: entries,
         site,
+        prepended,
     }
 }
 
@@ -892,13 +931,18 @@ struct Cursor<'t> {
     values: Vec<(String, ConfigValue)>,
     /// What `bootstrap/app.php` gives a site app (P2R-720).
     site: Option<Site>,
+    /// Beside each middleware class, whether a site app prepends it (P2R-730).
+    prepended: Vec<bool>,
 }
 
-/// What the `withRouting` of a site app's `bootstrap/app.php` names (P2R-720).
+/// What a site app's `bootstrap/app.php` gives: whether `withRouting` names the console
+/// routes and the health route (P2R-720), and whether `withMiddleware` trusts the proxies
+/// (P2R-730).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Site {
     pub commands: bool,
     pub health: bool,
+    pub trusted: bool,
 }
 
 impl Cursor<'_> {
@@ -1087,13 +1131,61 @@ fn site_bootstrap(cursor: &mut Cursor<'_>, uses: &HashMap<String, String>) -> Re
         if cursor.class(uses)? != class {
             return Err(at);
         }
-        cursor.variable()?;
-        cursor.expect_all(") : void { }")?;
+        let parameter = cursor.variable()?;
+        cursor.expect_all(") : void {")?;
+        if method == "withMiddleware" {
+            middleware_statements(cursor, uses, &parameter, &mut site)?;
+            cursor.site = Some(site);
+        }
+        cursor.expect("}")?;
         cursor.close(")")?;
     }
     cursor.expect_all("-> create ( ) ;")?;
     cursor.site = Some(site);
     cursor.end()
+}
+
+/// The statements of a site app's `withMiddleware` body in the form of P2R-730: each
+/// prepended or appended class goes to the cursor's marks and classes, in order.
+fn middleware_statements(
+    cursor: &mut Cursor<'_>,
+    uses: &HashMap<String, String>,
+    parameter: &str,
+    site: &mut Site,
+) -> Result<(), usize> {
+    while cursor.peek() != Some("}") {
+        expect_variable(cursor, parameter)?;
+        cursor.expect("->")?;
+        if cursor.eat("trustProxies") {
+            if site.trusted {
+                return Err(cursor.at - 1);
+            }
+            cursor.expect_all("( at : '*'")?;
+            cursor.close(")")?;
+            site.trusted = true;
+        } else {
+            let prepended = if cursor.eat("prepend") {
+                true
+            } else if cursor.eat("append") {
+                false
+            } else {
+                return Err(cursor.at);
+            };
+            cursor.expect("(")?;
+            let at = cursor.at;
+            let class = cursor.class(uses)?;
+            if cursor.classes.contains(&class) {
+                return Err(at);
+            }
+            cursor.marks.push(at);
+            cursor.classes.push(class);
+            cursor.prepended.push(prepended);
+            cursor.expect_all(":: class")?;
+            cursor.close(")")?;
+        }
+        cursor.expect(";")?;
+    }
+    Ok(())
 }
 
 /// `routes/console.php` in the form of P2R-720.
@@ -1307,7 +1399,42 @@ mod http;
 
 #[cfg(test)]
 mod tests {
-    use super::http::{Response, Routed, handle, json_string, preflight, route};
+    use super::http::{Response, Routed, filter_ip, handle, json_string, preflight, route};
+
+    /// P2R-734: `remove` drops a header of that name in any letter case.
+    #[test]
+    fn remove_drops_a_header_in_any_letter_case() {
+        let mut answer = Response {
+            status: 200,
+            headers: vec![("X-Powered-By", b"PHP".to_vec()), ("Server", b"x".to_vec())],
+            body: String::new(),
+        };
+        answer.remove("x-powered-by");
+        assert_eq!(answer.headers, vec![("Server", b"x".to_vec())]);
+    }
+
+    /// P2R-732: an address as PHP's `filter_var` with `FILTER_VALIDATE_IP` reads it.
+    #[test]
+    fn filter_ip_reads_addresses_as_php_does() {
+        for (text, valid) in [
+            ("1.2.3.4", true),
+            ("0.0.0.0", true),
+            ("255.255.255.255", true),
+            ("256.1.1.1", false),
+            ("01.2.3.4", false),
+            ("1.2.3", false),
+            ("::1", true),
+            ("2001:db8::1", true),
+            ("::ffff:1.2.3.4", true),
+            ("1::2::3", false),
+            ("1:2:3:4:5:6:7:8", true),
+            ("1:2:3:4:5:6:7:8:9", false),
+            ("12345::1", false),
+            ("bad", false),
+        ] {
+            assert_eq!(filter_ip(text.as_bytes()), valid, "{text}");
+        }
+    }
 
     const ROUTES: [(&str, &str, &str, &str); 5] = [
         ("GET", "api/projects", "", "index"),

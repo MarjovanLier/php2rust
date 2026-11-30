@@ -209,7 +209,7 @@ pub(super) fn refusal(
             Some("<, >, <= and >= on enums are not supported (P2R-112)")
         }
         RustType::Enum(_) => None,
-        RustType::Class(_) | RustType::Request | RustType::FormRequest(_) => {
+        RustType::Class(_) | RustType::Request | RustType::FormRequest(_) | RustType::Next => {
             Some("an object cannot be compared (P2R-136)")
         }
         RustType::Shape(_) => Some("an array shape cannot be compared (P2R-201)"),

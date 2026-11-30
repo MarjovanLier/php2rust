@@ -373,6 +373,7 @@ fn analyse_for(
     converter.library = library;
     converter.app = app;
     converter.middleware = parts.middleware.clone();
+    converter.site = parts.site;
     converter.config_keys = parts.config.iter().map(|(key, _)| key.clone()).collect();
     converter.route_methods = parts
         .routes
@@ -982,8 +983,14 @@ struct Converter<'c> {
     library: bool,
     /// True for a Laravel app, whose models keep their rows in SQLite (P2R-704).
     app: bool,
-    /// The resolved lowercase names of the middleware that an app appends (P2R-717).
+    /// The resolved lowercase names of the middleware that an app appends (P2R-717), or that
+    /// a site app prepends or appends (P2R-730).
     middleware: Vec<String>,
+    /// True for a site app, whose middleware convert as classes (P2R-733).
+    site: bool,
+    /// True while the parameters of a site middleware's `handle()` are read, whose `Closure`
+    /// is the rest of the pipeline (P2R-733).
+    next_parameter: bool,
     /// The `<file>.<key>` of each entry of an app's config files (P2R-716).
     config_keys: Vec<String>,
     /// Each route's controller class, resolved and lowercase, and method (P2R-719).
@@ -1080,6 +1087,8 @@ impl<'c> Converter<'c> {
             library: false,
             app: false,
             middleware: Vec::new(),
+            site: false,
+            next_parameter: false,
             config_keys: Vec::new(),
             route_methods: Vec::new(),
             sole_return: None,

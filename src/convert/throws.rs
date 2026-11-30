@@ -503,7 +503,9 @@ impl Converter<'_> {
                 Some(RExpr::Raised(Box::new(call), raise))
             }
             None => {
-                let message = if self.variables.closure_start.is_some() {
+                let message = if self.nullsafe_arguments {
+                    "a call that throws cannot stand in an argument of ?->, which Rust runs in a closure (P2R-830)"
+                } else if self.variables.closure_start.is_some() {
                     "a call that throws cannot stand in an arrow function, whose ? would leave the closure (P2R-300)"
                 } else {
                     "a call that throws cannot stand in the default of ?? or the message of ?? throw, which Rust runs in a closure (P2R-213)"

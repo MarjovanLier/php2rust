@@ -1,0 +1,2 @@
+input.php:41:31: a call that throws cannot stand in an argument of ?->, which Rust runs in a closure (P2R-830)
+input.php:42:10: a method call on a value that may be null is not supported (P2R-106)

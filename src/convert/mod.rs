@@ -998,6 +998,8 @@ struct Converter<'c> {
     /// Where the error of a call that throws goes here; `None` inside a closure the output
     /// writes, where it cannot go anywhere (P2R-213).
     raise: Option<printer::Raise>,
+    /// True while the arguments of a `?->` on a call convert, inside its closure (P2R-830).
+    nullsafe_arguments: bool,
     /// The flow blocks of the `throw`s and calls that throw so far in the body of the `try`
     /// that is converting, which lead to its handlers (P2R-214).
     attempt: Option<Vec<usize>>,
@@ -1077,6 +1079,7 @@ impl<'c> Converter<'c> {
             module_paths: vec![Vec::new()],
             // Statements outside functions are `fn main()` (P2R-213).
             raise: Some(printer::Raise::Abort),
+            nullsafe_arguments: false,
             attempt: None,
             throwing: false,
             trying: 0,

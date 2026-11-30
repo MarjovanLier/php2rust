@@ -41,7 +41,13 @@ impl Converter<'_> {
         if super::nulls::date_or_false(&ty) {
             return refused(self, super::nulls::DATE_NOT_NULL);
         }
-        let binding = match self.nullsafe_binding(&receiver, inner, arguments) {
+        // A call or an earlier `?->` gives a value of its own, which borrows no variable
+        // (P2R-830).
+        let owned = matches!(
+            super::lists::unparenthesized(object),
+            Expression::Call(_) | Expression::Access(Access::NullSafeProperty(_))
+        );
+        let binding = match self.nullsafe_binding(&receiver, inner, arguments, owned) {
             Ok(binding) => binding,
             Err(problem) => return refused(self, problem),
         };
@@ -63,7 +69,8 @@ impl Converter<'_> {
                     self.enum_member(name.value, node, (bound, (**inner).clone()))?;
                 (copied(read, &value_type), value_type)
             }
-            (RustType::Class(class), Some(list)) => {
+            // An enum value has the methods of its enum (P2R-155, P2R-830).
+            (RustType::Class(class) | RustType::Enum(class), Some(list)) => {
                 match self.nullsafe_call(node, class, name.value, list, bound) {
                     Ok(converted) => converted,
                     Err(Some(problem)) => return refused(self, problem),
@@ -84,6 +91,7 @@ impl Converter<'_> {
         // An owned `Option` lends its value; a parameter already holds a reference, and a
         // Copy enum is passed by value.
         let lent = inner.is_copy()
+            || owned
             || matches!(&receiver, RExpr::Var(name) if self.variables.is_borrowed(name));
         let receiver = if lent {
             receiver
@@ -110,32 +118,43 @@ impl Converter<'_> {
     }
 
     /// The name the closure of `?->` binds, the snake_case name of the variable or last
-    /// property `receiver` reads, or the problem that stops the `?->` (P2R-234).
+    /// property `receiver` reads, or of the type of an `owned` receiver, a call or an
+    /// earlier `?->`; or the problem that stops the `?->` (P2R-234, P2R-830).
     fn nullsafe_binding(
         &self,
         receiver: &RExpr,
         inner: &RustType,
         arguments: Option<&ArgumentList<'_>>,
+        owned: bool,
     ) -> Result<String, &'static str> {
-        let (RExpr::Var(binding) | RExpr::Field(_, binding)) = receiver else {
-            return Err("?-> converts only on a variable, parameter or property read (P2R-234)");
+        let binding = match (receiver, inner) {
+            (RExpr::Var(binding) | RExpr::Field(_, binding), _) => binding.clone(),
+            (_, RustType::Class(name) | RustType::Enum(name)) if owned => names::rust_name(name)
+                .ok_or("?-> needs a type whose name Rust can use (P2R-830)")?,
+            _ => {
+                return Err(
+                    "?-> converts only on a variable, parameter or property read, a call or another ?-> (P2R-234, P2R-830)",
+                );
+            }
         };
         if self.is_changing(inner) {
             return Err("?-> on a class that changes its objects is not supported (P2R-234)");
         }
-        if arguments.is_some_and(|list| reads_rust_name(list, binding)) {
+        if arguments.is_some_and(|list| reads_rust_name(list, &binding)) {
             return Err(
                 "an argument of ?-> cannot read a variable of the name the closure binds (P2R-234)",
             );
         }
         // An argument runs inside the closure, where a call could borrow what the closure
-        // borrows, or a `?` would leave the closure instead of the function.
-        if arguments.is_some_and(|list| !list.arguments.iter().all(|a| simple(a.value()))) {
+        // borrows. An owned receiver borrows nothing, and the conversion of the arguments
+        // stops a call that throws (P2R-830).
+        if !owned && arguments.is_some_and(|list| !list.arguments.iter().all(|a| simple(a.value())))
+        {
             return Err(
                 "an argument of ?-> must be a literal, a constant, a variable or a property read on one (P2R-234)",
             );
         }
-        Ok(binding.clone())
+        Ok(binding)
     }
 
     /// The call `bound.m(args)` of the method `method` of the class `class` inside the
@@ -171,9 +190,13 @@ impl Converter<'_> {
         let Some(returns) = signature.returns else {
             return Err(Some("?-> on a void method is not supported (P2R-234)"));
         };
-        let arguments = self
-            .arguments(list, &signature.parameters, node)
-            .ok_or(None)?;
+        // The arguments run inside the closure, where the `?` of a call that throws would
+        // leave the closure (P2R-830).
+        let outer = (self.raise.take(), self.nullsafe_arguments);
+        self.nullsafe_arguments = true;
+        let arguments = self.arguments(list, &signature.parameters, node);
+        (self.raise, self.nullsafe_arguments) = outer;
+        let arguments = arguments.ok_or(None)?;
         self.record_trait_use(index, at);
         Ok((
             RExpr::MethodCall(Box::new(bound), signature.rust_name, arguments),

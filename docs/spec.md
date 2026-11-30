@@ -6517,6 +6517,13 @@ on each version apart from those P2R-712 already lists.
   ?>` (the CSS without its surrounding whitespace, as `include` trims it)
   and no other `<?`, or the conversion stops with the message above.
 
+- **P2R-728** In a site app, each `.php` file under `app/Filament/` or
+  `app/Providers/Filament/` MUST stop the conversion with `<path>:1:1: an
+  admin panel built on Filament does not convert, because its behaviour
+  lives in vendor/filament and vendor/livewire, which php2rust does not
+  convert (P2R-728)`, printed with the lines of P2R-700, and the file is
+  not converted (ADR 0018).
+
 Not converted: a request when `storage/framework/maintenance.php` exists,
 which the converted server answers with exit code 1 and one line, where
 PHP serves the maintenance page: a known difference (P2R-60). The time of

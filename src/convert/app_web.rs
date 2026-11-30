@@ -146,7 +146,8 @@ pub fn handle(
         header("X-PJAX"),
     );
     let content_type = String::from_utf8_lossy(header("Content-Type").unwrap_or_default());
-    let request = http::Request::new(method, target, &content_type, body.unwrap_or_default());
+    let request = http::Request::new(method, target, &content_type, body.unwrap_or_default())
+        .with_headers(headers, false);
     // Laravel's global pipeline: the prepended middleware first, outermost (P2R-731). A
     // panic of the app's code is Laravel's 500 for an uncaught error, and the server goes
     // on to the next request.
@@ -173,15 +174,26 @@ pub fn handle(
             let answer = match body {
                 None => error(413, "The POST data is too large.", json),
                 // The appended middleware wrap the router, inside Laravel's CORS (P2R-731).
-                Some(body) => routes::appended(request, &|_: &http::Request| {
-                    routed(method, target, headers, body, &origin, arrived, json)
-                }),
+                // From `TrustProxies` on, the request reads through the trusted proxies.
+                Some(body) => routes::appended(
+                    &request.clone().with_headers(headers, routes::TRUSTED),
+                    &|_: &http::Request| {
+                        routed(method, target, headers, body, &origin, arrived, json)
+                    },
+                ),
             };
             http::with_cors(answer, method, &shown)
         })
     };
     let mut answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pipeline))
-        .unwrap_or_else(|_| error(500, "Server Error", json));
+        .unwrap_or_else(|payload| {
+            // `getHost()` throws on a host P2R-712 refuses, which Laravel answers 400.
+            if payload.is::<BadHost>() {
+                error(400, "Bad request.", json)
+            } else {
+                error(500, "Server Error", json)
+            }
+        });
     // Laravel answers `HEAD` as `GET` and the server drops the body.
     if method == "HEAD" {
         answer.body.clear();
@@ -653,6 +665,80 @@ fn sent_token<'h>(
 
 /// The answer of `Route::permanentRedirect` to `to` (P2R-725).
 fn redirect(to: &'static str) -> Response {
+    redirect_to(to.to_owned(), 301)
+}
+
+/// The panic of `host()` on a host that P2R-712 refuses, which the pipeline answers 400.
+struct BadHost;
+
+/// The headers of `request` as a lookup by name in any letter case.
+fn header_of<'r>(request: &'r http::Request, name: &str) -> Option<&'r [u8]> {
+    request
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_slice())
+}
+
+/// `$request->query->has('<key>')`: the query, read as PHP's `parse_str` reads it into
+/// `$_GET`, holds the key (P2R-740).
+pub fn query_has(request: &http::Request, key: &str) -> bool {
+    request.query.iter().any(|(other, _)| other == key)
+}
+
+/// `$request->headers->get('<name>')`: the header's value as sent, or `None` (P2R-740).
+pub fn header(request: &http::Request, name: &str) -> Option<String> {
+    header_of(request, name).map(|value| String::from_utf8_lossy(value).into_owned())
+}
+
+/// `$request->getHost()`: the host of P2R-732, through the proxies when the request is
+/// read after `TrustProxies`; a host that P2R-712 refuses throws, as Symfony's does
+/// (P2R-740).
+pub fn host(request: &http::Request) -> String {
+    let lookup = |name: &str| header_of(request, name);
+    let origin = Origin::of(&lookup, "", request.trusted);
+    if http::host_refused(&origin.host_header) {
+        std::panic::panic_any(BadHost);
+    }
+    origin.host
+}
+
+/// `$request->getPathInfo()`: the path as sent, without `/index.php` and not decoded
+/// (P2R-740).
+pub fn path_info(request: &http::Request) -> String {
+    http::path_info(&request.target).to_owned()
+}
+
+/// `$request->getQueryString()`: the query as `normalizeQueryString` writes it, or `None`
+/// when that is empty (P2R-740).
+pub fn query_string(request: &http::Request) -> Option<String> {
+    let target = request.target.split('#').next().unwrap_or_default();
+    let query = target.split_once('?').map_or("", |(_, query)| query);
+    Some(normalized_query(query.as_bytes())).filter(|query| !query.is_empty())
+}
+
+/// `$request->getRequestUri()`: the request target as sent, its query included (P2R-740).
+pub fn request_uri(request: &http::Request) -> String {
+    request.target.clone()
+}
+
+/// `response('', <status>)` in a site's middleware: the status, an empty body, Laravel's
+/// `Cache-Control` and the `Content-Type` PHP adds to an answer Laravel did not prepare
+/// (P2R-742).
+pub fn bare(status: u16) -> Response {
+    Response {
+        status,
+        headers: vec![
+            ("Cache-Control", b"no-cache, private".to_vec()),
+            ("Content-Type", b"text/html; charset=UTF-8".to_vec()),
+        ],
+        body: String::new(),
+    }
+}
+
+/// `new RedirectResponse($to, $status)` of Symfony: `Location`, its own `Content-Type`, no
+/// `Cache-Control`, and its page for `to` (P2R-725, P2R-742).
+pub fn redirect_to(to: String, status: u16) -> Response {
     let shown = to
         .replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -660,7 +746,7 @@ fn redirect(to: &'static str) -> Response {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     Response {
-        status: 301,
+        status,
         headers: vec![
             ("Location", to.as_bytes().to_vec()),
             ("Content-Type", b"text/html; charset=utf-8".to_vec()),

@@ -1424,8 +1424,10 @@ pub fn config_module(values: &[(String, ConfigValue)]) -> String {
     )
 }
 
-/// The `http` module of an app's crate is plain Rust, so its rules run here as well.
+/// The `http` module of an app's crate is plain Rust, so its rules run here as well. What
+/// a site's crate reads and an API's does not is judged in the crates, not here.
 #[cfg(test)]
+#[allow(dead_code)]
 #[path = "app_http.rs"]
 mod http;
 

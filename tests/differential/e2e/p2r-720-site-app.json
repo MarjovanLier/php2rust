@@ -23,9 +23,9 @@
       }
     },
     {
-      "name": "redirect-trailing-slash",
+      "name": "prepended-trailing-slash-before-the-route",
       "request": {"method": "GET", "path": "/journal/"},
-      "response": {"status": 301, "headers": {"Location": "/posts"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/posts'\" />\n\n        <title>Redirecting to /posts</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/posts\">/posts</a>.\n    </body>\n</html>"}
+      "response": {"status": 301, "headers": {"Location": "https://example.test/journal", "Content-Type": "text/html; charset=utf-8", "Cache-Control": null, "Set-Cookie": null, "X-Frame-Options": null}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='https://example.test/journal'\" />\n\n        <title>Redirecting to https://example.test/journal</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"https://example.test/journal\">https://example.test/journal</a>.\n    </body>\n</html>"}
     },
     {
       "name": "redirect-home-with-query",
@@ -38,9 +38,9 @@
       "response": {"status": 301, "headers": {"Location": "/"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
     },
     {
-      "name": "redirect-of-the-later-statement-with-slash",
-      "request": {"method": "GET", "path": "/archive/"},
-      "response": {"status": 301, "headers": {"Location": "/"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
+      "name": "prepended-trailing-slash-keeps-the-normalised-query",
+      "request": {"method": "GET", "path": "/archive/?b=2&a"},
+      "response": {"status": 301, "headers": {"Location": "https://example.test/archive?a=&b=2"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='https://example.test/archive?a=&amp;b=2'\" />\n\n        <title>Redirecting to https://example.test/archive?a=&amp;b=2</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"https://example.test/archive?a=&amp;b=2\">https://example.test/archive?a=&amp;b=2</a>.\n    </body>\n</html>"}
     },
     {
       "name": "redirect-any-method-with-same-origin",
@@ -89,9 +89,9 @@
       "response": {"status": 410, "body": ""}
     },
     {
-      "name": "gone-feed-with-slash",
-      "request": {"method": "GET", "path": "/feed/"},
-      "response": {"status": 410, "body": ""}
+      "name": "prepended-retired-query-before-the-slash",
+      "request": {"method": "GET", "path": "/feed/?preview=1"},
+      "response": {"status": 410, "headers": {"Content-Type": "text/html; charset=UTF-8", "Cache-Control": "no-cache, private", "Set-Cookie": null, "X-Frame-Options": null}, "body": ""}
     },
     {
       "name": "gone-optional-parameter-missing",
@@ -172,7 +172,7 @@
     {
       "name": "valid-host-with-a-trailing-dot",
       "request": {"method": "GET", "path": "/feed", "headers": {"Host": "EXAMPLE.test."}},
-      "response": {"status": 410, "body": ""}
+      "response": {"status": 301, "headers": {"Location": "https://example.test/feed"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='https://example.test/feed'\" />\n\n        <title>Redirecting to https://example.test/feed</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"https://example.test/feed\">https://example.test/feed</a>.\n    </body>\n</html>"}
     },
     {
       "name": "appended-headers-on-a-redirect",
@@ -215,7 +215,7 @@
     },
     {
       "name": "trusted-proxy-makes-the-cookies-secure",
-      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Host": "www.example.test"}},
+      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.9", "X-Forwarded-Host": "example.test"}},
       "response": {
         "status": 410,
         "headers": {"Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; secure; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; secure; httponly; samesite=lax"},
@@ -232,9 +232,34 @@
       }
     },
     {
-      "name": "trusted-proxy-forwarded-host-refused",
+      "name": "prepended-foreign-forwarded-host",
       "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Host": "bad host", "Accept": "application/json"}},
-      "response": {"status": 400, "headers": {"Set-Cookie": null}, "body": "{\n    \"message\": \"Bad request.\"\n}"}
+      "response": {"status": 301, "headers": {"Location": "https://example.test/feed", "Set-Cookie": null}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='https://example.test/feed'\" />\n\n        <title>Redirecting to https://example.test/feed</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"https://example.test/feed\">https://example.test/feed</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "prepended-forwarded-address-passes",
+      "request": {"method": "GET", "path": "/feed", "headers": {"X-Forwarded-Host": "10.0.0.1"}},
+      "response": {"status": 410, "headers": {"X-Frame-Options": "SAMEORIGIN"}, "body": ""}
+    },
+    {
+      "name": "prepended-foreign-host-keeps-the-raw-target",
+      "request": {"method": "GET", "path": "/a%20b?z=1&a=2", "headers": {"Host": "other.test"}},
+      "response": {"status": 301, "headers": {"Location": "https://example.test/a%20b?z=1&a=2"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='https://example.test/a%20b?z=1&amp;a=2'\" />\n\n        <title>Redirecting to https://example.test/a%20b?z=1&amp;a=2</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"https://example.test/a%20b?z=1&amp;a=2\">https://example.test/a%20b?z=1&amp;a=2</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "prepended-bracketed-address-is-foreign",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "[::1]:8000"}},
+      "response": {"status": 301, "headers": {"Location": "https://example.test/"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='https://example.test/'\" />\n\n        <title>Redirecting to https://example.test/</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"https://example.test/\">https://example.test/</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "prepended-retired-query-before-the-host-check",
+      "request": {"method": "GET", "path": "/nothing?page_id=3", "headers": {"Host": "a..b"}},
+      "response": {"status": 410, "headers": {"Content-Type": "text/html; charset=UTF-8"}, "body": ""}
+    },
+    {
+      "name": "prepended-head-of-a-redirect",
+      "request": {"method": "HEAD", "path": "/feed", "headers": {"Host": "other.test"}},
+      "response": {"status": 301, "headers": {"Location": "https://example.test/feed"}, "body": ""}
     },
     {
       "name": "cors-preflight",

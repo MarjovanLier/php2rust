@@ -1801,7 +1801,8 @@ fn every_query_normalises_as_symfony_does() {
 
 /// The crate test of `a_host_is_refused_as_symfony_does`: each line of `hosts.txt` is a
 /// `Host` value in hex, and the same line of `refused.txt` is `1` when Symfony's
-/// `getHost()` refuses it and `0` when it does not.
+/// `getHost()` refuses it and `0` when it does not, then `1` when PHP's `filter_var` reads
+/// it as an address and `0` when it does not.
 const HOST_TEST: &str = r#"
 #[test]
 fn every_host_is_refused_as_symfony_does() {
@@ -1817,8 +1818,15 @@ fn every_host_is_refused_as_symfony_does() {
         .lines()
         .zip(refused.lines())
         .filter(|(host, php)| {
-            let rust = app::php2rust::http::host_refused(&unhex(host));
-            (if rust { "1" } else { "0" }) != *php
+            let host = unhex(host);
+            let flag = |value: bool| if value { '1' } else { '0' };
+            let rust: String = [
+                flag(app::php2rust::http::host_refused(&host)),
+                flag(app::php2rust::http::filter_ip(&host)),
+            ]
+            .iter()
+            .collect();
+            rust != *php
         })
         .map(|(host, php)| format!("{:?}: PHP {php}", String::from_utf8_lossy(&unhex(host))))
         .collect();
@@ -1827,9 +1835,10 @@ fn every_host_is_refused_as_symfony_does() {
 }
 "#;
 
-/// P2R-712: the converted server refuses a `Host` exactly when Symfony's `getHost()` does,
-/// over seeded hosts of letters, digits, brackets, dots, ports and other bytes, checked
-/// against PHP.
+/// P2R-712, P2R-744: the converted server refuses a `Host` exactly when Symfony's
+/// `getHost()` does, and reads an address exactly when `filter_var($v, FILTER_VALIDATE_IP)`
+/// does, over seeded hosts of letters, digits, brackets, dots, ports and other bytes,
+/// checked against PHP.
 #[test]
 fn a_host_is_refused_as_symfony_does() {
     let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
@@ -1900,7 +1909,7 @@ fn a_host_is_refused_as_symfony_does() {
     let lines: Vec<String> = hosts.iter().map(|host| hex(host.as_bytes())).collect();
     fs::write(dir.join("out/hosts.txt"), lines.join("\n") + "\n").expect("write");
     let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
-    let script = "require $argv[1] . '/vendor/autoload.php'; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $request = Symfony\\Component\\HttpFoundation\\Request::create('/', 'GET', [], [], [], ['HTTP_HOST' => hex2bin($line)]); try { $request->getHost(); echo \"0\\n\"; } catch (Symfony\\Component\\HttpFoundation\\Exception\\SuspiciousOperationException) { echo \"1\\n\"; } }";
+    let script = "require $argv[1] . '/vendor/autoload.php'; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $request = Symfony\\Component\\HttpFoundation\\Request::create('/', 'GET', [], [], [], ['HTTP_HOST' => hex2bin($line)]); try { $request->getHost(); echo \"0\"; } catch (Symfony\\Component\\HttpFoundation\\Exception\\SuspiciousOperationException) { echo \"1\"; } echo filter_var(hex2bin($line), FILTER_VALIDATE_IP) !== false ? \"1\\n\" : \"0\\n\"; }";
     let run = Command::new(php)
         .arg("-r")
         .arg(script)
@@ -2330,6 +2339,27 @@ fn a_site_middleware_outside_its_form_stops() {
             "public function handle(Request $request, Closure $next, string $guard): Response",
             "Headers\n",
             "a middleware of a site converts only as a final class with handle(Request $request, Closure $next): Response (P2R-733)",
+        ),
+        (
+            "middleware-bare-content",
+            "        $response = $next($request);\n",
+            "        if ($request->query->has('x')) {\n            return response('gone', 410);\n        }\n        $response = $next($request);\n",
+            "response('gone', 410)",
+            "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)",
+        ),
+        (
+            "middleware-bare-status",
+            "        $response = $next($request);\n",
+            "        if ($request->query->has('x')) {\n            return response('', 204);\n        }\n        $response = $next($request);\n",
+            "response('', 204)",
+            "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)",
+        ),
+        (
+            "middleware-redirect-status",
+            "        $response = $next($request);\n",
+            "        if ($request->query->has('x')) {\n            return new \\Symfony\\Component\\HttpFoundation\\RedirectResponse('/a', 200);\n        }\n        $response = $next($request);\n",
+            "new \\Symfony",
+            "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)",
         ),
     ] {
         let Some(dir) = site(test, |root| {

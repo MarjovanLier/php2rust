@@ -69,6 +69,9 @@ impl Converter<'_> {
         if let Some(converted) = self.null_comparison(binary, op, strict) {
             return converted;
         }
+        if strict && let Some(converted) = self.filter_ip_comparison(binary, op == BinOp::Eq) {
+            return converted;
+        }
         if strict && let Some(converted) = self.false_comparison(binary, op == BinOp::Eq) {
             return converted;
         }

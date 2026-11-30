@@ -602,15 +602,26 @@ pub struct Request {
     input: Vec<(String, Input)>,
     /// The top-level names of a multipart body's file parts.
     files: Vec<String>,
+    /// The request target as sent, which a site's middleware reads (P2R-740).
+    pub target: String,
+    /// The query string as PHP's `parse_str` reads it into `$_GET`, before Laravel trims
+    /// it (P2R-740).
+    pub query: Vec<(String, Input)>,
+    /// The request's headers, of any letter case, empty for an API app's request.
+    pub headers: Vec<(String, Vec<u8>)>,
+    /// Whether Laravel's `TrustProxies` has trusted the proxies for this read (P2R-732).
+    pub trusted: bool,
 }
 
 impl Request {
     /// The input of a request with `method`, the request target `target`, its
     /// `Content-Type` (empty when it has none) and its `body`.
     pub fn new(method: &str, target: &str, content_type: &str, body: &[u8]) -> Request {
+        let sent = target.to_owned();
         let target = target.split('#').next().unwrap_or_default();
         let query = target.split_once('?').map_or("", |(_, query)| query);
-        let query = cleaned(parse_str(query.as_bytes()));
+        let raw_query = parse_str(query.as_bytes());
+        let query = cleaned(raw_query.clone());
         let kind = content_type
             .split(';')
             .next()
@@ -638,7 +649,22 @@ impl Request {
                 input.push((key, value));
             }
         }
-        Request { input, files }
+        Request {
+            input,
+            files,
+            target: sent,
+            query: raw_query,
+            headers: Vec::new(),
+            trusted: false,
+        }
+    }
+
+    /// The request with its headers and whether its proxies are trusted, for the reads of
+    /// a site's middleware (P2R-740).
+    pub fn with_headers(mut self, headers: &[(String, Vec<u8>)], trusted: bool) -> Request {
+        self.headers = headers.to_vec();
+        self.trusted = trusted;
+        self
     }
 
     pub(crate) fn value(&self, key: &str) -> Option<&Input> {

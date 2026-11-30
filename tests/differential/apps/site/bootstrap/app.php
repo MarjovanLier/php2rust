@@ -14,6 +14,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Trust the proxy in front of the site.
         $middleware->trustProxies(at: '*');
 
+        $middleware->prepend(\App\Http\Middleware\CanonicalHost::class);
         $middleware->append(\App\Http\Middleware\SecurityHeaders::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

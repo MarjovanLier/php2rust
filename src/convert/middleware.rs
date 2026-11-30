@@ -16,6 +16,7 @@ const MIDDLEWARE: &str =
     "a middleware converts only as handle() that sets headers on the answer of $next (P2R-717)";
 const SITE_MIDDLEWARE: &str = "a middleware of a site converts only as a final class with handle(Request $request, Closure $next): Response (P2R-733)";
 pub(super) const NEXT: &str = "$next converts only as $next($request) (P2R-733)";
+const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
 
 /// The name of a direct variable, with its `$`.
@@ -24,6 +25,44 @@ fn variable<'a>(expression: &Expression<'a>) -> Option<&'a [u8]> {
         Expression::Variable(Variable::Direct(variable)) => Some(variable.name),
         _ => None,
     }
+}
+
+/// The first argument and the literal status of `response(..)` or `new
+/// RedirectResponse(..)`, each given by position or by its name (`first`, then `status`);
+/// `None` for any other list (P2R-742).
+fn answer_arguments<'e, 'a>(
+    list: &'e ArgumentList<'a>,
+    first: &[u8],
+) -> Option<(&'e Expression<'a>, u64)> {
+    let mut slots: [Option<&Expression<'_>>; 2] = [None, None];
+    let mut named = false;
+    for (at, argument) in list.arguments.iter().enumerate() {
+        let (slot, value) = match argument {
+            Argument::Positional(positional) if positional.ellipsis.is_none() && !named => {
+                (at, positional.value)
+            }
+            Argument::Named(argument) => {
+                named = true;
+                match argument.name.value {
+                    name if name == first => (0, argument.value),
+                    b"status" => (1, argument.value),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        match slots.get_mut(slot) {
+            Some(free @ None) => *free = Some(value),
+            _ => return None,
+        }
+    }
+    let [Some(value), Some(status)] = slots else {
+        return None;
+    };
+    let Expression::Literal(Literal::Integer(status)) = unparenthesized(status) else {
+        return None;
+    };
+    Some((value, status.value?))
 }
 
 /// The positional arguments of a call without `...`, or `None`.
@@ -189,6 +228,207 @@ impl Converter<'_> {
             printer::expr(&request, false)
         );
         Some(Some((RExpr::Raw(text), Some(RustType::Response))))
+    }
+
+    /// `response('', <status>)` in a site's middleware: an answer of that status with an
+    /// empty body; `None` for a call of another function (P2R-742).
+    pub(super) fn bare_response(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        let Expression::Identifier(name) = unparenthesized(call.function) else {
+            return None;
+        };
+        let key = self.identifier_key(name);
+        let global = if self.falls_back(name) {
+            super::short_name(&key)
+        } else {
+            &key
+        };
+        if !self.site || global != b"response" || self.functions.contains_key(&self.call_key(name))
+        {
+            return None;
+        }
+        let status = answer_arguments(&call.argument_list, b"content")
+            .filter(|(content, _)| {
+                matches!(unparenthesized(content),
+                    Expression::Literal(Literal::String(text)) if text.value == Some(b""))
+            })
+            .map(|(_, status)| status)
+            .filter(|status| (200..=599).contains(status) && !matches!(status, 204 | 304));
+        let Some(status) = status else {
+            self.refuse_expression(node, BARE);
+            return Some(None);
+        };
+        let text = format!("crate::php2rust::web::bare({status})");
+        Some(Some((RExpr::Raw(text), Some(RustType::Response))))
+    }
+
+    /// `new RedirectResponse(<url>, <status>)` of Symfony in a site's middleware (P2R-742).
+    pub(super) fn site_redirect(
+        &mut self,
+        instantiation: &Instantiation<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        let parts = instantiation
+            .argument_list
+            .as_ref()
+            .and_then(|list| answer_arguments(list, b"url"))
+            .filter(|(_, status)| matches!(status, 301 | 302 | 303 | 307 | 308));
+        let Some((url, status)) = parts else {
+            self.refuse_expression(node, BARE);
+            return None;
+        };
+        let (expr, ty) = self.expression(url)?;
+        if ty != RustType::String {
+            self.refuse_expression(node, BARE);
+            return None;
+        }
+        let expr = self.stored(url, self.owned(expr, &ty), &ty, node.span())?;
+        let text = format!(
+            "crate::php2rust::web::redirect_to({}, {status})",
+            printer::expr(&expr, false)
+        );
+        Some((RExpr::Raw(text), RustType::Response))
+    }
+
+    /// `filter_var($v, FILTER_VALIDATE_IP) !== false` (or `=== false`) in an app: whether
+    /// the string is an address as PHP reads one; `None` for any other comparison
+    /// (P2R-744).
+    pub(super) fn filter_ip_comparison(
+        &mut self,
+        binary: &Binary<'_>,
+        equal: bool,
+    ) -> Option<Option<(RExpr, RustType)>> {
+        let is_false = |side: &Expression<'_>| {
+            matches!(
+                unparenthesized(side),
+                Expression::Literal(Literal::False(_))
+            )
+        };
+        let call_node = match (is_false(binary.lhs), is_false(binary.rhs)) {
+            (false, true) => binary.lhs,
+            (true, false) => binary.rhs,
+            _ => return None,
+        };
+        let Expression::Call(Call::Function(call)) = unparenthesized(call_node) else {
+            return None;
+        };
+        if !self.app || !self.calls_built_in(call, b"filter_var") {
+            return None;
+        }
+        let arguments = self.built_in_arguments(
+            call,
+            call_node,
+            (2, 2),
+            "calls to filter_var are not supported (P2R-48)",
+        )?;
+        let ip = matches!(unparenthesized(arguments[1]),
+            Expression::ConstantAccess(constant)
+                if constant.name.value().strip_prefix(b"\\").unwrap_or(constant.name.value())
+                    == b"FILTER_VALIDATE_IP");
+        if !ip {
+            self.refuse_expression(call_node, "calls to filter_var are not supported (P2R-48)");
+            return Some(None);
+        }
+        let (value, ty) = self.expression(arguments[0])?;
+        if ty != RustType::String {
+            self.refuse_expression(call_node, "calls to filter_var are not supported (P2R-48)");
+            return Some(None);
+        }
+        let text = format!(
+            "{}crate::php2rust::http::filter_ip({})",
+            if equal { "!" } else { "" },
+            printer::expr(&RExpr::Method(Box::new(value), "as_bytes"), false)
+        );
+        Some(Some((RExpr::Raw(text), RustType::Bool)))
+    }
+
+    /// True for `$r->headers->get(..)` on the request in a site's middleware (P2R-741).
+    pub(super) fn is_header_read(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Call(Call::Method(call)) = unparenthesized(expression) else {
+            return false;
+        };
+        let get = matches!(&call.method,
+            ClassLikeMemberSelector::Identifier(name) if name.value.eq_ignore_ascii_case(b"get"));
+        let Expression::Access(Access::Property(bag)) = unparenthesized(call.object) else {
+            return false;
+        };
+        let headers = matches!(&bag.property,
+            ClassLikeMemberSelector::Identifier(name) if name.value == b"headers");
+        let request = matches!(unparenthesized(bag.object),
+            Expression::Variable(Variable::Direct(variable))
+                if self.known_type(variable) == Some(RustType::Request));
+        self.site && get && headers && request
+    }
+
+    /// A read of the request in a site's middleware: `$r->query->has(..)`,
+    /// `$r->headers->get(..)`, `getHost()`, `getPathInfo()`, `getQueryString()` and
+    /// `getRequestUri()`; `None` for any other call (P2R-740).
+    pub(super) fn site_request_call(
+        &mut self,
+        call: &MethodCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        if !self.site {
+            return None;
+        }
+        let method = match &call.method {
+            ClassLikeMemberSelector::Identifier(name) => name.value.to_ascii_lowercase(),
+            _ => return None,
+        };
+        let is_request = |this: &Self, object: &Expression<'_>| match unparenthesized(object) {
+            Expression::Variable(Variable::Direct(variable)) => {
+                this.known_type(variable) == Some(RustType::Request)
+            }
+            _ => false,
+        };
+        // `$r->query->has(..)` and `$r->headers->get(..)`.
+        if let Expression::Access(Access::Property(bag)) = unparenthesized(call.object)
+            && is_request(self, bag.object)
+        {
+            let bag_name = match &bag.property {
+                ClassLikeMemberSelector::Identifier(name) => name.value,
+                _ => return None,
+            };
+            let (function, returns) = match (bag_name, method.as_slice()) {
+                (b"query", b"has") => ("query_has", RustType::Bool),
+                (b"headers", b"get") => ("header", RustType::Option(Box::new(RustType::String))),
+                _ => return None,
+            };
+            let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {
+                return None;
+            };
+            let (request, _) = self.expression(bag.object)?;
+            let (key, ty) = self.expression(argument)?;
+            if ty != RustType::String {
+                return None;
+            }
+            let key = printer::expr(&self.borrowed(key, &ty), false);
+            let text = format!(
+                "crate::php2rust::web::{function}({}, {key})",
+                printer::expr(&request, false)
+            );
+            return Some(Some((RExpr::Raw(text), Some(returns))));
+        }
+        if !is_request(self, call.object) || !call.argument_list.arguments.is_empty() {
+            return None;
+        }
+        let (function, returns) = match method.as_slice() {
+            b"gethost" => ("host", RustType::String),
+            b"getpathinfo" => ("path_info", RustType::String),
+            b"getquerystring" => ("query_string", RustType::Option(Box::new(RustType::String))),
+            b"getrequesturi" => ("request_uri", RustType::String),
+            _ => return None,
+        };
+        let _ = node;
+        let (request, _) = self.expression(call.object)?;
+        let text = format!(
+            "crate::php2rust::web::{function}({})",
+            printer::expr(&request, false)
+        );
+        Some(Some((RExpr::Raw(text), Some(returns))))
     }
 
     /// A call on an answer of a site's middleware, `$r->headers->set(..)` or `->remove(..)`,

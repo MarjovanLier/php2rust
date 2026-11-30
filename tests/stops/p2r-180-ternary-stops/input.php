@@ -48,7 +48,7 @@ function either(bool $c, Pair $a, Pair $b): string
 function changes(bool $c, int $n, string $s): void
 {
     $j = $c ? $n++ : 3;
-    $k = $c ? 'a' . $s : 'b';
+    $k = $c ? strtoupper($s) : 'b';
     echo $j, $k, "\n";
 }
 

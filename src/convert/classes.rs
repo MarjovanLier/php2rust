@@ -2573,6 +2573,12 @@ impl Converter<'_> {
         {
             return self.json_response(instantiation, node);
         }
+        if self.site
+            && index.is_none()
+            && key.as_deref() == Some(b"symfony\\component\\httpfoundation\\redirectresponse")
+        {
+            return self.site_redirect(instantiation, node);
+        }
         let Some(index) = index.filter(|&index| !self.classes[index].is_enum) else {
             let message = if matches!(instantiation.class, Expression::Parent(_)) {
                 "parent is not supported (P2R-135)"

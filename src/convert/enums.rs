@@ -370,7 +370,7 @@ impl Converter<'_> {
         if self.list_constant(access).is_some() {
             self.refuse(
                 node,
-                "a string list constant converts only as the list of a foreach (P2R-820)",
+                "a string list constant converts only as the list of a foreach or of a strict in_array (P2R-820)",
             );
             return None;
         }

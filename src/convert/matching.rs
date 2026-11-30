@@ -417,12 +417,26 @@ impl Converter<'_> {
         }
         // A check against null binds the value for the arm that runs when it is not null,
         // which comes first in Rust; `=== null` swaps the arms (P2R-205).
-        let checked = [(true, then, node.r#else), (false, node.r#else, then)]
+        let mut checked = [(true, then, node.r#else), (false, node.r#else, then)]
             .into_iter()
             .find_map(|(negated, bound, other)| {
                 let found = self.null_checked(node.condition, negated)?;
                 variables::mentions(bound, found.0.name).then_some((found, bound, other))
             });
+        // `$v ? .. : ..` of a variable that may be null and is a string tests PHP's
+        // truthiness: not null, not "" and not "0", and the first arm reads the string
+        // (P2R-745).
+        let mut truthy = false;
+        if checked.is_none()
+            && let Expression::Variable(Variable::Direct(variable)) =
+                unparenthesized(node.condition)
+            && let Some(outer) = self.lookup(variable)
+            && self.variables.ty(outer) == Some(&RustType::Option(Box::new(RustType::String)))
+            && variables::mentions(then, variable.name)
+        {
+            checked = Some(((variable, outer, RustType::String), then, node.r#else));
+            truthy = true;
+        }
         let (then, otherwise) = checked
             .as_ref()
             .map_or((then, node.r#else), |&(_, bound, other)| (bound, other));
@@ -436,7 +450,11 @@ impl Converter<'_> {
                 if self.refused_capture(outer, variable) {
                     None
                 } else {
-                    let pattern = self.pattern(outer, &inner);
+                    let mut pattern = self.pattern(outer, &inner);
+                    if truthy {
+                        let name = self.variables.name_of(outer).to_owned();
+                        pattern.push_str(&format!(" && !{name}.is_empty() && {name} != \"0\""));
+                    }
                     binding = Some((variable, inner));
                     Some(RExpr::Let(pattern))
                 }
@@ -461,8 +479,12 @@ impl Converter<'_> {
             self.scalar_guard = guard.take();
             let converted = self.conditional_arm(arm, expected, node.span());
             self.scalar_guard = None;
-            // A string arm is lent while the binding it may read still holds (P2R-205).
+            // A string arm is lent while the binding it may read still holds (P2R-205). A
+            // concatenation is owned, and makes the `?:` owned (P2R-746).
             let converted = match converted {
+                Some((expr @ RExpr::Format(..), RustType::String)) => {
+                    Some((expr, RustType::String))
+                }
                 Some((expr, RustType::String)) => self
                     .lent_arm(arm, expr)
                     .map(|expr| (expr, RustType::String)),
@@ -490,6 +512,12 @@ impl Converter<'_> {
             );
             return None;
         }
+        let owned = |expr: &RExpr| matches!(expr, RExpr::Format(..));
+        let (then_expr, else_expr) = match (owned(&then_expr), owned(&else_expr)) {
+            (true, false) => (then_expr, RExpr::Method(Box::new(else_expr), "to_owned")),
+            (false, true) => (RExpr::Method(Box::new(then_expr), "to_owned"), else_expr),
+            _ => (then_expr, else_expr),
+        };
         let expr = RExpr::If(
             Box::new(condition),
             Box::new(then_expr),

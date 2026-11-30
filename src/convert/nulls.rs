@@ -402,7 +402,10 @@ impl Converter<'_> {
         // `coalesce_left` refuses a map that is not in a variable, parameter or property.
         let map = matches!(holder, Some(RustType::Map(..)));
         let element = (shape && shapes::no_list_read(left_node)) || map;
+        // A site's middleware reads a header that may be absent (P2R-741).
+        let header = self.is_header_read(left_node);
         if !element
+            && !header
             && !matches!(
                 left_node,
                 Expression::Variable(Variable::Direct(_))
@@ -545,7 +548,11 @@ impl Converter<'_> {
     /// values.
     pub(super) fn lends(&self, expr: &RExpr) -> bool {
         match expr {
-            RExpr::Method(_, "name" | "value") | RExpr::If(..) => true,
+            RExpr::Method(_, "name" | "value") => true,
+            // A `?:` with a concatenation arm is owned (P2R-746).
+            RExpr::If(_, then, _) => {
+                !matches!(**then, RExpr::Format(..) | RExpr::Method(_, "to_owned"))
+            }
             // A `match` over a union value that gives literals or borrowed text (P2R-233).
             RExpr::Variants(_, lends) => *lends,
             // A string constant is a `&'static str`; any other path is a Copy enum case

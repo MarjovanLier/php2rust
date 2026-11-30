@@ -13,7 +13,7 @@ use mago_syntax::walker::Walker;
 
 use super::helpers::Helper;
 use super::{Converter, ParameterSignature, maps, nulls, parameter_index, unions};
-use crate::printer::RExpr;
+use crate::printer::{self, RExpr};
 use crate::types::{self, RustType};
 
 /// Mago types `[]` as `array{}`, which has no element type of its own (P2R-21).
@@ -562,6 +562,26 @@ impl Converter<'_> {
                 "in_array() converts only with true as its third argument, because PHP otherwise compares loosely (P2R-163)",
             );
             return None;
+        }
+        // A string list constant holds a string needle (P2R-743).
+        if let Expression::Access(Access::ClassConstant(access)) = unparenthesized(list)
+            && let Some(path) = self.list_constant(access)
+        {
+            let (needle, ty) = self.expression(value)?;
+            if ty != RustType::String {
+                self.refuse(
+                    value,
+                    "in_array() on a list constant converts only a string needle (P2R-743)",
+                );
+                return None;
+            }
+            let needle = if self.is_reference(&needle) {
+                needle
+            } else {
+                RExpr::Method(Box::new(needle), "as_str")
+            };
+            let text = format!("{path}.contains(&{})", printer::expr(&needle, false));
+            return Some((RExpr::Raw(text), RustType::Bool));
         }
         let items = match unparenthesized(list) {
             Expression::Array(array) if !array.elements.is_empty() => array

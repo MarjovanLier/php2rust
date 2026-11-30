@@ -434,6 +434,9 @@ impl Converter<'_> {
         if let Some(converted) = self.next_call(call, node) {
             return converted;
         }
+        if let Some(converted) = self.bare_response(call, node) {
+            return converted;
+        }
         let Expression::Identifier(name) = call.function else {
             self.refuse_expression(
                 node,

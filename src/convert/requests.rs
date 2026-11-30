@@ -236,6 +236,10 @@ impl Converter<'_> {
         call: &MethodCall<'_>,
         node: &Expression<'_>,
     ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        // A site's middleware reads the request's host, path, query and headers (P2R-740).
+        if let Some(converted) = self.site_request_call(call, node) {
+            return Some(converted);
+        }
         // `$r->string(<key>)->toString()`, the one read through `Stringable`.
         if let Expression::Call(Call::Method(inner)) = unparenthesized(call.object)
             && method_name(inner).as_deref() == Some(b"string")

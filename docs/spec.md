@@ -663,8 +663,15 @@ requirement IDs.
     decode, so a multipart boundary with such a byte does not match.
   - A request to the server of a converted app (P2R-712) with a body over
     8 MiB, on PHP 8.6: `php -S` answers 413 with its own HTML page and
-    closes the connection, the Rust answers Laravel's JSON 413 of PHP 8.3
-    to 8.5.
+    closes the connection, the Rust answers Laravel's 413 of PHP 8.3 to
+    8.5 (JSON, or for a site app the HTML of P2R-724).
+  - A request to a site app (P2R-720) while
+    `storage/framework/maintenance.php` exists under the server's working
+    directory: PHP serves the maintenance page, the converted server ends
+    with exit code 1 and one line.
+  - A request with `Expect: 100-continue` to the server of a converted
+    app (P2R-712): hyper sends the interim answer `100 Continue` before it
+    reads the body, `php -S` sends none.
   - A request that `php -S` and hyper parse apart (P2R-712), measured on
     28 Nov 2026: hyper answers 400 with an empty body for `<`, a backtick,
     DEL, a tab or a byte above `7F` in the path, `"` or a byte above `7F`
@@ -5264,6 +5271,28 @@ own tests check them (P2R-609).
   `127.0.0.1`, where the cases are sent in order and compared as for PHP.
   An app that does not convert or a crate that does not build fails the
   fixture with php2rust's or cargo's output.
+- **P2R-611** For a site app (P2R-720) an `app` fixture MAY also give
+  `masks`, as a `golden` fixture does (P2R-605), and the harness MUST, on
+  each side: start the server with `APP_KEY` set to
+  `base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=` beside the
+  variables of P2R-610; keep a cookie jar that each `Set-Cookie` of an
+  answer sets by its name, in the order first set, and send it as one
+  `Cookie` header of `<name>=<value>` pairs joined by `; ` on each later
+  request whose case names no `Cookie` header; and apply the masks, in
+  order, to the value of each header the case names and to the body
+  before it compares them (ADR 0018). A server's answer with two
+  `Set-Cookie` headers compares as their values joined by `, `, in the
+  order sent. A request header's value MAY hold `{cookie:<name>}`, which
+  the harness replaces with that side's cookie of that name, percent-decoded,
+  as a browser's script sends `XSRF-TOKEN` back in `X-XSRF-TOKEN`. Before
+  PHP runs, the harness MUST create `storage/framework/views`,
+  `storage/framework/cache`, `storage/framework/sessions` and
+  `storage/logs` in the app's directory, which a deployed app has and
+  the repository does not hold, and it MUST start the Rust server from
+  the app's directory, as `php -S` runs. The cookies and tokens that an
+  answer carries are random on both sides, so a mask replaces them; that
+  the Rust side's cookies are Laravel's is checked by the later cases of
+  the same fixture, which send them back.
 
 ## 54. The WordPress corpus (ADR 0011)
 
@@ -6288,6 +6317,202 @@ calls pass, not a dynamic value type.
   input can pass only that type. These stop the conversion: a parameter that no call of
   the input passes (P2R-22); an argument whose type Mago gives as `mixed`;
   a spread argument; and a joined type with no Rust type (P2R-22).
+
+## 72. Web routes of a site (ADR 0018, slice 1)
+
+A site app answers browsers: its routes are web routes, which run
+Laravel's `web` middleware group with its encrypted cookies, its session
+and its request-forgery check, and its errors are HTML pages. The
+measure is the demo app `tests/differential/apps/site` (ADR 0018). Each
+requirement here was measured on it under `php -S` on PHP 8.3, 8.4, 8.5
+and 8.6 on 30 Nov 2026, with Laravel 13.44.1, and gave the same answers
+on each version apart from those P2R-712 already lists.
+
+- **P2R-720** An app of P2R-700 whose `bootstrap/app.php` gives `web:` is
+  a site app. Its `bootstrap/app.php` MUST be, after the opening tag, an
+  optional `declare(strict_types=1);`, `use` statements as in P2R-701, and
+  `return Application::configure(basePath: dirname(__DIR__))`, then
+  `->withRouting(web: __DIR__ . '/../routes/web.php', commands: __DIR__
+  . '/../routes/console.php', health: '/up')`, where `commands:` and
+  `health:` may each be left out but keep this order, then
+  `->withMiddleware(function (Middleware $middleware): void {})` and
+  `->withExceptions(function (Exceptions $exceptions): void {})`, each
+  closure optionally `static` and its body empty apart from comments,
+  and `->create();`. The first token outside this form MUST stop with
+  the message of P2R-701. Its `public/index.php` MAY hold, before the
+  `require` of the autoloader, `if (file_exists($maintenance = __DIR__ .
+  '/../storage/framework/maintenance.php')) { require $maintenance; }`,
+  with any one name for the variable. Its `routes/console.php`, when
+  `commands:` names it, MUST be read, not converted, as `use` statements
+  as in P2R-701 and the one statement `Artisan::command('inspire',
+  function () { $this->comment(Inspiring::quote()); })->purpose('Display
+  an inspiring quote');`, with `Artisan` and `Inspiring` naming
+  `Illuminate\Support\Facades\Artisan` and
+  `Illuminate\Foundation\Inspiring`; any other token MUST stop with `this
+  is outside the form of routes/console.php that the tool reads
+  (P2R-720)`. A site app reads `routes/web.php` (P2R-721) in place of
+  `routes/api.php`; a view under `resources/views/` still stops by
+  P2R-700, because it would replace a view of P2R-724.
+- **P2R-721** `routes/web.php` MUST be, after the opening tag, an optional
+  `declare(strict_types=1);`, `use` statements as in P2R-701, and one or
+  more of these statements, with `Route` naming
+  `Illuminate\Support\Facades\Route` and `<path>` a single-quoted path as
+  in P2R-706:
+  - `Route::permanentRedirect('<path>', '<to>');`, where `<to>` is `'/'`
+    or a single-quoted path of literal segments as in P2R-706 that starts
+    with `/` and does not end with one;
+  - `Route::get('<path>', static fn() => response('', 410));` (also with
+    `fn ()` and `function ()` bodies of `return response('', 410);`),
+    optionally followed by `->where('<name>', '.*')`, where `<name>` is the
+    last parameter of `<path>`; the last segment of `<path>` MAY be an
+    optional parameter `{<name>?}`.
+
+  A statement whose methods and path, without its leading and trailing
+  `/`, are those of an earlier statement replaces the earlier one in its
+  place, as Laravel's route collection keys its routes by method and
+  path (so `'/archive'` and then `'/archive/'` answer with the second's
+  `<to>`); one that shares some but not all of its methods with an
+  earlier one, or the path `up` while `health:` is given, stops. The
+  first token outside this form MUST stop with `this is outside the form
+  of routes/web.php that the tool reads (P2R-721)`.
+- **P2R-722** The module `php2rust::http` MUST route a site app's request
+  as Laravel 13 does:
+  - the path is read as P2R-707 reads it, and a trailing `/` of a route's
+    own path is dropped, so `'/journal/'` matches `/journal` and
+    `/journal/`; a literal segment matches with the same letter case;
+  - `permanentRedirect` matches every method; `get` matches `GET` and
+    `HEAD`; a parameter with `->where(.., '.*')` matches the rest of the
+    decoded path, `/` included, and an optional parameter also matches
+    nothing, with its `/` before it;
+  - the first route in table order that matches wins; when routes match
+    the path for other methods only, `OPTIONS` answers 200 with `Allow:
+    GET,HEAD` (the methods joined by `,`), `Cache-Control: no-cache,
+    private`, `Content-Type: text/html; charset=utf-8` and an empty body,
+    and any other method answers 405 with `allow` of the methods joined by
+    `, `;
+  - a path that no route matches answers 404, and a path whose
+    `rawurldecode` is not UTF-8 answers 400, before any route is tried;
+  - a body longer than 8388608 bytes answers 413 before any route is
+    tried, whatever the method;
+  - the preflight of P2R-707 answers first, and every answer carries the
+    CORS headers of P2R-707 for its path, as Laravel's default `cors`
+    config gives them to a site app too.
+
+  The 400, 404, 405 and 413 of this list pass no middleware, carry
+  `Cache-Control: no-cache, private`, and have the body of P2R-724.
+- **P2R-723** A route of P2R-721 MUST run through the `web` group as
+  Laravel 13 runs it, with the session config Laravel gives when the app
+  has no `config/session.php`: the database driver on the table
+  `sessions` that the app's migrations make, a lifetime of 120 minutes,
+  and the cookie `<slug>_session`, where `<slug>` is `APP_NAME` (or
+  `laravel` when it is not set) as `Str::slug(.., '_')` writes it; an
+  `APP_NAME` outside ASCII letters, digits, spaces, `-` and `_` MUST end
+  the server at start with exit code 1 and one line, as an `APP_KEY` MUST
+  that is missing or does not give 32 bytes (after `base64:`, decoded),
+  and as any variable that Laravel's session config reads MUST when it is
+  set (`SESSION_DRIVER`, `SESSION_LIFETIME`, `SESSION_EXPIRE_ON_CLOSE`,
+  `SESSION_ENCRYPT`, `SESSION_CONNECTION`, `SESSION_TABLE`,
+  `SESSION_STORE`, `SESSION_COOKIE`, `SESSION_PATH`, `SESSION_DOMAIN`,
+  `SESSION_SECURE_COOKIE`, `SESSION_HTTP_ONLY`, `SESSION_SAME_SITE` and
+  `SESSION_PARTITIONED_COOKIE`). In order:
+  - every cookie of the request is decrypted as `EncryptCookies` does:
+    Laravel's `Encrypter` payload (the base64 of a JSON object with `iv`,
+    `value`, `mac` and `tag`), AES-256-CBC under the key of `APP_KEY`
+    with PKCS#7 padding, `mac` the hex HMAC-SHA256 of the base64 `iv`
+    followed by the base64 `value` under that key; the plain text starts
+    with the hex HMAC-SHA1 of the cookie's name followed by `v2` and then
+    `|`; a cookie that fails any of these is dropped;
+  - the session is the row of the `sessions` table whose `id` is the
+    session cookie's value, when that value is 40 ASCII letters and
+    digits and the row's `last_activity` is not older than the lifetime;
+    its `payload` is the base64 of PHP's `serialize` of the session's
+    attributes. Otherwise the session is new, with an id of 40 random
+    ASCII letters and digits, and the attribute `_token` of 40 more;
+    attributes keep their order, a new session's first being `_token`;
+  - a request that is not `GET`, `HEAD` or `OPTIONS`, has no
+    `Sec-Fetch-Site: same-origin`, and whose `_token` input,
+    `X-CSRF-TOKEN` header or decrypted `X-XSRF-TOKEN` header does not
+    equal the session's `_token` answers 419 with the body of P2R-724,
+    as `PreventRequestForgery` does; otherwise the route answers (P2R-725)
+    and the answer gets the cookie `XSRF-TOKEN` of the session's `_token`;
+  - for a `GET` request the attribute `_previous` becomes `url` of the
+    request's full URL (scheme, `Host` and path, with the query string
+    after `?` when there is one, as `fullUrl()` writes it) and `route` of
+    `null`; the attribute `_flash` ages as Laravel's `ageFlashData`
+    ages it, `old` and `new` starting empty;
+  - the session cookie is set and the row written: `update` of `payload`,
+    `last_activity` (the time in whole seconds), `user_id` (null),
+    `ip_address` (the peer's address) and `user_agent` (the first 500
+    bytes of the header) for a row that was read, else `insert` of those
+    and `id`; with a chance of 2 in 100, rows whose `last_activity` is
+    older than the lifetime are deleted first, as Laravel's lottery does;
+  - each cookie the answer sets is encrypted as above and sent as
+    `Set-Cookie: <name>=<rawurlencode of the payload>; expires=<now + 120
+    minutes, as D, d M Y H:i:s GMT>; Max-Age=7200; path=/`, then
+    `; httponly` for the session cookie, then `; samesite=lax`, the
+    `XSRF-TOKEN` cookie first; the 419 sets the session cookie only.
+- **P2R-724** An error answer of a site app MUST have the body Laravel
+  13 gives with `APP_DEBUG=false`: when the request expects JSON, as
+  `expectsJson()` reads it (the first type of `Accept`, after Symfony's
+  `AcceptHeader` orders the types by their `q`, highest first and in
+  their order on a tie, holds `/json` or `+json` in any letter case; or
+  `X-Requested-With` is `XMLHttpRequest`, `X-PJAX` is missing, empty or
+  `0`, and `Accept` is missing or its first type is `*/*` or `*`), the
+  body and headers of P2R-707 and P2R-712 with the message of the error
+  (`CSRF token mismatch.` for 419); otherwise
+  `Content-Type: text/html; charset=utf-8` and, for 404, 419 and 500,
+  whose views `errors::<status>` are among Laravel's own, that view as
+  P2R-727 compiles it, and for any other
+  status the page that Symfony's `HtmlErrorRenderer` writes without
+  debug, with the status and its reason phrase (`400 Bad Request`, `405
+  Method Not Allowed`, `413 Content Too Large`).
+- **P2R-725** A route of P2R-721 MUST answer: `permanentRedirect` with 301,
+  `Location` of `<to>` as written, `Content-Type: text/html;
+  charset=utf-8`, no `Cache-Control`, and the body of Symfony's
+  `RedirectResponse` for `<to>`; the 410 closure with 410, `Cache-Control:
+  no-cache, private`, `Content-Type: text/html; charset=utf-8` and an
+  empty body. The cookies of P2R-723 follow these headers.
+- **P2R-726** `health: '/up'` MUST add the route `GET /up` outside the
+  `web` group, which answers 200 with `Cache-Control: no-cache, private`,
+  `Content-Type: text/html; charset=utf-8`, no cookie and Laravel's view
+  `health-up` as P2R-727 compiles it, with `config('app.name',
+  'Laravel')` as `APP_NAME` or `Laravel`, `$exception` as null, and the
+  time since the request arrived in whole milliseconds as PHP's `round`
+  gives it.
+- **P2R-727** The tool MUST compile Laravel's views that P2R-724 and
+  P2R-726 name from the app's `vendor/laravel/framework`, as Blade 13
+  compiles them, into Rust code that writes the same bytes: the text
+  between directives as it stands, `{{ <expr> }}` as the value of
+  `<expr>` escaped as `e()` escapes it, `@extends('<view>')` with
+  `@section('<name>', <expr>)` and `@yield('<name>')`, and `@if (<expr>)`
+  with `@endif`, where a directive on a line of its own keeps the line's
+  other whitespace as Blade does. `<expr>` is one of the forms these
+  views hold: `__('<text>')`, which gives `<text>` because a site app
+  has no `lang/` directory, `config('app.name', 'Laravel')`,
+  `$exception ? '<a>' : <b>`, `defined('LARAVEL_START')` and `round((microtime(true) -
+  LARAVEL_START) * 1000)`. A view the tool cannot read, or a form outside
+  this list, MUST stop with `<path>:<line>:<column>: this Blade view is
+  outside the forms the tool compiles (P2R-727)`, and a site app that
+  holds a directory `lang/` MUST stop with `<path>/lang: a site app
+  converts only without a lang directory, whose translations __() would
+  read (P2R-727)`. A view's text is its compiled PHP's output: a
+  directive other than an echo eats one line break right after it, as
+  PHP's `?>` does, an echo keeps it, and each view's whole output loses
+  its leading whitespace, as Laravel's `PhpEngine` trims it; a section
+  given a value holds that value escaped as `e()` escapes it. The tool
+  MUST also read Symfony's `Resources/views/error.html.php` and
+  `Resources/assets/css/error.css` from the app's
+  `vendor/symfony/error-handler` for the page of P2R-724: the template
+  holds `<?= $this->charset; ?>` (written `UTF-8`), `<?= $statusText; ?>`,
+  `<?= $statusCode; ?>` and `<?= $this->include('assets/css/error.css');
+  ?>` (the CSS without its surrounding whitespace, as `include` trims it)
+  and no other `<?`, or the conversion stops with the message above.
+
+Not converted: a request when `storage/framework/maintenance.php` exists,
+which the converted server answers with exit code 1 and one line, where
+PHP serves the maintenance page: a known difference (P2R-60). The time of
+P2R-726 and the random ids, tokens and IVs of P2R-723 differ between runs
+on both sides, so the harness compares them by shape (P2R-611).
 
 ## Spec checklist
 

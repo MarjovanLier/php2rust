@@ -216,7 +216,7 @@ that extend `ArrayAccess`, and `#[Override]`) was written on 30 Nov
 section 10. Section 70 (a value typed by an interface) was written on 30
 Nov 2026; it changes P2R-372 and the roadmap of section 10. Section 71 (a
 `mixed` parameter typed by its calls) was written on 30 Nov 2026; it
-changes P2R-22 and the roadmap of section 10.
+changes P2R-22, P2R-233 and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -2551,8 +2551,10 @@ a shape field.
   an owned `String`, which P2R-180 stops as the arm of a `?:`; otherwise
   it is a `&str` that borrows `$v`, as `gettype()` gives literals, and
   both may stand as an arm of a `?:`. `(string) $v` as the first arm of
-  `is_scalar($v) ? .. : ..`, the same variable or parameter in both, is
-  the one place that writes `unreachable!()`: for the `List`, `Map`,
+  `is_scalar($v) ? .. : ..`, the same variable or parameter in both, and
+  `return (string) $v;` as the first statement of a branch of an `if` or
+  `elseif` whose condition is `is_scalar($v)` (P2R-870), are the places
+  that write `unreachable!()`: for the `List`, `Map`,
   shape, enum and class variants and for `None`, which the check rules out and which
   no code between the check and the cast can change. These stop the
   conversion: `(string)` where `U` has a `Float` variant (P2R-46), because
@@ -6280,8 +6282,10 @@ calls pass, not a dynamic value type.
   an argument may be null, and each call passes its argument as P2R-231
   says. A read of the parameter in the body keeps that type also where
   Mago types it `mixed` or `scalar`, as a read of K or V does (P2R-220),
-  so P2R-222 and P2R-233 apply. A Rust caller outside the input can pass
-  only that type. These stop the conversion: a parameter that no call of
+  so P2R-222 and P2R-233 apply; the library's
+  `if (is_scalar($value)) { return (string) $value; }` is the form that
+  P2R-233 now guards as it guards the `?:`. A Rust caller outside the
+  input can pass only that type. These stop the conversion: a parameter that no call of
   the input passes (P2R-22); an argument whose type Mago gives as `mixed`;
   a spread argument; and a joined type with no Rust type (P2R-22).
 

@@ -828,8 +828,8 @@ quotes the report's counts; the report stays in the corpus.
 
 ### Proofs
 
-Kani and Verus prove two checks that decide what converts, and the 12-hour clock of the
-date helpers. CI runs neither tool, so run the proofs by hand after you change one of
+Kani and Verus prove two checks that decide what converts, the 12-hour clock of the
+date helpers, and the digit test of `php_compare`. CI runs neither tool, so run the proofs by hand after you change one of
 these:
 
 | Proof | Tool | What it shows | Bound |
@@ -840,9 +840,13 @@ these:
 | `octal_overflow` (`verus/octal.rs`) | Verus | The scan follows the three-digit rule for every input, indexes in range and does not overflow (P2R-49) | none |
 | `a_twelve_hour_time_reads_back_as_the_hour_it_wrote` (`src/convert/helpers.rs`) | Kani | `h` with `A` writes each hour of the day as 1 to 12 and reads it back to the same hour (P2R-592) | hours 0 to 23 |
 | `a_meridian_puts_the_hour_in_its_half_of_the_day` (`src/convert/helpers.rs`) | Kani | `am` gives the hours 0 to 11 and `pm` 12 to 23 for each hour `h` reads (P2R-592) | hours 0 to 12 |
+| `a_byte_is_between_zero_and_nine_exactly_when_it_is_a_digit` (`src/convert/helpers.rs`) | Kani | `$byte >= '0' && $byte <= '9'` through `php_compare` holds exactly for the ten ASCII digits (P2R-810) | one ASCII byte |
 
 Kani checks the real functions, and for the date helpers, which the output holds as text,
-Rust copies whose expressions `the_copies_match_the_helpers` finds in that text. Verus cannot build php2rust with its Mago dependencies,
+Rust copies whose expressions `the_copies_match_the_helpers` finds in that text.
+`php_compare` lives in `src/convert/helper_code/php_compare.rs`, which the helper text
+reads with `include_str!` and Kani compiles with `include!`, so the proof checks the
+output's text itself. Verus cannot build php2rust with its Mago dependencies,
 so `verus/octal.rs` holds a copy of `octal_overflow`. Change the copy when you change
 the function.
 
@@ -850,9 +854,13 @@ Run every proof through `scripts/prove.sh`, which caps memory and time:
 
 ```sh
 scripts/prove.sh kani --harness octal_overflow_is_true_only_for_an_escape_above_377
-scripts/prove.sh kani      # every Kani proof, one at a time
+PROVE_MAX_MB=12288 scripts/prove.sh kani      # every Kani proof, one at a time
 scripts/prove.sh verus
 ```
+
+The proof over `php_compare` peaked at 10.1 GB in 337 s on 30 Nov 2026, because Kani
+models the float parse that no one-byte input reaches, so it and a run of every Kani
+proof need `PROVE_MAX_MB=12288`.
 
 Kani 0.68.0 and its solvers have no memory limit, and macOS refuses `ulimit -v`. The
 script runs the proof in its own process group and adds up the resident memory of every

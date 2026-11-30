@@ -147,34 +147,41 @@ pub fn handle(
     );
     let content_type = String::from_utf8_lossy(header("Content-Type").unwrap_or_default());
     let request = http::Request::new(method, target, &content_type, body.unwrap_or_default());
-    // Laravel's global pipeline: the prepended middleware first, outermost (P2R-731).
-    let mut answer = routes::prepended(&request, &|request: &http::Request| {
-        let origin = Origin::of(&header, peer, routes::TRUSTED);
-        let asked_method = header("Access-Control-Request-Method");
-        let asked_headers = header("Access-Control-Request-Headers");
-        // `getPort()` reads past an empty forwarded host, a warning that Laravel answers
-        // with 500, before its CORS (P2R-732).
-        if origin.empty_forwarded_host {
-            return error(500, "Server Error", json);
-        }
-        if http::host_refused(&origin.host_header) {
-            return error(400, "Bad request.", json);
-        }
-        if let Some(answer) = http::preflight(method, target, asked_method, asked_headers) {
-            return answer;
-        }
-        let Some(shown) = http::raw_url_decode(http::shown_path(http::path_info(target))) else {
-            return error(400, "Malformed URL.", json);
-        };
-        let answer = match body {
-            None => error(413, "The POST data is too large.", json),
-            // The appended middleware wrap the router, inside Laravel's CORS (P2R-731).
-            Some(body) => routes::appended(request, &|_: &http::Request| {
-                routed(method, target, headers, body, &origin, arrived, json)
-            }),
-        };
-        http::with_cors(answer, method, &shown)
-    });
+    // Laravel's global pipeline: the prepended middleware first, outermost (P2R-731). A
+    // panic of the app's code is Laravel's 500 for an uncaught error, and the server goes
+    // on to the next request.
+    let pipeline = || {
+        routes::prepended(&request, &|request: &http::Request| {
+            let origin = Origin::of(&header, peer, routes::TRUSTED);
+            let asked_method = header("Access-Control-Request-Method");
+            let asked_headers = header("Access-Control-Request-Headers");
+            // `getPort()` reads past an empty forwarded host, a warning that Laravel answers
+            // with 500, before its CORS (P2R-732).
+            if origin.empty_forwarded_host {
+                return error(500, "Server Error", json);
+            }
+            if http::host_refused(&origin.host_header) {
+                return error(400, "Bad request.", json);
+            }
+            if let Some(answer) = http::preflight(method, target, asked_method, asked_headers) {
+                return answer;
+            }
+            let Some(shown) = http::raw_url_decode(http::shown_path(http::path_info(target)))
+            else {
+                return error(400, "Malformed URL.", json);
+            };
+            let answer = match body {
+                None => error(413, "The POST data is too large.", json),
+                // The appended middleware wrap the router, inside Laravel's CORS (P2R-731).
+                Some(body) => routes::appended(request, &|_: &http::Request| {
+                    routed(method, target, headers, body, &origin, arrived, json)
+                }),
+            };
+            http::with_cors(answer, method, &shown)
+        })
+    };
+    let mut answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pipeline))
+        .unwrap_or_else(|_| error(500, "Server Error", json));
     // Laravel answers `HEAD` as `GET` and the server drops the body.
     if method == "HEAD" {
         answer.body.clear();
@@ -355,7 +362,13 @@ fn client_ip(forwarded: &[String], peer: &str) -> String {
                 // `substr($ip, 1, strpos($ip, ']', 1) - 1)`; without `]` PHP's length is -1.
                 match rest.find(']') {
                     Some(end) => rest[..end].to_owned(),
-                    None => rest[..rest.len().saturating_sub(1)].to_owned(),
+                    // PHP drops the last byte; a text that is not ASCII is no address
+                    // either way, so dropping the last character gives the same verdict.
+                    None => {
+                        let mut cut = rest.to_owned();
+                        cut.pop();
+                        cut
+                    }
                 }
             } else if value.find('.').is_some_and(|at| at > 0) && value.matches(':').count() == 1 {
                 value.split(':').next().unwrap_or_default().to_owned()

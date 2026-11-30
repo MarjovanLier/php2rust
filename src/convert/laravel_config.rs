@@ -1,0 +1,490 @@
+//! Laravel's own config files in a site: read in closed forms (P2R-750), and the keys the
+//! converted server uses written as Rust that evaluates them at start (P2R-751).
+
+use mago_allocator::LocalArena;
+use mago_database::file::File;
+use mago_span::{HasSpan, Span};
+use mago_syntax::cst::*;
+use mago_syntax::parser::parse_file;
+
+use super::lists::unparenthesized;
+use crate::printer;
+
+pub const FORM: &str =
+    "this config value is outside the forms the tool reads in Laravel's config files (P2R-750)";
+
+/// The keys of `app` and `session` that the converted site evaluates (P2R-751, P2R-752).
+pub const EVALUATED: [(&str, &[&str]); 2] = [
+    (
+        "app",
+        &["name", "env", "debug", "key", "cipher", "previous_keys"],
+    ),
+    (
+        "session",
+        &[
+            "driver",
+            "lifetime",
+            "expire_on_close",
+            "encrypt",
+            "connection",
+            "table",
+            "store",
+            "lottery",
+            "cookie",
+            "path",
+            "domain",
+            "secure",
+            "http_only",
+            "same_site",
+            "partitioned",
+        ],
+    ),
+];
+
+/// The keys the converted site evaluates from the site's own file only, where it has one:
+/// Sentry reports to its DSN, which the converted server does not (ADR 0018, P2R-752).
+pub const OWN_ONLY: [(&str, &[&str]); 1] = [("sentry", &["dsn"])];
+
+/// A problem of a config file: its span and its message.
+pub type Fault = (Span, String);
+
+/// Reads the config file `name` (`app`, `session`, ..): with `checked`, every value must be
+/// in the forms of P2R-750; the keys of `EVALUATED` for `name` come back as Rust that gives
+/// their value (P2R-751). A key that the file lacks is left out.
+pub fn read(file: &File, name: &str, checked: bool) -> Result<Vec<(String, String)>, Fault> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    if let Some(error) = program.errors.first() {
+        return Err((error.span(), FORM.to_owned()));
+    }
+    let mut array = None;
+    for statement in program.statements.iter() {
+        match statement {
+            Statement::OpeningTag(_) | Statement::Use(_) | Statement::Declare(_) => {}
+            Statement::Return(Return {
+                value: Some(value), ..
+            }) if array.is_none() => match unparenthesized(value) {
+                Expression::Array(found) => array = Some(found),
+                other => return Err((other.span(), FORM.to_owned())),
+            },
+            other => return Err((other.span(), FORM.to_owned())),
+        }
+    }
+    let Some(array) = array else {
+        return Err((program.span(), FORM.to_owned()));
+    };
+    // Only Octane's own server reads its config, which the Rust server replaces (ADR 0018,
+    // decision 11).
+    if checked && name != "octane" {
+        valid(&Expression::Array(array.clone()))?;
+    }
+    let wanted = EVALUATED
+        .iter()
+        .chain(&OWN_ONLY)
+        .find(|(file, _)| *file == name)
+        .map_or(&[][..], |(_, keys)| *keys);
+    let mut values = Vec::new();
+    for element in array.elements.iter() {
+        let ArrayElement::KeyValue(pair) = element else {
+            continue;
+        };
+        let Expression::Literal(Literal::String(key)) = unparenthesized(pair.key) else {
+            continue;
+        };
+        let Some(key) = key.value.and_then(|key| std::str::from_utf8(key).ok()) else {
+            continue;
+        };
+        if !wanted.contains(&key) {
+            continue;
+        }
+        let rust = evaluated(pair.value).map_err(|span| {
+            (
+                span,
+                format!(
+                    "config key {name}.{key} is outside the forms the converted site evaluates (P2R-751)"
+                ),
+            )
+        })?;
+        values.push((format!("{name}.{key}"), rust));
+    }
+    Ok(values)
+}
+
+/// The lowercase name a function call or a static call names, without a leading `\`.
+fn name_of(identifier: &Identifier<'_>) -> String {
+    let text = identifier.value();
+    String::from_utf8_lossy(text.strip_prefix(b"\\").unwrap_or(text)).to_ascii_lowercase()
+}
+
+/// The positional arguments of a call, or `None` for a named or spread one.
+fn arguments<'e, 'a>(list: &'e ArgumentList<'a>) -> Option<Vec<&'e Expression<'a>>> {
+    list.arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Positional(positional) if positional.ellipsis.is_none() => {
+                Some(positional.value)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text of a string literal.
+fn literal_text<'a>(expression: &Expression<'a>) -> Option<&'a [u8]> {
+    match unparenthesized(expression) {
+        Expression::Literal(Literal::String(text)) => text.value,
+        _ => None,
+    }
+}
+
+/// True for `Str`, the facade class of Laravel's string helpers.
+fn is_str(class: &Expression<'_>) -> bool {
+    matches!(class, Expression::Identifier(name)
+        if name_of(name).rsplit('\\').next() == Some("str"))
+}
+
+/// Checks that `expression` is in the forms of P2R-750; the error is the span of the first
+/// value outside them.
+fn valid(expression: &Expression<'_>) -> Result<(), Fault> {
+    let fault = || Err((expression.span(), FORM.to_owned()));
+    match unparenthesized(expression) {
+        Expression::Literal(
+            Literal::String(_)
+            | Literal::Integer(_)
+            | Literal::Float(_)
+            | Literal::True(_)
+            | Literal::False(_),
+        )
+        | Expression::Literal(Literal::Null(_)) => Ok(()),
+        Expression::Array(array) => {
+            for element in array.elements.iter() {
+                match element {
+                    ArrayElement::KeyValue(pair) => {
+                        valid(pair.key)?;
+                        valid(pair.value)?;
+                    }
+                    ArrayElement::Value(value) => valid(value.value)?,
+                    ArrayElement::Variadic(spread) => valid(spread.value)?,
+                    ArrayElement::Missing(_) => return fault(),
+                }
+            }
+            Ok(())
+        }
+        Expression::UnaryPrefix(unary) => match unary.operator {
+            UnaryPrefixOperator::StringCast(..)
+            | UnaryPrefixOperator::IntCast(..)
+            | UnaryPrefixOperator::FloatCast(..)
+            | UnaryPrefixOperator::BoolCast(..) => valid(unary.operand),
+            _ => fault(),
+        },
+        Expression::Binary(binary) => match binary.operator {
+            BinaryOperator::StringConcat(_) => {
+                valid(binary.lhs)?;
+                valid(binary.rhs)
+            }
+            // A product of integer literals, such as a lifetime in seconds.
+            BinaryOperator::Multiplication(_) => {
+                let integer = |side: &Expression<'_>| {
+                    matches!(
+                        unparenthesized(side),
+                        Expression::Literal(Literal::Integer(_)) | Expression::Binary(_)
+                    )
+                };
+                if !integer(binary.lhs) || !integer(binary.rhs) {
+                    return fault();
+                }
+                valid(binary.lhs)?;
+                valid(binary.rhs)
+            }
+            _ => fault(),
+        },
+        Expression::Conditional(conditional) => {
+            let Some(then) = conditional.then else {
+                return fault();
+            };
+            let condition = match unparenthesized(conditional.condition) {
+                Expression::Call(Call::Function(call)) => {
+                    matches!(call.function, Expression::Identifier(name) if name_of(name) == "extension_loaded")
+                        && matches!(arguments(&call.argument_list).as_deref(), Some([name]) if literal_text(name).is_some())
+                }
+                Expression::Binary(binary) => {
+                    let version = matches!(binary.operator, BinaryOperator::GreaterThanOrEqual(_))
+                        && matches!(unparenthesized(binary.lhs), Expression::ConstantAccess(constant)
+                            if name_of(&constant.name) == "php_version_id")
+                        && matches!(
+                            unparenthesized(binary.rhs),
+                            Expression::Literal(Literal::Integer(_))
+                        );
+                    // `env('<NAME>') === null` and `!==`, Sentry's test for a rate.
+                    let unset = matches!(
+                        binary.operator,
+                        BinaryOperator::Identical(_) | BinaryOperator::NotIdentical(_)
+                    ) && matches!(
+                        unparenthesized(binary.rhs),
+                        Expression::Literal(Literal::Null(_))
+                    ) && matches!(unparenthesized(binary.lhs), Expression::Call(Call::Function(call))
+                        if matches!(call.function, Expression::Identifier(name) if name_of(name) == "env")
+                            && matches!(arguments(&call.argument_list).as_deref(), Some([name]) if literal_text(name).is_some()));
+                    version || unset
+                }
+                _ => false,
+            };
+            if !condition {
+                return fault();
+            }
+            valid(then)?;
+            valid(conditional.r#else)
+        }
+        // Laravel's `logging.php` names syslog's facility by PHP's constant.
+        Expression::ConstantAccess(constant) if name_of(&constant.name) == "log_user" => Ok(()),
+        Expression::Access(Access::ClassConstant(access)) => match access.class {
+            Expression::Identifier(_) => Ok(()),
+            _ => fault(),
+        },
+        Expression::Call(Call::StaticMethod(call)) => {
+            let method = match &call.method {
+                ClassLikeMemberSelector::Identifier(name) => name.value.to_ascii_lowercase(),
+                _ => return fault(),
+            };
+            let Some(given) = arguments(&call.argument_list) else {
+                return fault();
+            };
+            let fits = is_str(call.class)
+                && matches!(
+                    (method.as_slice(), given.as_slice()),
+                    (b"slug", [_] | [_, _]) | (b"snake", [_])
+                );
+            if !fits || given.get(1).is_some_and(|sep| literal_text(sep).is_none()) {
+                return fault();
+            }
+            valid(given[0])
+        }
+        Expression::Call(Call::Function(call)) => {
+            let Expression::Identifier(name) = call.function else {
+                return fault();
+            };
+            let Some(given) = arguments(&call.argument_list) else {
+                return fault();
+            };
+            match (name_of(name).as_str(), given.as_slice()) {
+                ("env", [variable]) if literal_text(variable).is_some() => Ok(()),
+                ("env", [variable, default]) if literal_text(variable).is_some() => valid(default),
+                (
+                    "storage_path" | "database_path" | "public_path" | "base_path"
+                    | "resource_path",
+                    [] | [_],
+                ) if given.iter().all(|path| literal_text(path).is_some()) => Ok(()),
+                ("explode", [separator, text]) if literal_text(separator).is_some() => valid(text),
+                ("array_filter", [list]) => valid(list),
+                ("parse_url", [url, part])
+                    if matches!(unparenthesized(part), Expression::ConstantAccess(constant)
+                        if name_of(&constant.name) == "php_url_host") =>
+                {
+                    valid(url)
+                }
+                _ => fault(),
+            }
+        }
+        _ => fault(),
+    }
+}
+
+/// The Rust of a key's value that the server evaluates at start, a
+/// `Result<crate::php2rust::web::setting::Value, String>` (P2R-751); the error is the span of the
+/// first value outside the evaluated forms.
+fn evaluated(expression: &Expression<'_>) -> Result<String, Span> {
+    let fault = || Err(expression.span());
+    let web = "crate::php2rust::web::setting";
+    Ok(match unparenthesized(expression) {
+        Expression::Literal(Literal::String(text)) => {
+            let text = text.value.and_then(|text| std::str::from_utf8(text).ok());
+            let Some(text) = text else {
+                return fault();
+            };
+            format!(
+                "Ok::<_, String>({web}::Value::Text({}.to_owned()))",
+                printer::quote(text)
+            )
+        }
+        Expression::Literal(Literal::Integer(integer)) => {
+            let Some(value) = integer.value.filter(|value| i64::try_from(*value).is_ok()) else {
+                return fault();
+            };
+            format!("Ok::<_, String>({web}::Value::Int({value}))")
+        }
+        Expression::Literal(Literal::True(_)) => {
+            format!("Ok::<_, String>({web}::Value::Bool(true))")
+        }
+        Expression::Literal(Literal::False(_)) => {
+            format!("Ok::<_, String>({web}::Value::Bool(false))")
+        }
+        Expression::Literal(Literal::Null(_)) => format!("Ok::<_, String>({web}::Value::Null)"),
+        // A list of literals, or of the values a spread gives, in order (P2R-751).
+        Expression::Array(array) => {
+            let mut items = Vec::new();
+            for element in array.elements.iter() {
+                match element {
+                    ArrayElement::Value(value)
+                        if matches!(
+                            unparenthesized(value.value),
+                            Expression::Literal(Literal::String(_) | Literal::Integer(_))
+                        ) =>
+                    {
+                        items.push(format!("items.push({}?);", evaluated(value.value)?));
+                    }
+                    ArrayElement::Variadic(spread) => items.push(format!(
+                        "items.extend({web}::spread({}?)?);",
+                        evaluated(spread.value)?
+                    )),
+                    _ => return fault(),
+                }
+            }
+            format!(
+                "{{ let mut items = Vec::new(); {} Ok::<_, String>({web}::Value::List(items)) }}",
+                items.join(" ")
+            )
+        }
+        Expression::UnaryPrefix(unary) => {
+            let cast = match unary.operator {
+                UnaryPrefixOperator::StringCast(..) => "to_text",
+                UnaryPrefixOperator::IntCast(..) => "to_int",
+                UnaryPrefixOperator::BoolCast(..) => "to_bool",
+                _ => return fault(),
+            };
+            format!("{web}::{cast}({}?)", evaluated(unary.operand)?)
+        }
+        Expression::Binary(binary)
+            if matches!(binary.operator, BinaryOperator::StringConcat(_)) =>
+        {
+            format!(
+                "{web}::joined({}?, {}?)",
+                evaluated(binary.lhs)?,
+                evaluated(binary.rhs)?
+            )
+        }
+        Expression::Call(Call::StaticMethod(call)) if is_str(call.class) => {
+            let method = match &call.method {
+                ClassLikeMemberSelector::Identifier(name) => name.value.to_ascii_lowercase(),
+                _ => return fault(),
+            };
+            let given = arguments(&call.argument_list).unwrap_or_default();
+            match (method.as_slice(), given.as_slice()) {
+                (b"slug", [text]) => format!("{web}::slug({}?, \"-\")", evaluated(text)?),
+                (b"slug", [text, separator]) => {
+                    let Some(separator) =
+                        literal_text(separator).and_then(|text| std::str::from_utf8(text).ok())
+                    else {
+                        return fault();
+                    };
+                    format!(
+                        "{web}::slug({}?, {})",
+                        evaluated(text)?,
+                        printer::quote(separator)
+                    )
+                }
+                (b"snake", [text]) => format!("{web}::snake({}?)", evaluated(text)?),
+                _ => return fault(),
+            }
+        }
+        Expression::Call(Call::Function(call)) => {
+            let Expression::Identifier(name) = call.function else {
+                return fault();
+            };
+            let given = arguments(&call.argument_list).unwrap_or_default();
+            fn text<'a>(expression: &Expression<'a>) -> Option<&'a str> {
+                literal_text(expression).and_then(|text| std::str::from_utf8(text).ok())
+            }
+            match (name_of(name).as_str(), given.as_slice()) {
+                ("env", [variable]) => {
+                    let Some(variable) = text(variable) else {
+                        return fault();
+                    };
+                    format!(
+                        "{web}::laravel_env({}, || Ok({web}::Value::Null))",
+                        printer::quote(variable)
+                    )
+                }
+                ("env", [variable, default]) => {
+                    let Some(variable) = text(variable) else {
+                        return fault();
+                    };
+                    format!(
+                        "{web}::laravel_env({}, || {})",
+                        printer::quote(variable),
+                        evaluated(default)?
+                    )
+                }
+                ("explode", [separator, value]) => {
+                    let Some(separator) = text(separator).filter(|text| !text.is_empty()) else {
+                        return fault();
+                    };
+                    format!(
+                        "{web}::explode({}, {}?)",
+                        printer::quote(separator),
+                        evaluated(value)?
+                    )
+                }
+                ("array_filter", [list]) => {
+                    format!("{web}::array_filter({}?)", evaluated(list)?)
+                }
+                _ => return fault(),
+            }
+        }
+        _ => return fault(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use mago_database::file::File;
+
+    use super::*;
+
+    fn file(source: &str) -> File {
+        File::ephemeral(
+            Cow::Borrowed(b"config/session.php"),
+            Cow::Owned(source.as_bytes().to_vec()),
+        )
+    }
+
+    #[test]
+    fn a_stock_session_file_reads_and_gives_its_cookie() {
+        let source = "<?php\n\nuse Illuminate\\Support\\Str;\n\nreturn [\n    'driver' => env('SESSION_DRIVER', 'database'),\n    'files' => storage_path('framework/sessions'),\n    'cookie' => env('SESSION_COOKIE', Str::snake((string) env('APP_NAME', 'laravel')).'_session'),\n    'lottery' => [2, 100],\n];\n";
+        let values = read(&file(source), "session", true).expect("in the forms");
+        let keys: Vec<&str> = values.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["session.driver", "session.cookie", "session.lottery"]
+        );
+        assert!(
+            values[1]
+                .1
+                .contains("crate::php2rust::web::setting::snake("),
+            "{}",
+            values[1].1
+        );
+    }
+
+    #[test]
+    fn a_value_outside_the_forms_stops_at_its_span() {
+        let source = "<?php\n\nreturn [\n    'driver' => strtoupper('x'),\n];\n";
+        let (span, message) = read(&file(source), "session", true).expect_err("a stop");
+        assert_eq!(message, FORM);
+        assert_eq!(
+            &source[span.start.offset as usize..span.end.offset as usize],
+            "strtoupper('x')"
+        );
+    }
+
+    #[test]
+    fn an_evaluated_key_outside_its_forms_stops() {
+        let source = "<?php\n\nreturn [\n    'path' => storage_path('x'),\n];\n";
+        let (_, message) = read(&file(source), "session", true).expect_err("a stop");
+        assert_eq!(
+            message,
+            "config key session.path is outside the forms the converted site evaluates (P2R-751)"
+        );
+    }
+}

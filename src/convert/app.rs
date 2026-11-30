@@ -708,6 +708,65 @@ pub fn pipeline(paths: &[(&String, bool)], trusted: bool) -> String {
     )
 }
 
+/// The `site_config()` of a site's crate: each key of P2R-751 from Laravel's own
+/// `config/app.php` and `config/session.php` in the site's `vendor/`, replaced by the key of
+/// the site's own file where it has one, as Laravel merges a config file over its own. The
+/// error is the problem lines; `shown` names a path below the input.
+pub fn site_config(
+    input: &std::path::Path,
+    shown: &dyn Fn(&str) -> String,
+    own: &[(String, String)],
+) -> Result<String, String> {
+    let mut entries = Vec::new();
+    for (name, keys) in super::laravel_config::EVALUATED {
+        let path = format!("vendor/laravel/framework/config/{name}.php");
+        let Ok(source) = std::fs::read(input.join(&path)) else {
+            return Err(format!(
+                "{}: Laravel's own config/{name}.php is missing, which a site reads (P2R-751)\n",
+                shown(&path)
+            ));
+        };
+        let file = File::ephemeral(Cow::Owned(path.clone().into_bytes()), Cow::Owned(source));
+        let stock =
+            super::laravel_config::read(&file, name, false).map_err(|(span, message)| {
+                let problem = Problem {
+                    file: file.id,
+                    start: span.start.offset,
+                    end: span.end.offset,
+                    origin: Origin::Tool,
+                    message,
+                };
+                problem::render_files(&[(shown(&path).as_str(), &file)], vec![problem])
+            })?;
+        for key in keys {
+            let full = format!("{name}.{key}");
+            let value = own
+                .iter()
+                .chain(&stock)
+                .find(|(other, _)| *other == full)
+                .map_or_else(
+                    || "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned(),
+                    |(_, value)| value.clone(),
+                );
+            entries.push(format!("        ({}, {value}?),", printer::quote(&full)));
+        }
+    }
+    // The keys a site's own file alone gives, such as Sentry's DSN (P2R-752).
+    for (key, value) in own {
+        let file = key.split('.').next().unwrap_or_default();
+        if super::laravel_config::OWN_ONLY
+            .iter()
+            .any(|(name, _)| *name == file)
+        {
+            entries.push(format!("        ({}, {value}?),", printer::quote(key)));
+        }
+    }
+    Ok(format!(
+        "\n/// The app and session values the server reads, evaluated at start as PHP evaluates\n/// them (P2R-751).\npub fn site_config() -> Result<Vec<(&'static str, crate::php2rust::web::setting::Value)>, String> {{\n    Ok(vec![\n{}\n    ])\n}}\n",
+        entries.join("\n")
+    ))
+}
+
 /// `response('', 410)`, the answer of a closure route of P2R-721.
 fn gone(cursor: &mut Cursor<'_>) -> Result<(), usize> {
     cursor.expect_all("response ( '' , 410")?;
@@ -784,6 +843,9 @@ pub struct Read {
     pub site: Option<Site>,
     /// Beside each class of `middleware`, whether a site app prepends it (P2R-730).
     pub prepended: Vec<bool>,
+    /// The keys of a site's own `config/app.php` and `config/session.php` that the server
+    /// evaluates, by `<file>.<key>`, as Rust (P2R-751).
+    pub laravel: Vec<(String, String)>,
 }
 
 /// What the converter takes from the files of an app that it reads: the routes (P2R-711),
@@ -825,6 +887,7 @@ pub fn read(files: Vec<ReadFile>) -> Read {
     // `bootstrap/app.php` comes first in path order and says whether the app is a site.
     let mut site = None;
     let mut prepended = Vec::new();
+    let mut laravel = Vec::new();
     for file in files {
         let config_name = file
             .name
@@ -847,10 +910,39 @@ pub fn read(files: Vec<ReadFile>) -> Read {
         };
         // Laravel reads a config file of its own name itself, which the converted server
         // does not (P2R-702).
+        let own_only = |name: &&str| {
+            site.is_some()
+                && super::laravel_config::OWN_ONLY
+                    .iter()
+                    .any(|(file, _)| file == name)
+        };
         if let Some(name) = config_name
             .as_deref()
-            .filter(|name| LARAVEL_CONFIG.contains(name))
+            .filter(|name| LARAVEL_CONFIG.contains(name) || own_only(name))
         {
+            // A site reads them in Laravel's forms, and the server evaluates the keys it
+            // uses (P2R-750, P2R-751).
+            if site.is_some() {
+                let parsed =
+                    File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
+                match super::laravel_config::read(&parsed, name, true) {
+                    Ok(values) => laravel.extend(values),
+                    Err((span, message)) => {
+                        let problem = Problem {
+                            file: parsed.id,
+                            start: span.start.offset,
+                            end: span.end.offset,
+                            origin: Origin::Tool,
+                            message,
+                        };
+                        text.push_str(&problem::render_files(
+                            &[(file.shown.as_str(), &parsed)],
+                            vec![problem],
+                        ));
+                    }
+                }
+                continue;
+            }
             text.push_str(&format!(
                 "{}:1:1: Laravel reads config/{name}.php itself, which a converted app does not read yet (P2R-702)\n",
                 file.shown
@@ -877,13 +969,28 @@ pub fn read(files: Vec<ReadFile>) -> Read {
             let (start, end) = tokens
                 .get(at)
                 .map_or((parsed.size, parsed.size), |token| (token.start, token.end));
-            let problem = Problem {
+            let mut problem = Problem {
                 file: parsed.id,
                 start,
                 end,
                 origin: Origin::Tool,
                 message: message.to_owned(),
             };
+            // A site reads a package's config file in Laravel's forms, and a `config()` of
+            // its keys stops (P2R-750).
+            if let Some(name) = config_name.as_deref().filter(|_| site.is_some()) {
+                match super::laravel_config::read(&parsed, name, true) {
+                    Ok(values) => {
+                        laravel.extend(values);
+                        continue;
+                    }
+                    Err((span, message)) => {
+                        problem.start = span.start.offset;
+                        problem.end = span.end.offset;
+                        problem.message = message;
+                    }
+                }
+            }
             text.push_str(&problem::render_files(
                 &[(file.shown.as_str(), &parsed)],
                 vec![problem],
@@ -919,6 +1026,7 @@ pub fn read(files: Vec<ReadFile>) -> Read {
         config: entries,
         site,
         prepended,
+        laravel,
     }
 }
 

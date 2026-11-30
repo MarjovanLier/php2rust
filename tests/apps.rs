@@ -1701,7 +1701,9 @@ Route::get('/old/{any?}', static fn() => response('', 410))->where('any', '.*');
 ";
 
 /// The files of Laravel and Symfony that a site app's views come from (P2R-727).
-const SITE_VENDOR: [&str; 7] = [
+const SITE_VENDOR: [&str; 9] = [
+    "vendor/laravel/framework/config/app.php",
+    "vendor/laravel/framework/config/session.php",
     "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/404.blade.php",
     "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/419.blade.php",
     "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/500.blade.php",
@@ -2413,14 +2415,18 @@ fn a_middleware_answer_outside_a_middleware_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// P2R-702: a config file of a name Laravel reads itself, and a `.env` file, stop even in
-/// the form of literals.
+/// P2R-702, P2R-750, P2R-751: a site reads a config file of Laravel's own name in
+/// Laravel's forms, and stops at a value outside them, at a key it evaluates outside its
+/// forms, and on a `.env` file.
 #[test]
 fn a_config_file_laravel_reads_and_dotenv_stop() {
+    let session = "<?php\n\nreturn [\n    'lifetime' => 1,\n    'files' => strtoupper('x'),\n];\n";
+    let app = "<?php\n\nreturn [\n    'url' => storage_path('x'),\n    'name' => storage_path('x'),\n];\n";
     let Some(dir) = site("laravel-config", |root| {
         let file = root.join("config/session.php");
         fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
-        fs::write(file, "<?php\n\nreturn [\n    'lifetime' => 1,\n];\n").expect("write");
+        fs::write(file, session).expect("write");
+        fs::write(root.join("config/app.php"), app).expect("write");
         fs::write(
             root.join("config/shop.php"),
             "<?php\n\nreturn ['name' => 'x'];\n",
@@ -2432,10 +2438,172 @@ fn a_config_file_laravel_reads_and_dotenv_stop() {
     };
     stops(
         &dir,
-        "app/config/session.php:1:1: Laravel reads config/session.php itself, which a converted app does not read yet (P2R-702)\napp/.env: Laravel reads .env, which a converted app does not read; give its values in the environment (P2R-702)\n",
+        &format!(
+            "app/config/app.php:{}: config key app.name is outside the forms the converted site evaluates (P2R-751)\napp/config/session.php:{}: this config value is outside the forms the tool reads in Laravel's config files (P2R-750)\napp/.env: Laravel reads .env, which a converted app does not read; give its values in the environment (P2R-702)\n",
+            at(app, "storage_path('x'),\n];"),
+            at(session, "strtoupper")
+        ),
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }
+
+/// P2R-751, P2R-752: a site's own session config names the cookie, and a value the
+/// converted server does not serve ends it at start with one line.
+#[test]
+fn a_site_config_is_evaluated_at_start() {
+    let session = "<?php\n\nuse Illuminate\\Support\\Str;\n\nreturn [\n    'cookie' => env('SESSION_COOKIE', Str::slug((string) env('APP_NAME', 'laravel')) . '-session'),\n];\n";
+    let Some(dir) = site("site-config", |root| {
+        let file = root.join("config/session.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, session).expect("write");
+        fs::write(
+            root.join("config/sentry.php"),
+            "<?php\n\nreturn [\n    'dsn' => env('SENTRY_LARAVEL_DSN', env('SENTRY_DSN')),\n    'sample_rate' => env('SENTRY_SAMPLE_RATE') === null ? 1.0 : (float) env('SENTRY_SAMPLE_RATE'),\n];\n",
+        )
+        .expect("write");
+    }) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/config.rs"), CONFIG_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The crate test of `a_name_is_slugged_as_laravel_does`: each line of `names.txt` is a name
+/// in hex, and the same line of `slugs.txt` is Laravel's `Str::slug($name)`,
+/// `Str::slug($name, '_')` and `Str::snake($name)`, each in hex, split by spaces.
+const SLUG_TEST: &str = r#"
+#[test]
+fn every_name_is_slugged_as_laravel_does() {
+    use app::php2rust::web::setting::{Value, slug, snake};
+    let unhex = |text: &str| {
+        String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8")
+    };
+    let text = |value: Result<Value, String>| match value {
+        Ok(Value::Text(text)) => text,
+        other => panic!("{other:?}"),
+    };
+    let names = std::fs::read_to_string("names.txt").expect("names.txt");
+    let slugs = std::fs::read_to_string("slugs.txt").expect("slugs.txt");
+    let mut wrong = Vec::new();
+    for (name, php) in names.lines().zip(slugs.lines()) {
+        let name = unhex(name);
+        let php: Vec<String> = php.split(' ').map(unhex).collect();
+        let rust = vec![
+            text(slug(Value::Text(name.clone()), "-")),
+            text(slug(Value::Text(name.clone()), "_")),
+            text(snake(Value::Text(name.clone()))),
+        ];
+        if rust != php {
+            wrong.push(format!("{name:?}: PHP {php:?}, Rust {rust:?}"));
+        }
+    }
+    assert_eq!(names.lines().count(), slugs.lines().count());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+}
+"#;
+
+/// P2R-751: `Str::slug` with either separator and `Str::snake` give Laravel's text for
+/// seeded names of ASCII letters, digits, spaces, `-` and `_`, checked against PHP.
+#[test]
+fn a_name_is_slugged_as_laravel_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    let Some(dir) = site("slug", |_| {}) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parts = [
+        "a", "Z", "q", "M", "0", "7", " ", "  ", "-", "_", "--", "__", "-_", "Shop", "my", "HTML",
+        "App", "x",
+    ];
+    let mut state: u64 = 0x0000_0000_5106_0001;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let names: Vec<String> = (0..3000)
+        .map(|_| (0..next(6)).map(|_| parts[next(parts.len())]).collect())
+        .collect();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let lines: Vec<String> = names.iter().map(|name| hex(name.as_bytes())).collect();
+    fs::write(dir.join("out/names.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; use Illuminate\\Support\\Str; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $name = hex2bin($line); echo bin2hex(Str::slug($name)), ' ', bin2hex(Str::slug($name, '_')), ' ', bin2hex(Str::snake($name)), \"\\n\"; }";
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/names.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/slugs.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/slug.rs"), SLUG_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The crate test of `a_site_config_is_evaluated_at_start`: the cookie takes the site's
+/// name, and a session driver the server does not serve ends the start.
+const CONFIG_TEST: &str = r#"
+#[test]
+fn the_config_names_the_cookie_and_refuses_a_driver() {
+    use app::php2rust::web::setting::{Value, slug, snake};
+    // SAFETY: this crate's one test sets the variables on this thread only.
+    unsafe {
+        std::env::set_var("APP_KEY", "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=");
+        std::env::set_var("APP_NAME", "My Shop");
+        std::env::set_var("SESSION_DRIVER", "file");
+    }
+    assert_eq!(
+        app::php2rust::web::start(),
+        Err("config session.driver gives 'file', which a converted site does not serve (P2R-752)".to_owned())
+    );
+    unsafe {
+        std::env::remove_var("SESSION_DRIVER");
+        std::env::set_var("SENTRY_DSN", "https://key@sentry.example.test/1");
+    }
+    assert_eq!(
+        app::php2rust::web::start(),
+        Err("config sentry.dsn gives 'https://key@sentry.example.test/1', which a converted site does not serve (P2R-752)".to_owned())
+    );
+    unsafe { std::env::remove_var("SENTRY_DSN") };
+    assert_eq!(app::php2rust::web::start(), Ok(()));
+    let values = app::php2rust::routes::site_config().expect("the config");
+    let cookie = values.iter().find(|(key, _)| *key == "session.cookie").map(|(_, value)| value.clone());
+    assert_eq!(cookie, Some(Value::Text("my-shop-session".to_owned())));
+    assert_eq!(slug(Value::Text("x-Y z_W".to_owned()), "_"), Ok(Value::Text("x_y_z_w".to_owned())));
+    assert_eq!(snake(Value::Text("x-Y z_W".to_owned())), Ok(Value::Text("x-_y_z__w".to_owned())));
+    assert!(snake(Value::Text("caf\u{e9}".to_owned())).is_err());
+}
+"#;
 
 /// P2R-728: each file of an admin panel on Filament stops by name and is not converted.
 #[test]

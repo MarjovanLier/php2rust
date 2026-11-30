@@ -20,23 +20,220 @@ const VERBS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTI
 /// The session's lifetime in minutes, Laravel's default (P2R-723).
 const LIFETIME_MINUTES: u64 = 120;
 
-/// The variables that Laravel's session config reads; a converted site keeps the defaults.
-const SESSION_VARIABLES: [&str; 14] = [
-    "SESSION_DRIVER",
-    "SESSION_LIFETIME",
-    "SESSION_EXPIRE_ON_CLOSE",
-    "SESSION_ENCRYPT",
-    "SESSION_CONNECTION",
-    "SESSION_TABLE",
-    "SESSION_STORE",
-    "SESSION_COOKIE",
-    "SESSION_PATH",
-    "SESSION_DOMAIN",
-    "SESSION_SECURE_COOKIE",
-    "SESSION_HTTP_ONLY",
-    "SESSION_SAME_SITE",
-    "SESSION_PARTITIONED_COOKIE",
-];
+/// The values of the site's app and session config, and the PHP helpers that give them
+/// (P2R-751).
+pub mod setting {
+/// A config value as PHP holds it (P2R-751).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    List(Vec<Value>),
+}
+
+impl Value {
+    /// The value as the start line shows it (P2R-752).
+    pub(super) fn shown(&self) -> String {
+        match self {
+            Value::Null => "null".to_owned(),
+            Value::Bool(value) => value.to_string(),
+            Value::Int(value) => value.to_string(),
+            Value::Text(text) => format!("'{text}'"),
+            Value::List(items) => {
+                let items: Vec<String> = items.iter().map(Value::shown).collect();
+                format!("[{}]", items.join(", "))
+            }
+        }
+    }
+}
+
+/// `env('<name>', <default>)` as Laravel's `Env::get` reads the process environment: the
+/// default when unset, the four words in any letter case with or without parentheses, one
+/// pair of matching quotes stripped, else the text (P2R-716, P2R-751).
+pub fn laravel_env(
+    name: &str,
+    default: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
+    let Some(value) = std::env::var_os(name) else {
+        return default();
+    };
+    let Some(value) = value.to_str() else {
+        return Err(format!("{name} is not UTF-8 (P2R-751)"));
+    };
+    Ok(match value.to_ascii_lowercase().as_str() {
+        "true" | "(true)" => Value::Bool(true),
+        "false" | "(false)" => Value::Bool(false),
+        "empty" | "(empty)" => Value::Text(String::new()),
+        "null" | "(null)" => Value::Null,
+        _ => {
+            let bytes = value.as_bytes();
+            let quoted = bytes.len() >= 2
+                && matches!(bytes[0], b'"' | b'\'')
+                && bytes[bytes.len() - 1] == bytes[0];
+            Value::Text(if quoted {
+                value[1..value.len() - 1].to_owned()
+            } else {
+                value.to_owned()
+            })
+        }
+    })
+}
+
+/// `(string)`: an error where PHP warns (an array).
+pub fn to_text(value: Value) -> Result<Value, String> {
+    Ok(Value::Text(match value {
+        Value::Null | Value::Bool(false) => String::new(),
+        Value::Bool(true) => "1".to_owned(),
+        Value::Int(value) => value.to_string(),
+        Value::Text(text) => text,
+        Value::List(_) => return Err("a config value is an array read as a string (P2R-751)".to_owned()),
+    }))
+}
+
+/// `(int)` of a value; a string other than an optional `-` and decimal digits is an error
+/// (P2R-751).
+pub fn to_int(value: Value) -> Result<Value, String> {
+    Ok(Value::Int(match value {
+        Value::Null | Value::Bool(false) => 0,
+        Value::Bool(true) => 1,
+        Value::Int(value) => value,
+        Value::Text(text) => {
+            let digits = text.strip_prefix('-').unwrap_or(&text);
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(format!("(int) '{text}' is outside what the converted site reads (P2R-751)"));
+            }
+            text.parse()
+                .map_err(|_| format!("(int) '{text}' is outside what the converted site reads (P2R-751)"))?
+        }
+        Value::List(items) => i64::from(!items.is_empty()),
+    }))
+}
+
+/// `(bool)` of a value, PHP's truthiness.
+pub fn to_bool(value: Value) -> Result<Value, String> {
+    Ok(Value::Bool(match value {
+        Value::Null => false,
+        Value::Bool(value) => value,
+        Value::Int(value) => value != 0,
+        Value::Text(text) => !text.is_empty() && text != "0",
+        Value::List(items) => !items.is_empty(),
+    }))
+}
+
+/// `$a . $b`.
+pub fn joined(left: Value, right: Value) -> Result<Value, String> {
+    let (Value::Text(left), Value::Text(right)) = (to_text(left)?, to_text(right)?) else {
+        unreachable!("to_text gives text");
+    };
+    Ok(Value::Text(left + &right))
+}
+
+/// The text of a value given to `Str::slug` or `Str::snake`: text of ASCII letters, digits,
+/// spaces, `-` and `_` only (P2R-751).
+fn helper_text(value: Value, helper: &str) -> Result<String, String> {
+    match value {
+        Value::Text(text)
+            if text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" -_".contains(&byte)) =>
+        {
+            Ok(text)
+        }
+        other => Err(format!(
+            "Str::{helper} is given {}, outside ASCII letters, digits, spaces, - and _ (P2R-751)",
+            other.shown()
+        )),
+    }
+}
+
+/// `Str::slug($title, $separator)` of Laravel 13 for text of ASCII letters, digits, spaces,
+/// `-` and `_`, with `-` or `_` as the separator (P2R-751).
+pub fn slug(value: Value, separator: &str) -> Result<Value, String> {
+    let title = helper_text(value, "slug")?;
+    let (separator, flip) = match separator {
+        "-" => ('-', '_'),
+        "_" => ('_', '-'),
+        other => return Err(format!("Str::slug with the separator '{other}' is outside what the converted site reads (P2R-751)")),
+    };
+    // The flipped separator becomes the separator, the text goes to lower case, and each
+    // run of separators and spaces becomes one separator, trimmed at both ends.
+    let mut out = String::new();
+    for c in title.to_ascii_lowercase().chars() {
+        let c = if c == flip { separator } else { c };
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with(separator) {
+            out.push(separator);
+        }
+    }
+    Ok(Value::Text(out.trim_matches(separator).to_owned()))
+}
+
+/// `Str::snake($value)` of Laravel 13 for text of ASCII letters, digits, spaces, `-` and
+/// `_` (P2R-751).
+pub fn snake(value: Value) -> Result<Value, String> {
+    let text = helper_text(value, "snake")?;
+    if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        return Ok(Value::Text(text));
+    }
+    // `ucwords`, then without whitespace, then `_` before each capital after the first
+    // character, in lower case.
+    let mut words = String::new();
+    let mut start = true;
+    for c in text.chars() {
+        if c == ' ' {
+            start = true;
+            continue;
+        }
+        words.push(if start { c.to_ascii_uppercase() } else { c });
+        start = false;
+    }
+    let mut out = String::new();
+    for (at, c) in words.chars().enumerate() {
+        if at > 0 && c.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    Ok(Value::Text(out))
+}
+
+/// `explode('<separator>', $value)` of text.
+pub fn explode(separator: &str, value: Value) -> Result<Value, String> {
+    let Value::Text(text) = value else {
+        return Err(format!("explode is given {} (P2R-751)", value.shown()));
+    };
+    Ok(Value::List(
+        text.split(separator)
+            .map(|part| Value::Text(part.to_owned()))
+            .collect(),
+    ))
+}
+
+/// `array_filter($list)`: the items PHP reads as true.
+pub fn array_filter(value: Value) -> Result<Value, String> {
+    let Value::List(items) = value else {
+        return Err(format!("array_filter is given {} (P2R-751)", value.shown()));
+    };
+    let mut kept = Vec::new();
+    for item in items {
+        if to_bool(item.clone())? == Value::Bool(true) {
+            kept.push(item);
+        }
+    }
+    Ok(Value::List(kept))
+}
+
+/// The items of `...$list` in an array.
+pub fn spread(value: Value) -> Result<Vec<Value>, String> {
+    match value {
+        Value::List(items) => Ok(items),
+        other => Err(format!("a spread is given {} (P2R-751)", other.shown())),
+    }
+}
+}
 
 /// What a route of `routes/web.php` answers (P2R-721, P2R-726).
 pub enum Action {
@@ -56,7 +253,7 @@ pub struct Route {
     pub action: Action,
 }
 
-/// What the server reads from its environment at start (P2R-723).
+/// What the server reads from its config at start (P2R-723, P2R-752).
 struct Settings {
     key: Vec<u8>,
     cookie: String,
@@ -65,39 +262,98 @@ struct Settings {
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
-/// Reads `APP_KEY` and `APP_NAME`, and refuses the session variables the conversion does not
-/// read; the error is the server's one line on stderr (P2R-723).
+/// The values of P2R-752 that a converted site serves, other than the cookie's name.
+fn served() -> Vec<(&'static str, setting::Value)> {
+    use setting::Value;
+    let text = |value: &str| Value::Text(value.to_owned());
+    vec![
+        ("app.debug", Value::Bool(false)),
+        ("app.previous_keys", Value::List(Vec::new())),
+        ("session.driver", text("database")),
+        ("session.lifetime", Value::Int(120)),
+        ("session.expire_on_close", Value::Bool(false)),
+        ("session.encrypt", Value::Bool(false)),
+        ("session.connection", Value::Null),
+        ("session.table", text("sessions")),
+        ("session.store", Value::Null),
+        ("session.lottery", Value::List(vec![Value::Int(2), Value::Int(100)])),
+        ("session.path", text("/")),
+        ("session.domain", Value::Null),
+        ("session.secure", Value::Null),
+        ("session.http_only", Value::Bool(true)),
+        ("session.same_site", text("lax")),
+        ("session.partitioned", Value::Bool(false)),
+    ]
+}
+
+/// Evaluates the site's app and session config and checks it against what the server
+/// serves; the error is the server's one line on stderr (P2R-723, P2R-751, P2R-752).
 pub fn start() -> Result<(), String> {
-    if let Some(name) = SESSION_VARIABLES
-        .iter()
-        .find(|name| std::env::var_os(name).is_some())
-    {
-        return Err(format!(
-            "{name} is set, and a converted site keeps Laravel's default session config (P2R-723)"
-        ));
+    use setting::Value;
+    let values = routes::site_config()?;
+    let value = |key: &str| {
+        values
+            .iter()
+            .find(|(other, _)| *other == key)
+            .map_or(Value::Null, |(_, value)| value.clone())
+    };
+    let refused = |key: &str, value: &Value| {
+        format!(
+            "config {key} gives {}, which a converted site does not serve (P2R-752)",
+            value.shown()
+        )
+    };
+    for (key, wanted) in served() {
+        let given = value(key);
+        if given != wanted {
+            return Err(refused(key, &given));
+        }
     }
-    let key = std::env::var("APP_KEY").unwrap_or_default();
-    let key = match key.strip_prefix("base64:") {
-        Some(text) => php_base64_decode(text.as_bytes(), true).unwrap_or_default(),
-        None => key.into_bytes(),
+    // Sentry reports nothing without a DSN; the converted server reports to none.
+    let dsn = value("sentry.dsn");
+    if !matches!(&dsn, Value::Null) && dsn != Value::Text(String::new()) {
+        return Err(refused("sentry.dsn", &dsn));
+    }
+    let cipher = value("app.cipher");
+    if !matches!(&cipher, Value::Text(text) if text.eq_ignore_ascii_case("aes-256-cbc")) {
+        return Err(refused("app.cipher", &cipher));
+    }
+    let key = match value("app.key") {
+        Value::Text(key) => match key.strip_prefix("base64:") {
+            Some(text) => php_base64_decode(text.as_bytes(), true).unwrap_or_default(),
+            None => key.into_bytes(),
+        },
+        _ => Vec::new(),
     };
     if key.len() != 32 {
         return Err("APP_KEY gives no key of 32 bytes for AES-256-CBC (P2R-723)".to_owned());
     }
-    let name = std::env::var("APP_NAME").ok();
-    let words = ["true", "false", "empty", "null"];
-    if name.as_deref().is_some_and(|name| {
-        !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b" -_".contains(&byte))
-            || words.contains(&name.to_ascii_lowercase().as_str())
-    }) {
-        return Err(
-            "APP_NAME holds more than ASCII letters, digits, spaces, - and _ (P2R-723)".to_owned(),
-        );
-    }
-    let cookie = format!("{}_session", slug(name.as_deref().unwrap_or("laravel")));
-    let app_name = name.unwrap_or_else(|| "Laravel".to_owned());
+    let app_name = match value("app.name") {
+        Value::Text(name)
+            if name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" -_".contains(&byte)) =>
+        {
+            name
+        }
+        _ => {
+            return Err(
+                "APP_NAME holds more than ASCII letters, digits, spaces, - and _ (P2R-723)"
+                    .to_owned(),
+            );
+        }
+    };
+    let cookie = match value("session.cookie") {
+        Value::Text(name)
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)) =>
+        {
+            name
+        }
+        other => return Err(refused("session.cookie", &other)),
+    };
     let _ = SETTINGS.set(Settings {
         key,
         cookie,
@@ -108,19 +364,6 @@ pub fn start() -> Result<(), String> {
 
 fn settings() -> &'static Settings {
     SETTINGS.get().expect("the server calls start first")
-}
-
-/// `Str::slug($title, '_')` of ASCII letters, digits, spaces, `-` and `_`.
-fn slug(title: &str) -> String {
-    let mut out = String::new();
-    for c in title.to_ascii_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.trim_matches('_').to_owned()
 }
 
 /// The answer of the site app to a request, in the order Laravel 13 gives it (P2R-722):
@@ -392,10 +635,14 @@ fn client_ip(forwarded: &[String], peer: &str) -> String {
         .unwrap_or_else(|| peer.to_owned())
 }
 
-/// `app()->isProduction()`: whether `APP_ENV`, as Laravel's default config reads it, is
-/// `production`, which it is when the variable is not set (P2R-734).
+/// `app()->isProduction()`: whether `app.env` is `production` (P2R-734, P2R-752). The
+/// server checked the config at start, so an error here cannot follow a start.
 pub fn is_production() -> bool {
-    crate::php2rust::config::env("APP_ENV").is_none_or(|value| value == "production")
+    routes::site_config().is_ok_and(|values| {
+        values.into_iter().any(|(key, value)| {
+            key == "app.env" && value == setting::Value::Text("production".to_owned())
+        })
+    })
 }
 
 /// Whether the request expects JSON, as Laravel's `expectsJson()` reads its `Accept`,

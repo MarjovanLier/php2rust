@@ -553,6 +553,12 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
             None
         }
     };
+    // The app and session values the server evaluates at start (P2R-751).
+    let settings =
+        convert::app::site_config(app.input, &below, &app.read.laravel).unwrap_or_else(|lines| {
+            problems.push_str(&lines);
+            String::new()
+        });
     let inputs = match read_inputs(app.input, shown, &converted) {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
@@ -602,7 +608,7 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
                 .zip(app.read.prepended.iter().copied())
                 .collect();
             let routes = format!(
-                "{routes}{}",
+                "{routes}{}{settings}",
                 convert::app::pipeline(&paths, app.site.trusted)
             );
             let config = convert::app::config_module(&app.read.config);

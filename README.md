@@ -255,7 +255,7 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   `str_starts_with()`, `str_ends_with()`, `str_contains()`, `substr()`,
   `in_array($v, [...], true)` on a list literal, `trim()`, `ltrim()` and `rtrim()` with
   one argument or with a character list (`'a..z'` ranges as PHP reads them),
-  `ucfirst()`, `lcfirst()`, `ucwords()` with one argument, `strtolower()`,
+  `ucfirst()`, `lcfirst()`, `ucwords()` with one argument, `strrev()`, `strtolower()`,
   `strtoupper()`, `str_repeat()`, `str_replace()` on strings and on lists, maps, list
   literals and string-or-array unions of strings (replaced in PHP's order by
   `php_str_replace`), `implode()` of a
@@ -646,8 +646,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   and gives `null`. Rust panics.
 - Reading a string offset past either end of the string: PHP warns and gives `""`. Rust
   panics.
-- `substr()` or a string offset that cuts a character of more than one byte: PHP gives
-  the raw bytes, Rust gives U+FFFD (three bytes) in their place, so later lengths,
+- `substr()` or a string offset that cuts a character of more than one byte, and
+  `strrev()` of such a character: PHP gives the raw bytes, Rust gives U+FFFD (three bytes) in their place, so later lengths,
   comparisons and joins of that value differ too. The same holds for a
   `preg_replace()` that removes part of such a character, and for `trim()` with a
   character list that is not a literal or a constant and holds a byte above `7F`.
@@ -740,8 +740,8 @@ PHP2RUST_PHP=/opt/homebrew/opt/php@8.3/bin/php cargo test --test folders cases
 ```
  Each folder under
 `tests/cases`, `tests/stops` and `tests/errors` is one test, and `cargo test` also checks
-that each requirement from P2R-07 to P2R-49 and from P2R-100 to P2R-599 starts the name of
-a case or stop folder.
+that each requirement from P2R-07 to P2R-49, from P2R-100 to P2R-599 and from P2R-800 to
+P2R-899 starts the name of a case or stop folder.
 The crate has no library target, so `cargo test --bins` runs only the unit tests.
 To run one kind of folder, or only the folders whose name holds some text:
 

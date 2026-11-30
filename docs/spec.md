@@ -201,7 +201,8 @@ wrapper of `preg_replace`) was written on 29 Nov 2026. Section 62
 29 Nov 2026; it changes P2R-48, P2R-60 and P2R-120. Section 63
 (`DateTimeImmutable` from a format, with the time zone UTC) was written
 on 29 Nov 2026; it changes P2R-48, P2R-60, P2R-331 and the roadmap of
-section 10.
+section 10. Section 64 (`strrev`) was written on 30 Nov 2026; it changes
+P2R-48, P2R-60, P2R-75, the checklist and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -485,7 +486,7 @@ requirement IDs.
 - **P2R-48** These built-in functions MUST convert: `count()` on a list
   (length as `i64`), `strlen()` (byte length as `i64`), `intdiv()` (integer
   division towards zero) and `fdiv()` (IEEE float division), and the
-  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34, 56, 62 and 63. A call to any other function not
+  functions of sections 17, 19, 23, 25, 26, 27, 29, 30, 31, 32, 34, 56, 62, 63 and 64. A call to any other function not
   declared in the file stops the conversion.
 - **P2R-49** Literals MUST convert by their PHP value and type, never by
   copying their text:
@@ -548,7 +549,8 @@ requirement IDs.
   - Reading a string offset past either end of the string: PHP warns and
     gives `""`. Rust panics.
   - `substr()`, a string offset or a `preg_replace` of P2R-261 that cuts a
-    character of more than one byte: PHP gives the raw bytes, Rust gives
+    character of more than one byte, and `strrev()` of such a character
+    (P2R-800): PHP gives the raw bytes, Rust gives
     U+FFFD (three bytes) in their place, so later lengths, comparisons and
     joins of that value differ too. The README lists these; no case folder
     can show them, because PHP warns or prints bytes that are not UTF-8.
@@ -707,9 +709,11 @@ requirement IDs.
   `expected.txt`. Run from inside the folder, the tool MUST exit 2, its
   stderr MUST equal `expected.txt`, its stdout MUST be empty, no output file
   may be created, and every file in the folder MUST be unchanged.
-- **P2R-75** Every requirement ID from P2R-07 to P2R-49 and from P2R-100 to
-  P2R-599 MUST appear in the name of at least one case or stop folder. A
-  test MUST check this from the folder names.
+- **P2R-75** Every requirement ID from P2R-07 to P2R-49, from P2R-100 to
+  P2R-599 and from P2R-800 to P2R-899 MUST appear in the name of at least
+  one case or stop folder. A test MUST check this from the folder names.
+  The IDs from P2R-600 to P2R-799 belong to sections 53 and 55, whose
+  tests are of another kind.
 - **P2R-76** One command named in the README MUST rewrite every `expected.rs`
   and `expected.txt` from the current tool output, and no fixture or golden
   file of the harness (P2R-605); CI MUST NOT run it. A
@@ -847,6 +851,16 @@ Each milestone gets its own requirements in this file when its work starts.
   `"e\\#{$format}"` (section 63), as the library's v3.0.3 tag (4e3b5a8)
   writes them. Strings stay `String`, so input that is not valid UTF-8
   stays a known difference (P2R-60).
+- **Version 4 of `SouthAfricanIDValidator`**, set on 30 Nov 2026 under
+  Marjo's direction of that day: its `src/` at the v4.0.2 tag (c61edb4),
+  converted together with the `src/` of `StringManipulation` that it
+  calls, stopped 61 times, so the sections from 64 on convert what it
+  adds, one form per section, with IDs from P2R-800: `strrev` (section
+  64). Marjo decided on that day that a value typed by an interface of
+  the input takes the Rust type of the one class or enum that implements
+  it, that a `mixed` parameter takes the union of the types the input's
+  own calls pass, and that the library converts for PHP 8.3 too, although
+  it requires PHP 8.4.
 - **Milestone 3:** test conversion, PHPUnit and Pest together, into Rust
   `#[test]` functions with the standard assert macros. Needs milestone 2
   (PHPUnit tests are classes, Pest tests are closures).
@@ -6016,6 +6030,22 @@ methods that change a date, and none of them converts.
   same without a leading zero, `A` `AM` or `PM` and `a` `am` or `pm`
   (`PM` from 12 on). A literal format with these letters converts.
 
+## 64. strrev (milestone 2, slice 52)
+
+Version 4 of `SouthAfricanIDValidator` sums the Luhn digits of an ID
+number from the right, over `strrev($digits)`. PHP 8.3 to 8.6 reverse the
+bytes of the string: `strrev("12 3")` is `"3 21"`, and `strrev("aé")` is
+the bytes `a9 c3 61`, measured on 30 Nov 2026.
+
+- **P2R-800** `strrev($s)` with one positional argument of type `string`
+  MUST convert to a call of the helper `php_strrev`, of type `String`,
+  which reverses the bytes of its argument. For ASCII text the result is
+  PHP's. A character of more than one byte reversed is not UTF-8, and
+  the helper gives U+FFFD in its place (P2R-60). These stop the
+  conversion: no argument or more than one, a spread or a named argument
+  other than `string` at its own position (P2R-169, P2R-530), an argument
+  of another type, and a value that may be null (P2R-106).
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems
@@ -6023,8 +6053,9 @@ methods that change a date, and none of them converts.
   over exit 1 (P2R-04); comments are not copied in version 1 (P2R-52); `[]`
   takes its element type from the same variable or the declared type it
   flows into (P2R-21); a file of only functions becomes a library (P2R-33).
-- [x] Every requirement is testable: P2R-07 to P2R-49 and P2R-100 to
-  P2R-599 by case and stop folders (P2R-75 enforces this), P2R-01 to P2R-06
+- [x] Every requirement is testable: P2R-07 to P2R-49, P2R-100 to
+  P2R-599 and P2R-800 to P2R-899 by case and stop folders (P2R-75
+  enforces this), P2R-01 to P2R-06
   by error folders and tests, P2R-50 to P2R-52 by P2R-71, the rest by CI or
   a file in the
   repository. Stated review concerns (P2R-05 partial write, P2R-72 case

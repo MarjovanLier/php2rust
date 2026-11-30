@@ -214,7 +214,9 @@ roadmap of section 10. Section 69 (properties of interfaces, interfaces
 that extend `ArrayAccess`, and `#[Override]`) was written on 30 Nov
 2026; it changes P2R-10, P2R-220, P2R-221, P2R-370 and the roadmap of
 section 10. Section 70 (a value typed by an interface) was written on 30
-Nov 2026; it changes P2R-372 and the roadmap of section 10.
+Nov 2026; it changes P2R-372 and the roadmap of section 10. Section 71 (a
+`mixed` parameter typed by its calls) was written on 30 Nov 2026; it
+changes P2R-22 and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -350,7 +352,8 @@ requirement IDs.
   or return type it flows into (`return [];`, `f([])`); when no `T` is
   known, the conversion stops.
 - **P2R-22** Any other type (`mixed`, other than at the places of the
-  `ArrayAccess` methods that take K or V (P2R-220), a union of different
+  `ArrayAccess` methods that take K or V (P2R-220) and the parameters of
+  P2R-870, a union of different
   base types other
   than `T|null` (P2R-100) and the declared unions of P2R-230, `array` without a list element type, a shape or the key and value types of a map (P2R-240)
   (P2R-200), the type
@@ -877,8 +880,9 @@ Each milestone gets its own requirements in this file when its work starts.
   in a `foreach` (section 66), `?->` on a call, in a chain and on an
   enum (section 67), a readonly property set in the constructor
   (section 68), properties of interfaces, interfaces that extend
-  `ArrayAccess` and `#[Override]` (section 69), and a value typed by an
-  interface (section 70). Marjo decided on that day that a value typed by an interface of
+  `ArrayAccess` and `#[Override]` (section 69), a value typed by an
+  interface (section 70), and a `mixed` parameter typed by its calls
+  (section 71). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -6254,6 +6258,32 @@ which could not compare with an enum case without a downcast.
   (P2R-22): an interface that no class or enum of the input implements,
   and one that two or more implement. `instanceof`, `::class` and a static
   call on the interface still stop (P2R-372).
+
+## 71. A mixed parameter typed by its calls (milestone 2, slice 59)
+
+Version 4 of `SouthAfricanIDValidator` describes a value in an error
+message with `ValueDescriber::describe(mixed $value)`, which reads the
+value only through `is_scalar()`, `(string)` and `gettype()`. The library
+calls it with the offsets and values of its `ArrayAccess` methods: strings,
+and the value union of `IDValidationResult`. Marjo decided on 30 Nov 2026
+that such a parameter takes the union of the types that the input's own
+calls pass, not a dynamic value type.
+
+- **P2R-870** A parameter declared `mixed` of a static method of a class
+  or enum of the input MUST take the type that joins the types of the
+  arguments that the input's calls of that method pass for it
+  (`C::m(..)`, `self::m(..)` and `static::m(..)`, by position or by
+  name). An argument has the type Mago gives it, and a read of the first
+  parameter of an `ArrayAccess` method, or of the second of `offsetSet`,
+  has K or V (P2R-220, P2R-851). The joined type converts as a declared
+  type does: one Rust type, or a union enum (P2R-230), in an `Option` when
+  an argument may be null, and each call passes its argument as P2R-231
+  says. A read of the parameter in the body keeps that type also where
+  Mago types it `mixed` or `scalar`, as a read of K or V does (P2R-220),
+  so P2R-222 and P2R-233 apply. A Rust caller outside the input can pass
+  only that type. These stop the conversion: a parameter that no call of
+  the input passes (P2R-22); an argument whose type Mago gives as `mixed`;
+  a spread argument; and a joined type with no Rust type (P2R-22).
 
 ## Spec checklist
 

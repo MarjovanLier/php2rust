@@ -977,10 +977,16 @@ fn send(
     stream
         .set_read_timeout(Some(Duration::from_secs(60)))
         .map_err(failed)?;
-    let mut head = format!(
-        "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n",
-        request.method, request.path
-    );
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.path);
+    // A case may send its own `Host` (P2R-610).
+    if !request
+        .headers
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("host"))
+    {
+        head.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+    }
+    head.push_str("Connection: close\r\n");
     for (key, value) in &request.headers {
         head.push_str(&format!("{key}: {value}\r\n"));
     }

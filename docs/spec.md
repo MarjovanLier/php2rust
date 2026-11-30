@@ -6584,7 +6584,10 @@ a copy of the site demo app with probe middleware under `php -S` on PHP
   So an answer a prepended class gives itself carries no CORS header and
   passes no appended class, and the 404, 405, `OPTIONS` 200, the health
   page, a route's answer and the 419 pass every appended class; the CORS
-  headers of P2R-707 are added to the answer of the appended classes.
+  headers of P2R-707 are added to the answer of the appended classes. A
+  panic anywhere in the pipeline answers 500 with the body of P2R-724
+  (`Server Error`), as Laravel answers an uncaught error with
+  `APP_DEBUG=false`, and the server answers the next request.
 - **P2R-732** With `trustProxies(at: '*')`, from Laravel's
   `TrustProxies` on (in the appended classes and the routes, not in the
   prepended ones), the request MUST read these headers as Symfony 7.4

@@ -648,7 +648,8 @@ requirement IDs.
     of that name. A link's target can be given as its own `--include`.
   - A request to a converted app (P2R-708) with a form or query value that
     is not UTF-8 after decoding: Laravel reads its bytes, the Rust reads no
-    input there.
+    input there. A site app's full URL (P2R-723) keeps the bytes of such a
+    value, and leaves out a pair whose key in brackets is not UTF-8.
   - A config value of a converted app (P2R-716) from an environment
     variable that is not UTF-8: the Rust reads U+FFFD in place of each
     byte that does not decode.
@@ -6364,8 +6365,8 @@ on each version apart from those P2R-712 already lists.
   - `Route::get('<path>', static fn() => response('', 410));` (also with
     `fn ()` and `function ()` bodies of `return response('', 410);`),
     optionally followed by `->where('<name>', '.*')`, where `<name>` is the
-    last parameter of `<path>`; the last segment of `<path>` MAY be an
-    optional parameter `{<name>?}`.
+    last parameter of `<path>`; the last segment of `<path>`, after at
+    least one other, MAY be an optional parameter `{<name>?}`.
 
   A statement whose methods and path, without its leading and trailing
   `/`, are those of an earlier statement replaces the earlier one in its
@@ -6406,7 +6407,9 @@ on each version apart from those P2R-712 already lists.
   `sessions` that the app's migrations make, a lifetime of 120 minutes,
   and the cookie `<slug>_session`, where `<slug>` is `APP_NAME` (or
   `laravel` when it is not set) as `Str::slug(.., '_')` writes it; an
-  `APP_NAME` outside ASCII letters, digits, spaces, `-` and `_` MUST end
+  `APP_NAME` outside ASCII letters, digits, spaces, `-` and `_`, or one
+  of `true`, `false`, `empty` and `null` in any letter case, which
+  Laravel's `env()` reads as another value, MUST end
   the server at start with exit code 1 and one line, as an `APP_KEY` MUST
   that is missing or does not give 32 bytes (after `base64:`, decoded),
   and as any variable that Laravel's session config reads MUST when it is
@@ -6435,11 +6438,17 @@ on each version apart from those P2R-712 already lists.
     equal the session's `_token` answers 419 with the body of P2R-724,
     as `PreventRequestForgery` does; otherwise the route answers (P2R-725)
     and the answer gets the cookie `XSRF-TOKEN` of the session's `_token`;
-  - for a `GET` request the attribute `_previous` becomes `url` of the
-    request's full URL (scheme, `Host` and path, with the query string
-    after `?` when there is one, as `fullUrl()` writes it) and `route` of
-    `null`; the attribute `_flash` ages as Laravel's `ageFlashData`
-    ages it, `old` and `new` starting empty;
+  - for a `GET` request without `X-Requested-With: XMLHttpRequest` and
+    without `prefetch` in `X-Moz`, `Purpose` or `Sec-Purpose`, the
+    attribute `_previous` becomes `url` of the request's full URL and
+    `route` of `null`. The full URL is `fullUrl()`'s: `http://`, the
+    `Host` header in lower case without a port of 80, the path without its
+    trailing `/`, and, when the query string is not empty, `?` (`/?` for
+    the path `/`) and the query string as Symfony's
+    `normalizeQueryString` writes it: `HeaderUtils::parseQuery`, then
+    `ksort` with PHP 8's comparison of keys, then `http_build_query` with
+    `PHP_QUERY_RFC3986`. The attribute `_flash` ages as Laravel's
+    `ageFlashData` ages it, `old` and `new` starting empty;
   - the session cookie is set and the row written: `update` of `payload`,
     `last_activity` (the time in whole seconds), `user_id` (null),
     `ip_address` (the peer's address) and `user_agent` (the first 500

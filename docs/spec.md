@@ -210,7 +210,10 @@ and the roadmap of section 10. Section 67 (`?->` on a call, in a chain
 and on an enum) was written on 30 Nov 2026; it changes P2R-234 and the
 roadmap of section 10. Section 68 (a readonly property set in the
 constructor) was written on 30 Nov 2026; it changes P2R-130 and the
-roadmap of section 10.
+roadmap of section 10. Section 69 (properties of interfaces, interfaces
+that extend `ArrayAccess`, and `#[Override]`) was written on 30 Nov
+2026; it changes P2R-10, P2R-220, P2R-221, P2R-370 and the roadmap of
+section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -301,6 +304,10 @@ requirement IDs.
   - a property, method, constant or array access on `new C(..)`, or a call
     of it, without parentheses around the `new` (`new C()->m()`), before
     PHP 8.4.
+  One exception holds by Marjo's direction of 30 Nov 2026: a property of
+  an interface (P2R-850), which PHP 8.3 fails to compile, converts for
+  PHP 8.3 as PHP 8.4 reads it, so a library that requires PHP 8.4 converts
+  for every default target. The Rust is the same for every target.
   Input that uses syntax outside the supported subset (the pipe operator
   `|>`) MUST exit 1, not 2.
 - **P2R-11** Mago analyser findings at error level, and the
@@ -867,8 +874,9 @@ Each milestone gets its own requirements in this file when its work starts.
   adds, one form per section, with IDs from P2R-800: `strrev` (section
   64), the ordering of strings (section 65), a list constant of strings
   in a `foreach` (section 66), `?->` on a call, in a chain and on an
-  enum (section 67), and a readonly property set in the constructor
-  (section 68). Marjo decided on that day that a value typed by an interface of
+  enum (section 67), a readonly property set in the constructor
+  (section 68), and properties of interfaces, interfaces that extend
+  `ArrayAccess` and `#[Override]` (section 69). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -2372,7 +2380,8 @@ inheritance are later slices; section 38 converts the input's own
 interfaces.
 
 - **P2R-220** A class, readonly or not, whose only interface is
-  `ArrayAccess` (resolved as PHP resolves it, P2R-151) MUST convert as
+  `ArrayAccess` (resolved as PHP resolves it, P2R-151), or only interfaces
+  of the input of which one or more extend it (P2R-851), MUST convert as
   sections 14 and 15 say when Mago gives the template arguments K and V of
   its `@implements ArrayAccess<K, V>` docblock, and each maps to one Rust
   type (P2R-20) other than `f64` or `Option<f64>`. Its methods
@@ -2401,7 +2410,8 @@ interfaces.
   `#[Override()]`), MUST be left out on a
   method of a class that P2R-220 converts when the method implements a
   method of `ArrayAccess`: PHP checks the attribute when it compiles the
-  class, and the Rust output has nothing left to check. Every other
+  class, and the Rust output has nothing left to check. P2R-852 leaves it
+  out on more methods. Every other
   attribute stops the conversion (P2R-07), `#[Override]` on any other
   method included, because no method that overrides a parent's converts
   (P2R-350 stops one with a name of `Data`'s) and PHP rejects an
@@ -3758,8 +3768,10 @@ interface that extends another, its constants and its static methods.
   do for a method (P2R-23). The trait stands where a class of that name
   would (P2R-33); in a directory input it stands in its file's module,
   which P2R-172 makes for a namespace of interfaces only. These stop:
-  a constant, a property or a static method in the interface; `extends`;
-  an attribute (P2R-07), also on a parameter; a method modifier other than one `public`, a
+  a constant, a property other than those of P2R-850, or a static method
+  in the interface; `extends` other than that of P2R-851;
+  an attribute (P2R-07), also on a parameter, other than the
+  `#[Override]` of P2R-852; a method modifier other than one `public`, a
   method body, a by-reference return and a name that starts with `__`
   (P2R-130, P2R-155), which PHP rejects or treats in its own way and
   Mago's analyser does not report; a parameter with a default, by
@@ -6170,6 +6182,54 @@ readonly property.
   set or sets twice; a statement of another form in the body; a value
   that reads `$this`; and a body in a class without such properties
   (P2R-130).
+
+## 69. Properties of interfaces, interfaces that extend ArrayAccess, and #[Override] (milestone 2, slice 57)
+
+Version 4 of `SouthAfricanIDValidator` puts each type behind an
+interface. `CitizenshipInterface` and `GenderInterface` declare only
+`public string $value { get; }`, which their backed enums satisfy with
+the case's value. `RaceIndicatorInterface` adds two methods.
+`DateComponentsInterface` declares `$year`, `$month` and `$day`, extends
+`ArrayAccess` with `@extends ArrayAccess<string, string>`, and repeats
+`offsetGet`, `offsetSet` and `offsetUnset` with `#[Override]` and a
+narrower return type. `ValidationResultInterface` extends `ArrayAccess`
+too. The classes and enums mark each method that implements an interface
+method with `#[Override]`. A property in an interface is PHP 8.4 syntax
+(P2R-10).
+
+- **P2R-850** An interface of P2R-370 MAY declare properties
+  `public T $name { get; }`, each with a declared type, the modifier
+  `public` alone and one `get` hook without a body. Each MUST become a
+  trait method `fn name(&self) -> T;`, with the receiver of P2R-370 and
+  the owned Rust type of `T`, before the trait's methods, in source
+  order. A class that implements the interface MUST give it in its
+  `impl` block of the trait from its property of that PHP name, promoted,
+  declared or set in the constructor (P2R-840), whose Rust type is the
+  same: `fn name(&self) -> T { self.name.clone() }`, without `.clone()`
+  for a Copy type. A backed enum MUST give the property `value` of its
+  backing type, and `name` of type `string`, from its own helper:
+  `fn value(self) -> String { self.value().to_string() }` for a string,
+  `fn value(self) -> i64 { self.value() }` for an int, and `name` as the
+  string `value`. These stop the conversion: a property without a type,
+  with a default, with a modifier other than one `public`, with a `set`
+  hook or a hook with a body; a class without a property of that name and
+  Rust type; and any other property on an enum.
+- **P2R-851** An interface of P2R-370 MAY extend `ArrayAccess` alone,
+  with the template arguments K and V of an `@extends ArrayAccess<K, V>`
+  docblock. A class whose `implements` list names such an interface MUST
+  convert as P2R-220 says with those K and V, as Mago gives them for the
+  class. The interface MAY declare the methods of `ArrayAccess` again
+  with a narrower return type; they stay out of the trait, and the
+  class's methods of those names stay in its own `impl` block as P2R-220
+  converts them, because the trait would need their `Result`. These stop
+  the conversion: `extends` of any other interface or of two; an
+  interface that extends `ArrayAccess` without K and V of Rust types
+  (P2R-220); and such an interface implemented by an enum.
+- **P2R-852** The `#[Override]` of P2R-221 MUST also be left out on a
+  method of a class or enum that implements a method of one of its
+  interfaces of the input (P2R-371), and on a method of an interface of
+  P2R-851 that declares a method of `ArrayAccess` again. PHP checks it
+  when it compiles the file.
 
 ## Spec checklist
 

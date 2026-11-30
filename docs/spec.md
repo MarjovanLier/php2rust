@@ -206,7 +206,9 @@ P2R-48, P2R-60, P2R-75, the checklist and the roadmap of section 10.
 Section 65 (ordering of strings) was written on 30 Nov 2026; it changes
 P2R-44 and the roadmap of section 10. Section 66 (a list constant of
 strings in a `foreach`) was written on 30 Nov 2026; it changes P2R-156
-and the roadmap of section 10.
+and the roadmap of section 10. Section 67 (`?->` on a call, in a chain
+and on an enum) was written on 30 Nov 2026; it changes P2R-234 and the
+roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -861,8 +863,9 @@ Each milestone gets its own requirements in this file when its work starts.
   converted together with the `src/` of `StringManipulation` that it
   calls, stopped 61 times, so the sections from 64 on convert what it
   adds, one form per section, with IDs from P2R-800: `strrev` (section
-  64), the ordering of strings (section 65) and a list constant of
-  strings in a `foreach` (section 66). Marjo decided on that day that a value typed by an interface of
+  64), the ordering of strings (section 65), a list constant of strings
+  in a `foreach` (section 66) and `?->` on a call, in a chain and on an
+  enum (section 67). Marjo decided on that day that a value typed by an interface of
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
@@ -2553,10 +2556,11 @@ a shape field.
   replaces `map`. The result has the type `Option<T>` and converts as any
   `Option` value, `??` included (P2R-105). The arguments of `m` are
   evaluated inside the closure, so they run only when `$o` is not null, as
-  in PHP. These stop the conversion: `?->` on a value that cannot be null;
-  a chain that goes on after `?->` (`$a?->b->c`, `$a?->b?->c`), whose
-  object is then a value that may be null (P2R-106) or not a variable,
-  parameter or property read; `?->` on a call result; `?->` on a class
+  in PHP. P2R-830 adds a call or another `?->` as the receiver, and the
+  methods of an enum. These stop the conversion: `?->` on a value that
+  cannot be null; a chain that goes on after `?->` with `->`
+  (`$a?->b->c`), whose object is then a value that may be null
+  (P2R-106); `?->` on a class
   that changes its objects (P2R-141); a call of a method that throws
   (P2R-211), that changes its object (P2R-143), or that returns `void`,
   also as a statement (P2R-43); an argument that is not a literal, a
@@ -6110,6 +6114,32 @@ Version 4 of `SouthAfricanIDValidator` tries each century in turn:
   a later element has a key or another form (another literal type, an
   expression, heredoc or nowdoc). An array whose first element has a key
   follows P2R-281, and an empty array stops by P2R-281.
+
+## 67. ?-> on a call, in a chain and on an enum (milestone 2, slice 55)
+
+Version 4 of `SouthAfricanIDValidator` reads the result of a static call
+with `?->` (`IdentityNumber::fromInput($idNumber)?->dateComponents()?->toArray()`),
+calls a method of an enum through `?->`
+(`RaceIndicator::fromDigit($legacyId[11])?->isLegacy()`), and passes a
+call as the argument of such a method
+(`IdentityNumber::fromInput($id1)?->sharesFirstElevenDigitsWith(IdentityNumber::fromInput($id2))`).
+PHP skips the rest of the chain, its arguments included, when a value in
+it is null.
+
+- **P2R-830** `$o?->p` and `$o?->m(args)` MUST also convert, as P2R-234
+  says, where `$o` is a call of a function, a method or a static method,
+  or another `?->`, of type `Option<S>` for a class `S` or `Option<E>` for
+  an enum `E`. Such a receiver is a value of its own, so the closure
+  takes it without `as_ref()` and binds the snake_case Rust name of `S`
+  or `E` (`identity_number` for `IdentityNumber`). `$o?->m(args)` MUST
+  also convert where `$o` has type `Option<E>` and `m` is a method of the
+  enum `E` (P2R-155), on every receiver of P2R-234 and of this rule. On a
+  receiver of this rule an argument may be any expression that converts,
+  because the receiver borrows no variable; a call that throws stops,
+  because its `?` would leave the closure (P2R-211). A chain converts
+  link by link (`.and_then(..).map(..)`), each `?->` with its own `map`
+  or `and_then`, so a null value skips every later link and its
+  arguments, as in PHP. The other stops of P2R-234 apply.
 
 ## Spec checklist
 

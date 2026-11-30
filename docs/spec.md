@@ -685,6 +685,11 @@ requirement IDs.
     from the Rust.
   - The errors above that Rust turns into panics are not exceptions of
     P2R-210, so a `catch (Throwable $e)` (P2R-214) does not catch them.
+  - A component's slot, and a view's output, that starts or ends with a
+    form feed (`\x0C`) under PHP 8.6 (P2R-760): Laravel trims a slot with
+    `trim()` and a view's output with `ltrim()`, which 8.6 lets remove a
+    form feed and 8.3 to 8.5 do not; the converted site keeps it, as 8.3
+    to 8.5 do.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -6774,6 +6779,56 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   name of P2R-723, and `app()->isProduction()` (P2R-734) reads `app.env`.
   P2R-723's refusal of a set `SESSION_*` variable is replaced by this
   check, which reads them through the file.
+
+## 76. A site's own Blade views (ADR 0018, decision 5)
+
+A site's own views under `resources/views` lower to PHP functions, which
+the converter converts as any PHP, so a view reads the forms the rest of
+the spec converts. The lowering follows Laravel 13.44.1's compiled views
+(`storage/framework/views`), measured on the site demo app under `php -S`
+on PHP 8.3 to 8.6 on 30 Nov 2026.
+
+- **P2R-760** Each `resources/views/<path>.blade.php` of a site MUST lower
+  to a function of the namespace `BladeViews` named `view_` and the view's
+  name (`components.layouts.site` gives `view_components_layouts_site`),
+  which takes the request, for a component its slot, and its props, and
+  gives the view's output without its leading whitespace, as Laravel's
+  `PhpEngine` returns it. In the view: text is written as it stands; `{{
+  <expression> }}` writes `e(<expression>)`, except `{{ $slot }}` in a
+  component, which writes the slot as it is; `{!! <expression> !!}` writes
+  the expression; `{{-- .. --}}` writes nothing and leaves the text around
+  it; `@@` writes `@`; a word after `@` that Blade 13 does not compile is
+  text. A component view's first statement may be `@props([..])` of names
+  and single-quoted string defaults, which eats the newline after it. A
+  tag `<x-<name>>` .. `</x-<name>>` or `<x-<name> />` with attributes
+  `name="text"` calls the view `components.<name>` with the text between
+  its tags, trimmed as Laravel trims a slot, and each attribute as the
+  prop of its name, and eats the newline after each tag; a prop without
+  an attribute takes its default, and one without a default stops. Any
+  other form, among them every other directive Blade compiles, MUST stop
+  with `this Blade form is outside the forms the tool lowers (P2R-760)` at
+  the form's line and column in the view. A problem of the converter in
+  an expression copied from a view MUST print at that expression's line
+  and column in the view. A view under `resources/views/errors/` replaces
+  Laravel's own error page, which the converted site does not serve from
+  the site's views yet, so it MUST stop with `a site's own error view
+  replaces Laravel's, which the converted site does not serve yet
+  (P2R-760)`.
+- **P2R-761** In `routes/web.php`, `Route::get('<path>', fn () =>
+  view('<name>'))`, also as `static fn` or `function () { return ..; }`,
+  where `<name>` is a view of P2R-760, MUST answer 200 with the view's
+  output, `Cache-Control: no-cache, private` and `Content-Type: text/html;
+  charset=utf-8`, through the `web` group (P2R-723). `->name('<name>')` on
+  such a route or a 410 route of a path without parameters names it, and a
+  name given twice stops by P2R-721. In a view, `route('<name>')` of a
+  named route MUST convert to the request's root as Laravel's
+  `UrlGenerator` writes it, the scheme and host through the trusted
+  proxies of P2R-732 (without the default port) and the forwarded prefix,
+  followed by the route's path (nothing for `/`); `e(<string>)` MUST
+  convert to `htmlspecialchars` with `ENT_QUOTES`, which encodes `&` again.
+  `e()` of another type and `route()` of anything but a string literal
+  MUST stop with `a view converts e() only of a string and route() only
+  of a route's name (P2R-761)`.
 
 ## Spec checklist
 

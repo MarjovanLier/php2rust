@@ -112,6 +112,16 @@ impl Converter<'_> {
             return;
         }
         let branches = branches(statement);
+        // `if (is_scalar($v)) { return (string) $v; }` holds only a scalar at that return,
+        // where nothing can assign `$v` (P2R-233).
+        for (condition, statements) in &branches {
+            if let (Some(condition), Some(Statement::Return(ret))) = (condition, statements.first())
+                && let Some(value) = ret.value
+                && let Some(variable) = self.scalar_checked(condition, value)
+            {
+                self.scalar_returns.push((value.span(), variable));
+            }
+        }
         // rustfmt keeps an empty block on the opening line only without an else.
         let alone = branches.len() == 1 && empty(&branches[0].1);
         // `if ($v === null)` alone, on a variable that may be null, becomes a let-else when

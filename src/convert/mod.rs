@@ -56,6 +56,7 @@ mod maps;
 mod matching;
 mod members;
 mod middleware;
+mod mixed;
 mod models;
 mod modes;
 mod nulls;
@@ -1000,6 +1001,9 @@ struct Converter<'c> {
     raise: Option<printer::Raise>,
     /// True while the arguments of a `?->` on a call convert, inside its closure (P2R-830).
     nullsafe_arguments: bool,
+    /// The type of each `mixed` parameter of a static method, by class key, lowercase
+    /// method name and position, joined from the input's calls (P2R-870).
+    mixed_parameters: HashMap<(Vec<u8>, Vec<u8>, usize), TUnion>,
     /// The flow blocks of the `throw`s and calls that throw so far in the body of the `try`
     /// that is converting, which lead to its handlers (P2R-214).
     attempt: Option<Vec<usize>>,
@@ -1019,6 +1023,9 @@ struct Converter<'c> {
     /// of the `?:` whose first arm is converting, while that arm is `(string)` of it
     /// (P2R-233).
     scalar_guard: Option<Vec<u8>>,
+    /// The span of each `return (string) $v;` that is the first statement of a branch of
+    /// an `if` on `is_scalar($v)`, with the PHP name of `$v` (P2R-233).
+    scalar_returns: Vec<(Span, Vec<u8>)>,
     /// The key orders, by PHP key, of the array literals that build each shape struct
     /// (P2R-271).
     shape_orders: BTreeMap<String, BTreeSet<Vec<Vec<u8>>>>,
@@ -1080,6 +1087,7 @@ impl<'c> Converter<'c> {
             // Statements outside functions are `fn main()` (P2R-213).
             raise: Some(printer::Raise::Abort),
             nullsafe_arguments: false,
+            mixed_parameters: HashMap::new(),
             attempt: None,
             throwing: false,
             trying: 0,
@@ -1087,6 +1095,7 @@ impl<'c> Converter<'c> {
             laravel_exceptions: false,
             caught: Vec::new(),
             scalar_guard: None,
+            scalar_returns: Vec::new(),
             shape_orders: BTreeMap::new(),
             shape_maps: Vec::new(),
             statement: None,
@@ -1242,6 +1251,8 @@ impl<'c> Converter<'c> {
         self.register_class_names(&program);
         // A type that names an interface takes its one implementer's type (P2R-860).
         self.register_interface_types(&program);
+        // A `mixed` parameter takes the types its calls pass (P2R-870).
+        self.decide_mixed_parameters(&program);
         // A parameter default may read a class constant (P2R-540).
         self.register_class_constants(&program);
         self.register(&program);

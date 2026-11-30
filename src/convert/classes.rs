@@ -929,24 +929,29 @@ impl Converter<'_> {
         }
     }
 
+    /// The template arguments K and V of `ArrayAccess` that Mago gives the class `class`,
+    /// from its own docblock or an interface's (P2R-220, P2R-851).
+    pub(super) fn array_access_template(&self, class: &[u8]) -> Option<(TUnion, TUnion)> {
+        let meta = self.codebase.get_class_like(class)?;
+        let (_, found) = meta
+            .template_extended_parameters
+            .iter()
+            .find(|(interface, _)| interface.as_bytes() == b"arrayaccess")?;
+        let argument = |name: &[u8]| {
+            found
+                .iter()
+                .find(|(parameter, _)| parameter.as_bytes() == name)
+                .map(|(_, ty)| ty.clone())
+        };
+        Some((argument(b"K")?, argument(b"V")?))
+    }
+
     /// Records the template arguments K and V of `ArrayAccess` that Mago gives the class at
     /// `index`, from its own docblock or an interface's, when both have Rust types other
     /// than float (P2R-220, P2R-851).
     fn array_access_arguments(&mut self, index: usize, implements: &Implements<'_>) {
         let class = self.classes[index].key.clone();
-        let arguments = self.codebase.get_class_like(&class).and_then(|meta| {
-            let (_, found) = meta
-                .template_extended_parameters
-                .iter()
-                .find(|(interface, _)| interface.as_bytes() == b"arrayaccess")?;
-            let argument = |name: &[u8]| {
-                found
-                    .iter()
-                    .find(|(parameter, _)| parameter.as_bytes() == name)
-                    .map(|(_, ty)| ty.clone())
-            };
-            Some((argument(b"K")?, argument(b"V")?))
-        });
+        let arguments = self.array_access_template(&class);
         // A `mixed` slot keeps an int where P2R-25 would make a float of it, so a float K
         // or V, or a union with a float member, has no faithful form (P2R-230).
         let rust = |union: &TUnion| {
@@ -1726,6 +1731,16 @@ impl Converter<'_> {
                         .templated(index, method, Some(parameters.len()), declared)
                         .cloned(),
                     None => declared.cloned(),
+                };
+                // A static method's `mixed` takes the types its calls pass (P2R-870).
+                let declared = match declared {
+                    Some(union) if union.is_mixed() => Some(
+                        self.mixed_parameters
+                            .get(&(class.to_vec(), key.clone(), parameters.len()))
+                            .cloned()
+                            .unwrap_or(union),
+                    ),
+                    other => other,
                 };
                 // K and V are never mixed, so a mixed type that is gone was replaced.
                 if mixed && !declared.as_ref().is_some_and(TUnion::is_mixed) {

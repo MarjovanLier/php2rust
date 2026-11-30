@@ -1,0 +1,5 @@
+input.php:7:35: no call of the input passes this mixed parameter, so it has no type (P2R-870)
+input.php:12:35: a call passes this mixed parameter a spread argument, which gives it no type (P2R-870)
+input.php:17:35: a call passes this mixed parameter an argument that Mago types mixed (P2R-870)
+input.php:24:16: this class has no method of that name (P2R-153)
+input.php:28:6: this class has no method of that name (P2R-153)

@@ -124,7 +124,15 @@ impl Converter<'_> {
             (Context::Function(None), None) if self.throwing => "return Ok(());".to_owned(),
             (Context::Function(None), None) => "return;".to_owned(),
             (Context::Function(Some(returns)), Some(value)) => {
-                let Some(expr) = self.returned_value(value, returns) else {
+                // The first statement of a branch on `is_scalar($v)` (P2R-233).
+                self.scalar_guard = self
+                    .scalar_returns
+                    .iter()
+                    .find(|(span, _)| *span == value.span())
+                    .map(|(_, variable)| variable.clone());
+                let converted = self.returned_value(value, returns);
+                self.scalar_guard = None;
+                let Some(expr) = converted else {
                     return;
                 };
                 if self.throwing {

@@ -194,6 +194,113 @@ impl Writer<'_> {
         self.php.push_str(suffix);
         self.php.push_str(";\n");
     }
+
+    /// Writes the statement `<prefix><code from the view><suffix>`, keeping the code's map.
+    fn code(&mut self, prefix: &str, start: usize, end: usize, suffix: &str) {
+        self.php.push_str("    ");
+        self.php.push_str(prefix);
+        self.map.push((self.php.len(), start, end - start));
+        self.php.push_str(&self.source[start..end]);
+        self.php.push_str(suffix);
+        self.php.push('\n');
+    }
+
+    /// Writes a statement of the lowering's own.
+    fn line(&mut self, statement: &str) {
+        self.php.push_str("    ");
+        self.php.push_str(statement);
+        self.php.push('\n');
+    }
+}
+
+/// Lowers the directive `word` at `at`, with its argument between `arguments` (inside the
+/// parentheses) when it has one; `forelse` holds the number of each open `@forelse`. The
+/// error is `at` for a directive outside the lowering (P2R-760).
+fn directive(
+    writer: &mut Writer<'_>,
+    at: usize,
+    word: &str,
+    arguments: Option<(usize, usize)>,
+    blocks: &mut Vec<(&'static str, usize)>,
+) -> Result<(), usize> {
+    let (start, end) = arguments.unwrap_or((at, at));
+    // Each block's directive opens its kind, and only its own end closes it.
+    let opens = match word {
+        "if" | "unless" | "isset" | "foreach" | "forelse" if arguments.is_some() => Some(word),
+        _ => None,
+    };
+    let closes = match word {
+        "endif" => Some(&["if"][..]),
+        "endunless" => Some(&["unless"][..]),
+        "endisset" => Some(&["isset"][..]),
+        "endforeach" => Some(&["foreach"][..]),
+        "endforelse" => Some(&["forelse"][..]),
+        "elseif" | "else" => Some(&["if", "unless", "isset"][..]),
+        "empty" if arguments.is_none() => Some(&["forelse"][..]),
+        _ => None,
+    };
+    if let Some(kinds) = closes
+        && !blocks.last().is_some_and(|(kind, _)| kinds.contains(kind))
+    {
+        return Err(at);
+    }
+    let forelse = blocks
+        .iter()
+        .rev()
+        .find(|(kind, _)| *kind == "forelse")
+        .map(|(_, number)| *number);
+    match (word, arguments.is_some()) {
+        ("if", true) => writer.code("if (", start, end, ") {"),
+        ("elseif", true) => writer.code("} elseif (", start, end, ") {"),
+        ("else", false) => writer.line("} else {"),
+        ("unless", true) => writer.code("if (! (", start, end, ")) {"),
+        ("isset", true) => writer.code("if (isset(", start, end, ")) {"),
+        ("foreach", true) => writer.code("foreach (", start, end, ") {"),
+        ("forelse", true) => {
+            writer.slots += 1;
+            writer.line(&format!("$__empty{} = true;", writer.slots));
+            writer.code("foreach (", start, end, ") {");
+            writer.line(&format!("$__empty{} = false;", writer.slots));
+        }
+        ("empty", false) => {
+            let number = forelse.ok_or(at)?;
+            writer.line(&format!("}} if ($__empty{number}) {{"));
+        }
+        ("endif" | "endunless" | "endisset" | "endforeach" | "endforelse", false) => {
+            writer.line("}");
+        }
+        _ => return Err(at),
+    }
+    if let Some(kind) = opens {
+        let kind: &'static str = match kind {
+            "if" => "if",
+            "unless" => "unless",
+            "isset" => "isset",
+            "foreach" => "foreach",
+            _ => "forelse",
+        };
+        blocks.push((kind, writer.slots));
+    }
+    if word.starts_with("end") {
+        blocks.pop();
+    }
+    Ok(())
+}
+
+/// Lowers `@php .. @endphp` at `at`, copying the PHP between them as statements, and gives
+/// the offset after `@endphp` and the newline its `?>` eats; `@php(<expression>)` is the
+/// statement `<expression>;` (P2R-760).
+fn php_block(writer: &mut Writer<'_>, at: usize) -> Result<usize, usize> {
+    let source = writer.source;
+    let name_end = at + "@php".len();
+    if source[name_end..].starts_with('(') {
+        let close = closing(source, name_end).ok_or(at)?;
+        writer.code("(", name_end + 1, close - 1, ");");
+        return Ok(eat_newline(source, close));
+    }
+    let end = find(source, name_end, "@endphp").ok_or(at)?;
+    writer.code("", name_end, end, "");
+    Ok(eat_newline(source, end + "@endphp".len()))
 }
 
 /// The byte offset of `needle` in `source` from `at`.
@@ -320,6 +427,7 @@ pub fn lower(
         at = eat_newline(source, closing(source, open).ok_or(open)?);
     }
     let mut text_start = at;
+    let mut blocks = Vec::new();
     while at < source.len() {
         let rest = &source[at..];
         if rest.starts_with("{{--") {
@@ -344,20 +452,58 @@ pub fn lower(
             }
             at = end + close.len();
             text_start = at;
-        } else if rest.starts_with("@@") {
-            writer.text(&source[text_start..at]);
-            writer.text("@");
-            at += 2;
-            text_start = at;
         } else if let Some(after) = rest.strip_prefix('@') {
-            let word: String = after
+            // Blade reads `@` as a directive only after a character that is not a word's
+            // (`\B@`), and `@@<word>` as the text `@<word>`.
+            let word_byte = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let boundary = source[..at]
                 .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .next_back()
+                .is_none_or(|c| !word_byte(c));
+            let escaped = after.starts_with('@');
+            let word: String = after
+                .trim_start_matches('@')
+                .chars()
+                .take_while(|&c| word_byte(c))
                 .collect();
-            if DIRECTIVES.contains(&word.to_ascii_lowercase().as_str()) {
-                return Err(at);
+            let lower_word = word.to_ascii_lowercase();
+            if !boundary || word.is_empty() {
+                at += 1;
+            } else if escaped {
+                writer.text(&source[text_start..at]);
+                at += 1;
+                text_start = at;
+                at += 1 + word.len();
+            } else if lower_word == "php" {
+                writer.text(&source[text_start..at]);
+                at = php_block(&mut writer, at)?;
+                text_start = at;
+            } else if DIRECTIVES.contains(&lower_word.as_str()) {
+                writer.text(&source[text_start..at]);
+                let name_end = at + 1 + word.len();
+                let spaces = source[name_end..]
+                    .bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count();
+                let open = name_end + spaces;
+                let arguments = if source[open..].starts_with('(') {
+                    let close = closing(source, open).ok_or(at)?;
+                    Some((open + 1, close - 1))
+                } else {
+                    None
+                };
+                directive(&mut writer, at, &lower_word, arguments, &mut blocks)?;
+                // The compiled `?>` eats the newline after it; without an argument, Blade
+                // keeps the spaces after the name, which then stand before that newline.
+                at = match arguments {
+                    Some((_, close)) => eat_newline(source, close + 1),
+                    None if spaces == 0 => eat_newline(source, name_end),
+                    None => name_end,
+                };
+                text_start = at;
+            } else {
+                at += 1 + word.len();
             }
-            at += 1 + word.len();
         } else if rest.starts_with("<x-") || rest.starts_with("</x-") {
             writer.text(&source[text_start..at]);
             at = tag(&mut writer, at, components)?;
@@ -367,6 +513,10 @@ pub fn lower(
         }
     }
     writer.text(&source[text_start..]);
+    // A block or a component left open is a view PHP cannot parse.
+    if let Some(&(_, _)) = blocks.last() {
+        return Err(source.len());
+    }
     if !writer.open.is_empty() {
         return Err(source.len());
     }
@@ -548,8 +698,40 @@ mod tests {
             Ok(true)
         );
         assert_eq!(
-            lower("pages.a", "a\n@if(true)", &[], &|_| None).err(),
+            lower("pages.a", "a\n@switch(true)", &[], &|_| None).err(),
             Some(2)
+        );
+        assert_eq!(
+            lower("pages.a", "a\n@if(true)", &[], &|_| None).err(),
+            Some(11)
+        );
+        assert_eq!(lower("pages.a", "a\n@endif", &[], &|_| None).err(), Some(2));
+        assert_eq!(
+            lower("pages.a", "a@if b @@if(x) @@", &[], &|_| None)
+                .map(|l| l.php.contains("'a@if b '") && l.php.contains("'@if(x) @@'")),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn blocks_and_php_lower_to_statements() {
+        let view = "@php $n = 2; @endphp\n@if ($n > 1)\nmany\n@elseif($n === 1)\none\n@else\nnone\n@endif\n@forelse([1, 2] as $i)\n{{ $i }}\n@empty\nnothing\n@endforelse\n";
+        let lowered = lower("pages.a", view, &[], &|_| None).expect("lowered");
+        for line in [
+            "     $n = 2; \n",
+            "    if ($n > 1) {\n",
+            "    } elseif ($n === 1) {\n",
+            "    } else {\n",
+            "    $__empty1 = true;\n",
+            "    foreach ([1, 2] as $i) {\n",
+            "    } if ($__empty1) {\n",
+        ] {
+            assert!(lowered.php.contains(line), "{line:?} in {}", lowered.php);
+        }
+        assert!(
+            lowered.php.contains("$__out .= 'many\n';"),
+            "{}",
+            lowered.php
         );
     }
 }

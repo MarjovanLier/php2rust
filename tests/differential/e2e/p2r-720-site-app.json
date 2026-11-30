@@ -255,7 +255,7 @@
       "request": {"method": "GET", "path": "/about", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "example.test", "X-Forwarded-Prefix": "/site/"}},
       "response": {
         "status": 200,
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>About &lt;us&gt; - Example</title>\n</head>\n<body>\n    \n    <nav>\n        <a href=\"https://example.test/site\">Home</a>\n        <a href=\"https://example.test/site/about\">About</a>\n    </nav>\n    <main>\n        <h1>About</h1>\n\n    <p>Back to the <a href=\"https://example.test/site\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>About &lt;us&gt; - Example</title>\n</head>\n<body>\n    \n    <nav>\n        <a href=\"https://example.test/site\">Home</a>\n        <a href=\"https://example.test/site/about\">About</a>\n    </nav>\n    <main>\n        <h1>About</h1>\n    \n            <p>Two topics.</p>\n        <ul>\n            <li>notes</li>\n            <li>links &amp; tools</li>\n        </ul>\n            <p>No archive yet.</p>\n        <p>Written @if needed, mail a@example.test.</p>\n    <p>Back to the <a href=\"https://example.test/site\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
       }
     },
     {

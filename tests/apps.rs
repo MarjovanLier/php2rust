@@ -3002,7 +3002,7 @@ fn a_site_view_outside_its_forms_stops() {
 #[test]
 fn a_site_view_stops_at_its_own_line() {
     let layout = "@props(['title' => 'Example'])\n<title>{{ $title }}</title>\n{{ $slot }}\n";
-    let page = "<x-layouts.page title=\"Start\">\n    @if(true)\n</x-layouts.page>\n";
+    let page = "<x-layouts.page title=\"Start\">\n    @switch(1)\n</x-layouts.page>\n";
     let views = |page: &'static str| {
         move |root: &Path| {
             // Laravel's `Request` and helpers, which the lowered views name.
@@ -3027,7 +3027,7 @@ fn a_site_view_stops_at_its_own_line() {
         &dir,
         &format!(
             "app/resources/views/pages/start.blade.php:{}: this Blade form is outside the forms the tool lowers (P2R-760)\n",
-            at(page, "@if")
+            at(page, "@switch")
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");

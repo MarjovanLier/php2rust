@@ -6711,8 +6711,11 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
 A site keeps Laravel's own config files, often changed in a few keys: one
 measured site names its session cookie `Str::slug(APP_NAME) . '-session'`
 where Laravel's copy writes `Str::snake(..) . '_session'`. The converted
-server therefore reads the keys it uses from the site's files. Measured on
-the site demo app under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
+server therefore reads the keys it uses from the site's files. Measured by
+booting Laravel on a copy of the site demo app with its own partial
+`config/session.php`, for 240 seeded sets of variables, and comparing each
+key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
+30 Nov 2026.
 
 - **P2R-750** In a site app, a config file named as one of Laravel's own
   (P2R-702) MUST be read, not stopped, when it is, after the opening tag,
@@ -6756,7 +6759,8 @@ the site demo app under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   that PHP would turn into a string with a warning or a `TypeError`.
 - **P2R-752** At start the server MUST end with exit code 1 and the line
   `config <file>.<key> gives <value>, which a converted site does not
-  serve (P2R-752)` unless: `app.cipher` is `AES-256-CBC`;
+  serve (P2R-752)`, where `<value>` is `a value that is set` for
+  `app.previous_keys` and `sentry.dsn`, whose values are secrets, unless: `app.cipher` is `AES-256-CBC`;
   `app.previous_keys` is empty; `app.debug` is false; `session.driver` is
   `database`, `lifetime` 120, `expire_on_close`, `encrypt` and
   `partitioned` false, `connection` and `store` null, `table` `sessions`,

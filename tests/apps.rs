@@ -284,6 +284,24 @@ fn a_config_file_outside_its_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-702: an API app stops on a config file of Laravel's own name, even in the form of
+/// literals; a site reads it by P2R-750.
+#[test]
+fn an_api_config_file_of_laravels_name_stops() {
+    let dir = app("laravel-config-api", |root| {
+        fs::write(
+            root.join("config/session.php"),
+            "<?php\n\nreturn [\n    'lifetime' => 1,\n];\n",
+        )
+        .expect("write");
+    });
+    stops(
+        &dir,
+        "app/config/session.php:1:1: Laravel reads config/session.php itself, which a converted app does not read yet (P2R-702)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 #[test]
 fn a_repeated_config_key_stops() {
     let dir = app("config-twice", |root| {
@@ -2566,6 +2584,214 @@ fn a_name_is_slugged_as_laravel_does() {
     fs::write(dir.join("out/slugs.txt"), &run.stdout).expect("write");
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/slug.rs"), SLUG_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The keys of P2R-751, in the order `site_config()` gives them.
+const EVALUATED_KEYS: [&str; 21] = [
+    "app.name",
+    "app.env",
+    "app.debug",
+    "app.key",
+    "app.cipher",
+    "app.previous_keys",
+    "session.driver",
+    "session.lifetime",
+    "session.expire_on_close",
+    "session.encrypt",
+    "session.connection",
+    "session.table",
+    "session.store",
+    "session.lottery",
+    "session.cookie",
+    "session.path",
+    "session.domain",
+    "session.secure",
+    "session.http_only",
+    "session.same_site",
+    "session.partitioned",
+];
+
+/// The variables the evaluated keys read.
+const CONFIG_VARIABLES: [&str; 19] = [
+    "APP_NAME",
+    "APP_ENV",
+    "APP_DEBUG",
+    "APP_KEY",
+    "APP_PREVIOUS_KEYS",
+    "SESSION_DRIVER",
+    "SESSION_LIFETIME",
+    "SESSION_EXPIRE_ON_CLOSE",
+    "SESSION_ENCRYPT",
+    "SESSION_CONNECTION",
+    "SESSION_TABLE",
+    "SESSION_STORE",
+    "SESSION_COOKIE",
+    "SESSION_PATH",
+    "SESSION_DOMAIN",
+    "SESSION_SECURE_COOKIE",
+    "SESSION_HTTP_ONLY",
+    "SESSION_SAME_SITE",
+    "SESSION_PARTITIONED_COOKIE",
+];
+
+/// The crate test of `the_site_config_evaluates_as_laravel_does`: each line of
+/// `variables.txt` sets variables as `NAME=<hex>` split by spaces, and the same line of
+/// `laravel.txt` is each key's value as Laravel's `config()` gives it, encoded as `encoded`
+/// writes it. A start the server refuses is no difference.
+const CONFIG_FUZZ_TEST: &str = r#"
+fn encoded(value: &app::php2rust::web::setting::Value) -> String {
+    use app::php2rust::web::setting::Value;
+    let hex = |text: &str| text.bytes().map(|byte| format!("{byte:02x}")).collect::<String>();
+    match value {
+        Value::Null => "n".to_owned(),
+        Value::Bool(value) => format!("b{}", u8::from(*value)),
+        Value::Int(value) => format!("i{value}"),
+        Value::Text(text) => format!("s{}", hex(text)),
+        Value::List(items) => format!("l({})", items.iter().map(encoded).collect::<Vec<_>>().join(",")),
+    }
+}
+
+#[test]
+fn every_config_evaluates_as_laravel_does() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let names = std::fs::read_to_string("names.txt").expect("names.txt");
+    let names: Vec<&str> = names.split_whitespace().collect();
+    let variables = std::fs::read_to_string("variables.txt").expect("variables.txt");
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    let (mut compared, mut wrong) = (0, Vec::new());
+    for (set, php) in variables.lines().zip(laravel.lines()) {
+        // SAFETY: this crate's one test sets the variables on this thread only.
+        unsafe {
+            for name in &names {
+                std::env::remove_var(name);
+            }
+            for pair in set.split_whitespace() {
+                let (name, value) = pair.split_once('=').expect("a pair");
+                std::env::set_var(name, unhex(value));
+            }
+        }
+        let Ok(values) = app::php2rust::routes::site_config() else {
+            continue;
+        };
+        compared += 1;
+        let rust: Vec<String> = values.iter().map(|(_, value)| encoded(value)).collect();
+        if rust.join(" ") != php {
+            wrong.push(format!("{set}\n  PHP  {php}\n  Rust {}", rust.join(" ")));
+        }
+    }
+    assert_eq!(variables.lines().count(), laravel.lines().count());
+    assert!(compared > 100, "only {compared} sets compared");
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+"#;
+
+/// P2R-751: `site_config()` gives what Laravel's `config()` gives for each evaluated key, on
+/// a site whose own `config/session.php` sets two keys over Laravel's copy, for seeded
+/// values of the variables, checked against PHP.
+#[test]
+fn the_site_config_evaluates_as_laravel_does() {
+    let session = "<?php\n\nuse Illuminate\\Support\\Str;\n\nreturn [\n    'lifetime' => (int) env('SESSION_LIFETIME', 120),\n    'cookie' => env('SESSION_COOKIE', Str::slug((string) env('APP_NAME', 'laravel')) . '-session'),\n];\n";
+    let Some(dir) = site("config-fuzz", |root| {
+        let vendor =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+        fs::remove_dir_all(root.join("vendor")).expect("the copied vendor files");
+        std::os::unix::fs::symlink(vendor, root.join("vendor")).expect("link vendor");
+        let file = root.join("config/session.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, session).expect("write");
+    }) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Laravel writes its package manifest there when it boots.
+    fs::create_dir_all(dir.join("app/bootstrap/cache")).expect("mkdir");
+    let values = [
+        "",
+        "true",
+        "(TRUE)",
+        "false",
+        "null",
+        "(null)",
+        "empty",
+        "\"quoted\"",
+        "'q'",
+        "0",
+        "1",
+        "120",
+        "-5",
+        "abc",
+        "My App",
+        "my-app",
+        "x_Y z",
+        "a,b",
+        ",,",
+        "lax",
+        "database",
+        "sessions",
+        "/",
+    ];
+    let mut state: u64 = 0x0000_0000_c0f1_6001;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; $app = require $argv[1] . '/bootstrap/app.php'; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); function enc($v) { if ($v === null) { return 'n'; } if (is_bool($v)) { return 'b' . (int) $v; } if (is_int($v)) { return 'i' . $v; } if (is_string($v)) { return 's' . bin2hex($v); } if (is_array($v)) { return 'l(' . implode(',', array_map('enc', array_values($v))) . ')'; } return '?'; } echo implode(' ', array_map(fn ($key) => enc(config($key)), explode(',', $argv[2])));";
+    let (mut sets, mut answers) = (Vec::new(), Vec::new());
+    for _ in 0..240 {
+        let mut set: Vec<(&str, &str)> = Vec::new();
+        for _ in 0..next(5) {
+            let name = CONFIG_VARIABLES[next(CONFIG_VARIABLES.len())];
+            if set.iter().all(|(other, _)| *other != name) {
+                set.push((name, values[next(values.len())]));
+            }
+        }
+        let mut run = Command::new(&php);
+        run.arg("-r")
+            .arg(script)
+            .arg(dir.join("app"))
+            .arg(EVALUATED_KEYS.join(","));
+        for name in CONFIG_VARIABLES {
+            run.env_remove(name);
+        }
+        for (name, value) in &set {
+            run.env(name, value);
+        }
+        let run = run.output().expect("PHP runs");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        sets.push(
+            set.iter()
+                .map(|(name, value)| format!("{name}={}", hex(value.as_bytes())))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        answers.push(String::from_utf8_lossy(&run.stdout).into_owned());
+    }
+    fs::write(dir.join("out/names.txt"), CONFIG_VARIABLES.join(" ")).expect("write");
+    fs::write(dir.join("out/variables.txt"), sets.join("\n") + "\n").expect("write");
+    fs::write(dir.join("out/laravel.txt"), answers.join("\n") + "\n").expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/config.rs"), CONFIG_FUZZ_TEST).expect("write");
     cargo_test(&dir);
     fs::remove_dir_all(&dir).expect("clean up");
 }

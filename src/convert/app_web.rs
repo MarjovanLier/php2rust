@@ -1,0 +1,1017 @@
+//! The web routes of a site app through Laravel 13's `web` group: the router, the encrypted
+//! cookies, the database session, the request-forgery check and the error pages, as
+//! measured under `php -S` (P2R-722 to P2R-726).
+
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use aes::cipher::block_padding::Pkcs7;
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, Mac};
+
+use crate::php2rust::http::{self, Input, Response};
+use crate::php2rust::{database, routes, views};
+
+/// The methods of `Route::any`, in the order of Laravel's `Router::$verbs`.
+const VERBS: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// The session's lifetime in minutes, Laravel's default (P2R-723).
+const LIFETIME_MINUTES: u64 = 120;
+
+/// The variables that Laravel's session config reads; a converted site keeps the defaults.
+const SESSION_VARIABLES: [&str; 14] = [
+    "SESSION_DRIVER",
+    "SESSION_LIFETIME",
+    "SESSION_EXPIRE_ON_CLOSE",
+    "SESSION_ENCRYPT",
+    "SESSION_CONNECTION",
+    "SESSION_TABLE",
+    "SESSION_STORE",
+    "SESSION_COOKIE",
+    "SESSION_PATH",
+    "SESSION_DOMAIN",
+    "SESSION_SECURE_COOKIE",
+    "SESSION_HTTP_ONLY",
+    "SESSION_SAME_SITE",
+    "SESSION_PARTITIONED_COOKIE",
+];
+
+/// What a route of `routes/web.php` answers (P2R-721, P2R-726).
+pub enum Action {
+    /// `Route::permanentRedirect` to this path.
+    Redirect(&'static str),
+    /// A closure that returns `response('', 410)`.
+    Gone,
+    /// The health route, outside the `web` group.
+    Health,
+}
+
+/// A route: the methods it serves, the pattern Laravel compiles from its path, and what it
+/// answers.
+pub struct Route {
+    pub methods: &'static [&'static str],
+    pub pattern: &'static str,
+    pub action: Action,
+}
+
+/// What the server reads from its environment at start (P2R-723).
+struct Settings {
+    key: Vec<u8>,
+    cookie: String,
+    app_name: String,
+}
+
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+/// Reads `APP_KEY` and `APP_NAME`, and refuses the session variables the conversion does not
+/// read; the error is the server's one line on stderr (P2R-723).
+pub fn start() -> Result<(), String> {
+    if let Some(name) = SESSION_VARIABLES
+        .iter()
+        .find(|name| std::env::var_os(name).is_some())
+    {
+        return Err(format!(
+            "{name} is set, and a converted site keeps Laravel's default session config (P2R-723)"
+        ));
+    }
+    let key = std::env::var("APP_KEY").unwrap_or_default();
+    let key = match key.strip_prefix("base64:") {
+        Some(text) => php_base64_decode(text.as_bytes(), true).unwrap_or_default(),
+        None => key.into_bytes(),
+    };
+    if key.len() != 32 {
+        return Err("APP_KEY gives no key of 32 bytes for AES-256-CBC (P2R-723)".to_owned());
+    }
+    let name = std::env::var("APP_NAME").ok();
+    let words = ["true", "false", "empty", "null"];
+    if name.as_deref().is_some_and(|name| {
+        !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" -_".contains(&byte))
+            || words.contains(&name.to_ascii_lowercase().as_str())
+    }) {
+        return Err(
+            "APP_NAME holds more than ASCII letters, digits, spaces, - and _ (P2R-723)".to_owned(),
+        );
+    }
+    let cookie = format!("{}_session", slug(name.as_deref().unwrap_or("laravel")));
+    let app_name = name.unwrap_or_else(|| "Laravel".to_owned());
+    let _ = SETTINGS.set(Settings {
+        key,
+        cookie,
+        app_name,
+    });
+    Ok(())
+}
+
+fn settings() -> &'static Settings {
+    SETTINGS.get().expect("the server calls start first")
+}
+
+/// `Str::slug($title, '_')` of ASCII letters, digits, spaces, `-` and `_`.
+fn slug(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_owned()
+}
+
+/// The answer of the site app to a request, in the order Laravel 13 gives it (P2R-722):
+/// the preflight, a malformed path, a body over `post_max_size` (`None`), then the router.
+/// `peer` is the client's address and `arrived` the moment the request arrived.
+pub fn handle(
+    method: &str,
+    target: &str,
+    headers: &[(String, Vec<u8>)],
+    body: Option<&[u8]>,
+    peer: &str,
+    arrived: Instant,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+    };
+    let json = expects_json(
+        header("Accept"),
+        header("X-Requested-With"),
+        header("X-PJAX"),
+    );
+    let asked_method = header("Access-Control-Request-Method");
+    let asked_headers = header("Access-Control-Request-Headers");
+    let mut answer = if let Some(answer) =
+        http::preflight(method, target, asked_method, asked_headers)
+    {
+        answer
+    } else if let Some(shown) = http::raw_url_decode(http::shown_path(http::path_info(target))) {
+        let answer = match body {
+            None => error(413, "The POST data is too large.", json),
+            Some(body) => routed(method, target, headers, body, peer, arrived, json),
+        };
+        http::with_cors(answer, method, &shown)
+    } else {
+        error(400, "Malformed URL.", json)
+    };
+    // Laravel answers `HEAD` as `GET` and the server drops the body.
+    if method == "HEAD" {
+        answer.body.clear();
+    }
+    answer
+}
+
+/// Whether the request expects JSON, as Laravel's `expectsJson()` reads its `Accept`,
+/// `X-Requested-With` and `X-PJAX` (P2R-724).
+fn expects_json(accept: Option<&[u8]>, requested_with: Option<&[u8]>, pjax: Option<&[u8]>) -> bool {
+    let first = accept
+        .map(|accept| accepted_first(&String::from_utf8_lossy(accept)))
+        .unwrap_or_default();
+    let ajax = requested_with == Some(b"XMLHttpRequest".as_slice());
+    // `$this->headers->get('X-PJAX') == true`: a missing, empty or `0` value is false.
+    let pjax = pjax.is_some_and(|value| !value.is_empty() && value != b"0");
+    let any_type = first.is_empty() || first == "*/*" || first == "*";
+    let wants = {
+        let lower = first.to_ascii_lowercase();
+        lower.contains("/json") || lower.contains("+json")
+    };
+    (ajax && !pjax && any_type) || wants
+}
+
+/// The first type of an `Accept` header after Symfony's `AcceptHeader` orders the types by
+/// their `q`, highest first, keeping their order on a tie.
+fn accepted_first(accept: &str) -> String {
+    let mut items: Vec<(f64, usize, String)> = accept
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .enumerate()
+        .map(|(index, item)| {
+            let mut parts = item.split(';');
+            let value = parts.next().unwrap_or_default().trim().to_owned();
+            let quality = parts
+                .filter_map(|part| part.split_once('='))
+                .find(|(name, _)| name.trim() == "q")
+                .and_then(|(_, q)| q.trim().parse::<f64>().ok())
+                .unwrap_or(1.0);
+            (quality, index, value)
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    items
+        .into_iter()
+        .next()
+        .map(|(_, _, value)| value)
+        .unwrap_or_default()
+}
+
+/// An error answer of a site app: Laravel's JSON when the request expects it, else the page
+/// of `errors::<status>` or Symfony's page (P2R-724).
+fn error(status: u16, message: &str, json: bool) -> Response {
+    if json {
+        return http::message(status, message);
+    }
+    let body = views::error_page(status).unwrap_or_else(|| {
+        let text = match status {
+            400 => "Bad Request",
+            405 => "Method Not Allowed",
+            413 => "Content Too Large",
+            _ => "Internal Server Error",
+        };
+        views::symfony_page(status, text)
+    });
+    Response {
+        status,
+        headers: vec![
+            ("Cache-Control", b"no-cache, private".to_vec()),
+            ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+        ],
+        body,
+    }
+}
+
+/// The patterns of the routes, compiled once.
+fn patterns() -> &'static [::regex::Regex] {
+    static PATTERNS: OnceLock<Vec<::regex::Regex>> = OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        routes::ROUTES
+            .iter()
+            .map(|route| ::regex::Regex::new(route.pattern).expect("php2rust checked the pattern"))
+            .collect()
+    })
+}
+
+/// The route a request takes, or the router's own answer (P2R-722).
+fn routed(
+    method: &str,
+    target: &str,
+    headers: &[(String, Vec<u8>)],
+    body: &[u8],
+    peer: &str,
+    arrived: Instant,
+    json: bool,
+) -> Response {
+    let info = http::path_info(target);
+    // Laravel matches `rtrim($pathInfo, '/') ?: '/'` after `rawurldecode`.
+    let trimmed = info.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    let decoded = http::raw_url_decode(trimmed).unwrap_or_default();
+    let matches = |index: usize| patterns()[index].is_match(&decoded);
+    let serves = |index: usize, verb: &str| routes::ROUTES[index].methods.contains(&verb);
+    let count = routes::ROUTES.len();
+    if let Some(index) = (0..count).find(|&index| serves(index, method) && matches(index)) {
+        let route = &routes::ROUTES[index];
+        if let Action::Health = route.action {
+            let elapsed = arrived.elapsed().as_secs_f64() * 1000.0;
+            return Response {
+                status: 200,
+                headers: vec![
+                    ("Cache-Control", b"no-cache, private".to_vec()),
+                    ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                ],
+                body: views::health_up(&settings().app_name, elapsed.round() as u128),
+            };
+        }
+        return std::panic::catch_unwind(|| web(route, method, target, headers, body, peer, json))
+            .unwrap_or_else(|_| error(500, "Server Error", json));
+    }
+    let path = http::shown_path(info);
+    let others: Vec<&str> = VERBS
+        .into_iter()
+        .filter(|verb| {
+            *verb != method && (0..count).any(|index| serves(index, verb) && matches(index))
+        })
+        .collect();
+    if others.is_empty() {
+        return error(404, &format!("The route {path} could not be found."), json);
+    }
+    if method == "OPTIONS" {
+        return Response {
+            status: 200,
+            headers: vec![
+                ("Allow", others.join(",").into_bytes()),
+                ("Cache-Control", b"no-cache, private".to_vec()),
+                ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+            ],
+            body: String::new(),
+        };
+    }
+    let text = format!(
+        "The {method} method is not supported for route {path}. Supported methods: {}.",
+        others.join(", ")
+    );
+    let mut answer = error(405, &text, json);
+    answer
+        .headers
+        .insert(0, ("Allow", others.join(", ").into_bytes()));
+    answer
+}
+
+/// The answer of a route of `routes/web.php` through the `web` group (P2R-723, P2R-725).
+fn web(
+    route: &Route,
+    method: &str,
+    target: &str,
+    headers: &[(String, Vec<u8>)],
+    body: &[u8],
+    peer: &str,
+    json: bool,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+    };
+    let settings = settings();
+    let cookies = request_cookies(header("Cookie").unwrap_or_default(), &settings.key);
+    let mut session = Session::start(
+        cookies
+            .iter()
+            .find(|(name, _)| *name == settings.cookie)
+            .map(|(_, value)| value.as_str()),
+    );
+    // Laravel's lottery of 2 in 100 deletes expired sessions.
+    if random_below(100) < 2 {
+        let oldest = i64::try_from(now() - LIFETIME_MINUTES * 60).unwrap_or(i64::MAX);
+        database::connection()
+            .execute(
+                "delete from \"sessions\" where \"last_activity\" <= ?",
+                [oldest],
+            )
+            .expect("a delete from the sessions table that artisan migrate made");
+    }
+    let content_type = String::from_utf8_lossy(header("Content-Type").unwrap_or_default());
+    let request = http::Request::new(method, target, &content_type, body);
+    let reading = matches!(method, "GET" | "HEAD" | "OPTIONS");
+    let same_origin = header("Sec-Fetch-Site") == Some(b"same-origin".as_slice());
+    // `tokensMatch` needs the session's token to be a string.
+    let token = session.text("_token").map(str::to_owned);
+    let matched = token.is_some() && sent_token(&request, &header, &settings.key) == token;
+    let token = token.unwrap_or_default();
+    let mut answer = if reading || same_origin || matched {
+        let mut answer = match route.action {
+            Action::Redirect(to) => redirect(to),
+            _ => Response {
+                status: 410,
+                headers: vec![
+                    ("Cache-Control", b"no-cache, private".to_vec()),
+                    ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                ],
+                body: String::new(),
+            },
+        };
+        answer.headers.push((
+            "Set-Cookie",
+            cookie_header("XSRF-TOKEN", &token, false, &settings.key),
+        ));
+        answer
+    } else {
+        error(419, "CSRF token mismatch.", json)
+    };
+    let ajax = header("X-Requested-With") == Some(b"XMLHttpRequest".as_slice());
+    let prefetch = ["X-Moz", "Purpose", "Sec-Purpose"]
+        .iter()
+        .any(|name| header(name).is_some_and(|value| value.eq_ignore_ascii_case(b"prefetch")));
+    if method == "GET" && !ajax && !prefetch {
+        let host = String::from_utf8_lossy(header("Host").unwrap_or_default()).to_ascii_lowercase();
+        session.put("_previous", "url", Value::Text(full_url(&host, target)));
+        session.put("_previous", "route", Value::Null);
+    }
+    session.save(peer, header("User-Agent").unwrap_or_default());
+    let id = session.id.clone();
+    answer.headers.push((
+        "Set-Cookie",
+        cookie_header(&settings.cookie, &id, true, &settings.key),
+    ));
+    answer
+}
+
+/// The token a request sends: its `_token` input, else `X-CSRF-TOKEN`, else the decrypted
+/// `X-XSRF-TOKEN` without its prefix, as `PreventRequestForgery` reads them; `None` when the
+/// token is not a string.
+fn sent_token<'h>(
+    request: &http::Request,
+    header: &impl Fn(&str) -> Option<&'h [u8]>,
+    key: &[u8],
+) -> Option<String> {
+    // `?:` takes the header when the input is falsy: missing, null, "", "0" or false.
+    let input = request.value("_token");
+    let falsy = match input {
+        None | Some(Input::Null) | Some(Input::Bool(false)) => true,
+        Some(Input::Text(text)) => text.is_empty() || text == "0",
+        Some(Input::Int(value)) => *value == 0,
+        Some(Input::Float(value)) => *value == 0.0,
+        Some(Input::Array(items)) => items.is_empty(),
+        Some(Input::Bool(true)) => false,
+    };
+    if !falsy {
+        return match input {
+            Some(Input::Text(text)) => Some(text.clone()),
+            _ => None,
+        };
+    }
+    if let Some(value) = header("X-CSRF-TOKEN").filter(|value| !value.is_empty() && *value != b"0")
+    {
+        return String::from_utf8(value.to_vec()).ok();
+    }
+    let xsrf = header("X-XSRF-TOKEN").filter(|value| !value.is_empty())?;
+    // `CookieValuePrefix::remove` drops the first 41 bytes; a failed decryption gives "".
+    let plain = decrypt(key, xsrf).unwrap_or_default();
+    Some(String::from_utf8_lossy(plain.get(41..).unwrap_or_default()).into_owned())
+}
+
+/// The answer of `Route::permanentRedirect` to `to` (P2R-725).
+fn redirect(to: &'static str) -> Response {
+    let shown = to
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#039;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    Response {
+        status: 301,
+        headers: vec![
+            ("Location", to.as_bytes().to_vec()),
+            ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+        ],
+        body: format!(
+            "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='{shown}'\" />\n\n        <title>Redirecting to {shown}</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"{shown}\">{shown}</a>.\n    </body>\n</html>"
+        ),
+    }
+}
+
+/// The request's full URL as `fullUrl()` writes it: `http://`, the host, the path without
+/// its trailing `/`, and the query string as Symfony normalises it.
+fn full_url(host: &str, target: &str) -> String {
+    let info = http::path_info(target);
+    let path = info.trim_end_matches('/');
+    let query = target
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query);
+    let normalized = query.map(normalized_query).unwrap_or_default();
+    if normalized.is_empty() {
+        format!("http://{host}{path}")
+    } else {
+        let question = if info == "/" { "/?" } else { "?" };
+        format!("http://{host}{path}{question}{normalized}")
+    }
+}
+
+/// Symfony's `normalizeQueryString`: each pair decoded and encoded again, sorted by its
+/// decoded key. A key that PHP would compare as a number is a known difference (P2R-60),
+/// which no route of this section reads.
+fn normalized_query(query: &str) -> String {
+    let mut parts: Vec<(String, String)> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.starts_with('='))
+        .map(|pair| {
+            let (key, value) = match pair.split_once('=') {
+                Some((key, value)) => (key, Some(value)),
+                None => (pair, None),
+            };
+            let key = url_decode(key.as_bytes());
+            let shown = match value {
+                Some(value) => format!(
+                    "{}={}",
+                    raw_url_encode(&key),
+                    raw_url_encode(&url_decode(value.as_bytes()))
+                ),
+                None => raw_url_encode(&key),
+            };
+            (String::from_utf8_lossy(&key).into_owned(), shown)
+        })
+        .collect();
+    parts.sort_by(|a, b| a.0.cmp(&b.0));
+    parts
+        .into_iter()
+        .map(|(_, shown)| shown)
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// PHP's `urldecode`: `+` as a space and `%XX` as its byte.
+fn url_decode(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let hex = |byte: u8| char::from(byte).to_digit(16);
+        match text[at] {
+            b'+' => out.push(b' '),
+            b'%' if at + 2 < text.len() => match (hex(text[at + 1]), hex(text[at + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(u8::try_from(high * 16 + low).unwrap_or_default());
+                    at += 2;
+                }
+                _ => out.push(b'%'),
+            },
+            byte => out.push(byte),
+        }
+        at += 1;
+    }
+    out
+}
+
+/// PHP's `rawurlencode`: every byte but letters, digits and `-_.~` as `%XX`.
+fn raw_url_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The request's cookies as PHP reads `$_COOKIE` (split by `;`, leading whitespace dropped,
+/// the value `urldecode`d, the first of a name kept), each decrypted and checked as
+/// `EncryptCookies` does; a cookie that fails is left out (P2R-723).
+fn request_cookies(header: &[u8], key: &[u8]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for pair in header.split(|&byte| byte == b';') {
+        let start = pair
+            .iter()
+            .position(|byte| !b" \t\r\n\x0b\x0c".contains(byte))
+            .unwrap_or(pair.len());
+        let pair = &pair[start..];
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = match pair.iter().position(|&byte| byte == b'=') {
+            Some(at) => (&pair[..at], &pair[at + 1..]),
+            None => (pair, &b""[..]),
+        };
+        let name = String::from_utf8_lossy(name).into_owned();
+        if found.iter().any(|(other, _)| *other == name) {
+            continue;
+        }
+        let value = url_decode(value);
+        let Some(plain) = decrypt(key, &value) else {
+            continue;
+        };
+        let prefix = format!("{}|", hex(&hmac_sha1(key, format!("{name}v2").as_bytes())));
+        if let Some(rest) = plain.strip_prefix(prefix.as_bytes()) {
+            found.push((name, String::from_utf8_lossy(rest).into_owned()));
+        }
+    }
+    found
+}
+
+/// A `Set-Cookie` value as Symfony's `Cookie` writes it, encrypted as `EncryptCookies` does,
+/// for the session's lifetime (P2R-723).
+fn cookie_header(name: &str, value: &str, http_only: bool, key: &[u8]) -> Vec<u8> {
+    let prefix = hex(&hmac_sha1(key, format!("{name}v2").as_bytes()));
+    let payload = encrypt(key, format!("{prefix}|{value}").as_bytes());
+    let expires = gmdate(now() + LIFETIME_MINUTES * 60);
+    let max_age = LIFETIME_MINUTES * 60;
+    let only = if http_only { "; httponly" } else { "" };
+    format!(
+        "{name}={}; expires={expires}; Max-Age={max_age}; path=/{only}; samesite=lax",
+        raw_url_encode(payload.as_bytes())
+    )
+    .into_bytes()
+}
+
+/// The time in whole seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+/// `gmdate('D, d M Y H:i:s T', $time)`.
+fn gmdate(time: u64) -> String {
+    let days = time / 86_400;
+    let seconds = time % 86_400;
+    // Howard Hinnant's civil_from_days.
+    let z = i64::try_from(days).unwrap_or_default() + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    format!(
+        "{weekday}, {day:02} {} {year} {:02}:{:02}:{:02} GMT",
+        months[(month - 1) as usize],
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// A number below `bound` from the system's random source.
+fn random_below(bound: u32) -> u32 {
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).expect("the system gives random bytes");
+    u32::from_le_bytes(bytes) % bound
+}
+
+/// `Str::random($length)`: ASCII letters and digits from random bytes.
+fn random_text(length: usize) -> String {
+    let mut out = String::new();
+    while out.len() < length {
+        let size = length - out.len();
+        let mut bytes = vec![0u8; size.div_ceil(3) * 3];
+        getrandom::fill(&mut bytes).expect("the system gives random bytes");
+        let text: String = STANDARD
+            .encode(&bytes)
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(size)
+            .collect();
+        out.push_str(&text);
+    }
+    out
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac =
+        <Hmac<sha2::Sha256>>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = <Hmac<sha1::Sha1>>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Laravel's `Encrypter::encrypt($plain, false)` under AES-256-CBC: the base64 of
+/// `{"iv":..,"value":..,"mac":..,"tag":""}` with slashes unescaped.
+fn encrypt(key: &[u8], plain: &[u8]) -> String {
+    let mut iv = [0u8; 16];
+    getrandom::fill(&mut iv).expect("the system gives random bytes");
+    let cipher = <cbc::Encryptor<aes::Aes256>>::new_from_slices(key, &iv)
+        .expect("a 32-byte key and a 16-byte IV");
+    let value = STANDARD.encode(cipher.encrypt_padded_vec_mut::<Pkcs7>(plain));
+    let iv = STANDARD.encode(iv);
+    let mac = hex(&hmac_sha256(key, format!("{iv}{value}").as_bytes()));
+    STANDARD.encode(format!(
+        "{{\"iv\":\"{iv}\",\"value\":\"{value}\",\"mac\":\"{mac}\",\"tag\":\"\"}}"
+    ))
+}
+
+/// Laravel's `Encrypter::decrypt($payload, false)`: `None` where it throws.
+fn decrypt(key: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
+    let json = String::from_utf8(php_base64_decode(payload, false)?).ok()?;
+    let Some(Input::Array(fields)) = http::decode_json(&json) else {
+        return None;
+    };
+    let field = |name: &str| {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
+    };
+    let text = |name: &str| match field(name) {
+        Some(Input::Text(text)) => Some(text.clone()),
+        _ => None,
+    };
+    let (iv, value, mac) = (text("iv")?, text("value")?, text("mac")?);
+    // A `tag` other than a string, or one that is not empty, is refused for CBC.
+    match field("tag") {
+        None | Some(Input::Null) => {}
+        Some(Input::Text(tag)) if tag.is_empty() => {}
+        _ => return None,
+    }
+    if php_base64_decode(iv.as_bytes(), true)?.len() != 16 {
+        return None;
+    }
+    if hex(&hmac_sha256(key, format!("{iv}{value}").as_bytes())) != mac {
+        return None;
+    }
+    let iv = php_base64_decode(iv.as_bytes(), false)?;
+    let sealed = php_base64_decode(value.as_bytes(), false)?;
+    let cipher = <cbc::Decryptor<aes::Aes256>>::new_from_slices(key, &iv).ok()?;
+    cipher.decrypt_padded_vec_mut::<Pkcs7>(&sealed).ok()
+}
+
+/// PHP's `base64_decode`: in `strict` mode a byte outside the alphabet, other than
+/// whitespace, or wrong padding fails; otherwise such bytes are skipped.
+fn php_base64_decode(text: &[u8], strict: bool) -> Option<Vec<u8>> {
+    let value = |byte: u8| match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    let (mut index, mut padding, mut pending) = (0usize, 0usize, 0u8);
+    for &byte in text {
+        if byte == b'=' {
+            padding += 1;
+            continue;
+        }
+        let Some(bits) = value(byte) else {
+            if strict && !b" \t\r\n".contains(&byte) {
+                return None;
+            }
+            continue;
+        };
+        if strict && padding > 0 {
+            return None;
+        }
+        match index % 4 {
+            0 => pending = bits << 2,
+            1 => {
+                out.push(pending | bits >> 4);
+                pending = (bits & 0x0f) << 4;
+            }
+            2 => {
+                out.push(pending | bits >> 2);
+                pending = (bits & 0x03) << 6;
+            }
+            _ => out.push(pending | bits),
+        }
+        index += 1;
+    }
+    if strict && (index % 4 == 1 || (padding > 0 && (padding > 2 || (index + padding) % 4 != 0))) {
+        return None;
+    }
+    Some(out)
+}
+
+/// A value of a session attribute, as PHP's `serialize` writes it.
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    Array(Vec<(Key, Value)>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Key {
+    Int(i64),
+    Text(String),
+}
+
+/// The session of a request in the database driver (P2R-723).
+struct Session {
+    id: String,
+    attributes: Vec<(String, Value)>,
+    /// Whether a row of this id was read, so saving it updates the row.
+    exists: bool,
+}
+
+impl Session {
+    /// The session whose id the session cookie gives, or a new one, with a `_token`.
+    fn start(cookie: Option<&str>) -> Session {
+        let valid = cookie
+            .filter(|id| id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+        let mut session = Session {
+            id: valid.map_or_else(|| random_text(40), str::to_owned),
+            attributes: Vec::new(),
+            exists: false,
+        };
+        if valid.is_some() {
+            let row: Option<(Option<String>, Option<i64>)> = database::connection()
+                .query_row(
+                    "select * from \"sessions\" where \"id\" = ? limit 1",
+                    [&session.id],
+                    |row| Ok((row.get("payload")?, row.get("last_activity")?)),
+                )
+                .ok();
+            if let Some((payload, last_activity)) = row {
+                session.exists = true;
+                let oldest = now().saturating_sub(LIFETIME_MINUTES * 60);
+                let expired = last_activity
+                    .is_some_and(|last| last < i64::try_from(oldest).unwrap_or(i64::MAX));
+                if !expired {
+                    let bytes = payload
+                        .map(|payload| {
+                            php_base64_decode(payload.as_bytes(), false).unwrap_or_default()
+                        })
+                        .unwrap_or_default();
+                    if let Some(Value::Array(items)) = unserialize(&bytes) {
+                        for (key, value) in items {
+                            let key = match key {
+                                Key::Int(number) => number.to_string(),
+                                Key::Text(text) => text,
+                            };
+                            session.attributes.push((key, value));
+                        }
+                    }
+                }
+            }
+        }
+        // `has('_token')` is false for a missing or null value, and `regenerateToken` puts a
+        // new one in its place.
+        let token = Value::Text(random_text(40));
+        match session
+            .attributes
+            .iter_mut()
+            .find(|(key, _)| key == "_token")
+        {
+            Some((_, value @ Value::Null)) => *value = token,
+            Some(_) => {}
+            None => session.attributes.push(("_token".to_owned(), token)),
+        }
+        session
+    }
+
+    fn text(&self, key: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(other, _)| other == key)
+            .and_then(|(_, value)| match value {
+                Value::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+    }
+
+    /// `$session->put('<outer>.<inner>', $value)`.
+    fn put(&mut self, outer: &str, inner: &str, value: Value) {
+        let entry = match self.attributes.iter().position(|(key, _)| key == outer) {
+            Some(at) => &mut self.attributes[at].1,
+            None => {
+                self.attributes
+                    .push((outer.to_owned(), Value::Array(Vec::new())));
+                &mut self.attributes.last_mut().expect("just pushed").1
+            }
+        };
+        if !matches!(entry, Value::Array(_)) {
+            *entry = Value::Array(Vec::new());
+        }
+        if let Value::Array(items) = entry {
+            let key = Key::Text(inner.to_owned());
+            match items.iter_mut().find(|(other, _)| *other == key) {
+                Some(item) => item.1 = value,
+                None => items.push((key, value)),
+            }
+        }
+    }
+
+    /// Ages the flash data and writes the row, as `Store::save` and the database handler do.
+    fn save(&mut self, peer: &str, user_agent: &[u8]) {
+        let old: Vec<String> = match self.attributes.iter().find(|(key, _)| key == "_flash") {
+            Some((_, Value::Array(flash))) => match flash
+                .iter()
+                .find(|(key, _)| *key == Key::Text("old".to_owned()))
+            {
+                Some((_, Value::Array(items))) => items
+                    .iter()
+                    .filter_map(|(_, value)| match value {
+                        Value::Text(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        self.attributes.retain(|(key, _)| !old.contains(key));
+        let new = match self.attributes.iter().find(|(key, _)| key == "_flash") {
+            Some((_, Value::Array(flash))) => flash
+                .iter()
+                .find(|(key, _)| *key == Key::Text("new".to_owned()))
+                .map_or(Value::Array(Vec::new()), |(_, value)| value.clone()),
+            _ => Value::Array(Vec::new()),
+        };
+        self.put("_flash", "old", new);
+        self.put("_flash", "new", Value::Array(Vec::new()));
+        let payload = STANDARD.encode(serialize(&Value::Array(
+            self.attributes
+                .iter()
+                .map(|(key, value)| (Key::Text(key.clone()), value.clone()))
+                .collect(),
+        )));
+        let agent: Vec<u8> = user_agent.iter().copied().take(500).collect();
+        let agent = String::from_utf8_lossy(&agent).into_owned();
+        let time = i64::try_from(now()).unwrap_or(i64::MAX);
+        let connection = database::connection();
+        let parameters =
+            ::rusqlite::params![payload, time, Option::<i64>::None, peer, agent, self.id];
+        let sql = if self.exists {
+            "update \"sessions\" set \"payload\" = ?1, \"last_activity\" = ?2, \"user_id\" = ?3, \"ip_address\" = ?4, \"user_agent\" = ?5 where \"id\" = ?6"
+        } else {
+            "insert into \"sessions\" (\"payload\", \"last_activity\", \"user_id\", \"ip_address\", \"user_agent\", \"id\") values (?1, ?2, ?3, ?4, ?5, ?6)"
+        };
+        connection
+            .execute(sql, parameters)
+            .expect("a write to the sessions table that artisan migrate made");
+    }
+}
+
+/// PHP's `serialize` of a value of a session.
+fn serialize(value: &Value) -> String {
+    match value {
+        Value::Null => "N;".to_owned(),
+        Value::Bool(flag) => format!("b:{};", u8::from(*flag)),
+        Value::Int(number) => format!("i:{number};"),
+        Value::Text(text) => format!("s:{}:\"{text}\";", text.len()),
+        Value::Array(items) => {
+            let inner: String = items
+                .iter()
+                .map(|(key, value)| {
+                    let key = match key {
+                        Key::Int(number) => format!("i:{number};"),
+                        Key::Text(text) => format!("s:{}:\"{text}\";", text.len()),
+                    };
+                    format!("{key}{}", serialize(value))
+                })
+                .collect();
+            format!("a:{}:{{{inner}}}", items.len())
+        }
+    }
+}
+
+/// PHP's `unserialize` of the values `serialize` writes for a session; `None` for any other
+/// text, as `@unserialize` gives `false` and Laravel then keeps no attributes.
+fn unserialize(bytes: &[u8]) -> Option<Value> {
+    let mut at = 0;
+    let value = unserialized(bytes, &mut at)?;
+    Some(value)
+}
+
+fn unserialized(bytes: &[u8], at: &mut usize) -> Option<Value> {
+    let rest = bytes.get(*at..)?;
+    let until = |stop: u8, from: usize| -> Option<(usize, &[u8])> {
+        let end = bytes.get(from..)?.iter().position(|&byte| byte == stop)? + from;
+        Some((end, &bytes[from..end]))
+    };
+    let number = |text: &[u8]| std::str::from_utf8(text).ok()?.parse::<i64>().ok();
+    match rest.first()? {
+        b'N' if rest.starts_with(b"N;") => {
+            *at += 2;
+            Some(Value::Null)
+        }
+        b'b' if rest.starts_with(b"b:") => {
+            let (end, digits) = until(b';', *at + 2)?;
+            *at = end + 1;
+            match digits {
+                b"0" => Some(Value::Bool(false)),
+                b"1" => Some(Value::Bool(true)),
+                _ => None,
+            }
+        }
+        b'i' if rest.starts_with(b"i:") => {
+            let (end, digits) = until(b';', *at + 2)?;
+            *at = end + 1;
+            number(digits).map(Value::Int)
+        }
+        b's' if rest.starts_with(b"s:") => {
+            let (end, digits) = until(b':', *at + 2)?;
+            let length = usize::try_from(number(digits)?).ok()?;
+            let start = end + 2;
+            let text = bytes.get(start..start + length)?;
+            if bytes.get(end + 1) != Some(&b'"')
+                || bytes.get(start + length..start + length + 2) != Some(b"\";")
+            {
+                return None;
+            }
+            *at = start + length + 2;
+            Some(Value::Text(String::from_utf8(text.to_vec()).ok()?))
+        }
+        b'a' if rest.starts_with(b"a:") => {
+            let (end, digits) = until(b':', *at + 2)?;
+            let count = usize::try_from(number(digits)?).ok()?;
+            if bytes.get(end + 1) != Some(&b'{') {
+                return None;
+            }
+            *at = end + 2;
+            let mut items = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                let key = match unserialized(bytes, at)? {
+                    Value::Int(number) => Key::Int(number),
+                    Value::Text(text) => Key::Text(text),
+                    _ => return None,
+                };
+                let value = unserialized(bytes, at)?;
+                items.push((key, value));
+            }
+            if bytes.get(*at) != Some(&b'}') {
+                return None;
+            }
+            *at += 1;
+            Some(Value::Array(items))
+        }
+        _ => None,
+    }
+}

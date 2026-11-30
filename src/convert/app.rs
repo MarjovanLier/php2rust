@@ -95,6 +95,59 @@ const HTTP: &str = include_str!("app_http.rs");
 /// The binary `app` of an app's crate, the server of P2R-712.
 const SERVER: &str = include_str!("app_main.rs");
 
+/// The module `web` of a site app's crate (P2R-722 to P2R-726).
+const WEB: &str = include_str!("app_web.rs");
+
+/// The binary `app` of a site app's crate (P2R-712, P2R-723).
+const SITE_SERVER: &str = include_str!("app_site_main.rs");
+
+/// The crate of a site app: its converted modules (or a `lib.rs` of its own when `app/`
+/// holds no code), the module `php2rust` with `config`, `database`, `http`, `routes`, `views`
+/// and `web`, and the server; `None` when a namespace of the app gives `php2rust`.
+pub fn site_crate(
+    files: Vec<(String, String)>,
+    routes: &str,
+    config: &str,
+    views: &str,
+) -> Option<Vec<(String, String)>> {
+    let header = super::HEADER;
+    let mut files = if files.is_empty() {
+        vec![("lib.rs".to_owned(), format!("{header}\n"))]
+    } else {
+        files
+    };
+    if files
+        .iter()
+        .any(|(path, _)| path == "php2rust.rs" || path.starts_with("php2rust/"))
+    {
+        return None;
+    }
+    for (path, text) in &mut files {
+        if path == "lib.rs" {
+            text.push_str("\npub mod php2rust;\n");
+        }
+    }
+    files.push((
+        "php2rust.rs".to_owned(),
+        format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\npub mod http;\npub mod routes;\npub mod views;\npub mod web;\n"),
+    ));
+    for (name, text) in [
+        ("config", config),
+        ("database", DATABASE),
+        ("http", HTTP),
+        ("routes", routes),
+        ("views", views),
+        ("web", WEB),
+    ] {
+        files.push((format!("php2rust/{name}.rs"), format!("{header}\n\n{text}")));
+    }
+    files.push((
+        "php2rust/main.rs".to_owned(),
+        format!("{header}\n\n{SITE_SERVER}"),
+    ));
+    Some(files)
+}
+
 /// The file `php2rust/main.rs` of an app's crate, which no module of the app can take,
 /// because `with_modules` refuses an app whose namespaces give `php2rust` (P2R-712).
 pub fn server() -> (String, String) {
@@ -233,6 +286,7 @@ pub fn route_table(file: ReadFile) -> Result<RouteTable, String> {
         marks: Vec::new(),
         classes: Vec::new(),
         values: Vec::new(),
+        site: None,
     };
     match routes(&mut cursor) {
         Ok(routes) => {
@@ -357,6 +411,281 @@ fn routes(cursor: &mut Cursor<'_>) -> Result<Vec<(String, String, String, String
     Ok(found)
 }
 
+/// The module `routes` of a site app from `routes/web.php` in the form of P2R-721, with the
+/// health route first when `health` is set (P2R-726); or its problem line.
+pub fn web_table(file: ReadFile, health: bool) -> Result<String, String> {
+    let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
+    let tokens = tokens(&parsed);
+    let mut cursor = Cursor {
+        tokens: &tokens,
+        at: 0,
+        marks: Vec::new(),
+        classes: Vec::new(),
+        values: Vec::new(),
+        site: None,
+    };
+    let mut entries = Vec::new();
+    if health {
+        entries.push(web_entry(
+            &["GET", "HEAD"],
+            "(?s)^/up$",
+            "Action::Health".to_owned(),
+        ));
+    }
+    match web_routes(&mut cursor, health) {
+        Ok(routes) => {
+            for (methods, pattern, action) in routes {
+                entries.push(web_entry(methods, &pattern, action));
+            }
+            Ok(format!(
+                "//! The routes of routes/web.php in their order, after the health route of\n//! bootstrap/app.php (P2R-721, P2R-726).\n\nuse crate::php2rust::web::{{Action, Route}};\n\n/// Each route's methods, the pattern Laravel compiles from its path, and its answer.\npub const ROUTES: [Route; {}] = [\n{}\n];\n",
+                entries.len(),
+                entries.join("\n")
+            ))
+        }
+        Err(at) => {
+            let (start, end) = tokens
+                .get(at)
+                .map_or((parsed.size, parsed.size), |token| (token.start, token.end));
+            let problem = Problem {
+                file: parsed.id,
+                start,
+                end,
+                origin: Origin::Tool,
+                message: "this is outside the form of routes/web.php that the tool reads (P2R-721)"
+                    .to_owned(),
+            };
+            Err(problem::render_files(
+                &[(file.shown.as_str(), &parsed)],
+                vec![problem],
+            ))
+        }
+    }
+}
+
+/// One entry of a site app's `ROUTES`.
+fn web_entry(methods: &[&str], pattern: &str, action: String) -> String {
+    let methods: Vec<String> = methods
+        .iter()
+        .map(|method| printer::quote(method))
+        .collect();
+    format!(
+        "    Route {{\n        methods: &[{}],\n        pattern: {},\n        action: {action},\n    }},",
+        methods.join(", "),
+        printer::quote(pattern)
+    )
+}
+
+/// A route of `routes/web.php`: its methods, the pattern Laravel's router matches the
+/// decoded path against, and the Rust of its action.
+type WebRoute = (&'static [&'static str], String, String);
+
+/// The statements of `routes/web.php`.
+fn web_routes(cursor: &mut Cursor<'_>, health: bool) -> Result<Vec<WebRoute>, usize> {
+    const ANY: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+    const GET: [&str; 2] = ["GET", "HEAD"];
+    let uses = cursor.preamble(true)?;
+    let mut found: Vec<WebRoute> = Vec::new();
+    // The path of each route of `found`, without its leading and trailing `/`.
+    let mut keys: Vec<String> = Vec::new();
+    while cursor.peek().is_some() {
+        let at = cursor.at;
+        if cursor.class(&uses)? != "illuminate\\support\\facades\\route" {
+            return Err(at);
+        }
+        cursor.expect("::")?;
+        let redirect = if cursor.eat("permanentRedirect") {
+            true
+        } else if cursor.eat("get") {
+            false
+        } else {
+            return Err(cursor.at);
+        };
+        cursor.expect("(")?;
+        let path_at = cursor.at;
+        let path = single_quoted(cursor)?;
+        let segments: Vec<&str> = path
+            .trim_matches('/')
+            .split('/')
+            .filter(|segment| !segment.is_empty() || path.trim_matches('/').is_empty())
+            .collect();
+        let parameter = route_parameter;
+        let literal = |segment: &str| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        };
+        let root = path.trim_matches('/').is_empty();
+        let count = segments.len();
+        for (index, segment) in segments.iter().enumerate() {
+            let in_form = match parameter(segment) {
+                // An optional parameter only as the last segment, after another.
+                Some((_, true)) => index + 1 == count && index > 0,
+                Some((_, false)) => true,
+                None => root || literal(segment),
+            };
+            if !in_form {
+                return Err(path_at);
+            }
+        }
+        cursor.expect(",")?;
+        let action = if redirect {
+            let to_at = cursor.at;
+            let to = single_quoted(cursor)?;
+            let to_segments: Vec<&str> = to.strip_prefix('/').unwrap_or("x").split('/').collect();
+            let in_form = to == "/"
+                || (to.starts_with('/')
+                    && !to.ends_with('/')
+                    && to_segments.iter().all(|s| literal(s)));
+            if !in_form {
+                return Err(to_at);
+            }
+            format!("Action::Redirect({})", printer::quote(&to))
+        } else {
+            cursor.eat("static");
+            if cursor.eat("fn") {
+                cursor.expect_all("( ) =>")?;
+                gone(cursor)?;
+            } else {
+                cursor.expect_all("function ( ) { return")?;
+                gone(cursor)?;
+                cursor.expect_all("; }")?;
+            }
+            "Action::Gone".to_owned()
+        };
+        cursor.close(")")?;
+        // `->where('<name>', '.*')` on the last parameter lets it match `/` too.
+        let mut open = None;
+        if cursor.eat("->") {
+            cursor.expect_all("where (")?;
+            let name_at = cursor.at;
+            let name = single_quoted(cursor)?;
+            let last = segments.iter().rev().find_map(|segment| parameter(segment));
+            if redirect || last.map(|(last, _)| last) != Some(name.as_str()) {
+                return Err(name_at);
+            }
+            cursor.expect(",")?;
+            let pattern_at = cursor.at;
+            if single_quoted(cursor)? != ".*" {
+                return Err(pattern_at);
+            }
+            cursor.close(")")?;
+            open = Some(name);
+        }
+        cursor.expect(";")?;
+        let methods: &'static [&'static str] = if redirect { &ANY } else { &GET };
+        let shown = segments.join("/");
+        if health && shown == "up" {
+            return Err(path_at);
+        }
+        // Laravel keys its routes by method and path: the same methods and path replace an
+        // earlier route in its place, and a partial overlap would split it, which stops.
+        let earlier = keys.iter().position(|key| *key == shown);
+        if earlier.is_some_and(|index| found[index].0 != methods) {
+            return Err(path_at);
+        }
+        // The regex that Symfony's `RouteCompiler` writes for the path, which matches the
+        // `rawurldecode` of the path without its trailing `/` (P2R-722).
+        let mut pattern = String::from("(?s)^");
+        if root {
+            pattern.push('/');
+        }
+        for segment in &segments {
+            match parameter(segment) {
+                Some((name, optional)) => {
+                    let requirement = if open.as_deref() == Some(name) {
+                        ".*"
+                    } else {
+                        "[^/]+"
+                    };
+                    if optional {
+                        pattern.push_str(&format!("(?:/{requirement})?"));
+                    } else {
+                        pattern.push_str(&format!("/{requirement}"));
+                    }
+                }
+                None if !root => pattern.push_str(&format!("/{}", regex::escape(segment))),
+                None => {}
+            }
+        }
+        pattern.push('$');
+        match earlier {
+            Some(index) => found[index] = (methods, pattern, action),
+            None => {
+                keys.push(shown);
+                found.push((methods, pattern, action));
+            }
+        }
+    }
+    if found.is_empty() {
+        return Err(cursor.at);
+    }
+    Ok(found)
+}
+
+/// The name of the parameter `{<name>}` or `{<name>?}` that `segment` is, and whether it is
+/// optional.
+fn route_parameter(segment: &str) -> Option<(&str, bool)> {
+    segment
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+        .map(|name| {
+            name.strip_suffix('?')
+                .map_or((name, false), |name| (name, true))
+        })
+        .filter(|(name, _)| {
+            !name.is_empty()
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+/// `routes/console.php` of a site app in the form of P2R-720, which is read only when
+/// `bootstrap/app.php` names it; the problem line, or nothing.
+pub fn read_console(file: ReadFile, site: Site) -> String {
+    if !site.commands {
+        return format!(
+            "{}:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n",
+            file.shown
+        );
+    }
+    let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
+    let tokens = tokens(&parsed);
+    let mut cursor = Cursor {
+        tokens: &tokens,
+        at: 0,
+        marks: Vec::new(),
+        classes: Vec::new(),
+        values: Vec::new(),
+        site: Some(site),
+    };
+    match console(&mut cursor) {
+        Ok(()) => String::new(),
+        Err(at) => {
+            let (start, end) = tokens
+                .get(at)
+                .map_or((parsed.size, parsed.size), |token| (token.start, token.end));
+            let problem = Problem {
+                file: parsed.id,
+                start,
+                end,
+                origin: Origin::Tool,
+                message:
+                    "this is outside the form of routes/console.php that the tool reads (P2R-720)"
+                        .to_owned(),
+            };
+            problem::render_files(&[(file.shown.as_str(), &parsed)], vec![problem])
+        }
+    }
+}
+
+/// `response('', 410)`, the answer of a closure route of P2R-721.
+fn gone(cursor: &mut Cursor<'_>) -> Result<(), usize> {
+    cursor.expect_all("response ( '' , 410")?;
+    cursor.close(")")
+}
+
 /// The `Cargo.toml` of an app's crate, naming each crate its Rust files use at the
 /// version the tests build (P2R-705).
 pub fn cargo_toml(files: &[(String, String)]) -> String {
@@ -383,6 +712,23 @@ pub fn cargo_toml(files: &[(String, String)]) -> String {
     if names("fancy_regex") {
         dependencies.push("fancy-regex = \"=0.20.2\"".to_owned());
     }
+    // The cookies of a site app: Laravel's `Encrypter` and the random ids (P2R-723).
+    for (crate_name, line) in [
+        ("aes", "aes = \"=0.8.4\""),
+        ("base64", "base64 = \"=0.22.1\""),
+        (
+            "cbc",
+            "cbc = { version = \"=0.1.2\", features = [\"alloc\", \"block-padding\"] }",
+        ),
+        ("getrandom", "getrandom = \"=0.3.4\""),
+        ("hmac", "hmac = \"=0.12.1\""),
+        ("sha1", "sha1 = \"=0.10.7\""),
+        ("sha2", "sha2 = \"=0.10.9\""),
+    ] {
+        if names(crate_name) {
+            dependencies.push(line.to_owned());
+        }
+    }
     format!(
         "# Generated by php2rust (P2R-705).\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n[lib]\npath = \"lib.rs\"\n\n[[bin]]\nname = \"app\"\npath = \"php2rust/main.rs\"\n\n[dependencies]\n{}\n\n[workspace]\n",
         dependencies.join("\n")
@@ -406,6 +752,8 @@ pub struct Read {
     pub middleware: Vec<(String, String)>,
     /// Each entry of the config files, by `<file>.<key>` (P2R-716).
     pub config: Vec<(String, ConfigValue)>,
+    /// What `bootstrap/app.php` gives a site app, `None` for an API app (P2R-720).
+    pub site: Option<Site>,
 }
 
 /// What the converter takes from the files of an app that it reads: the routes (P2R-711),
@@ -422,6 +770,8 @@ pub fn read(files: Vec<ReadFile>) -> Read {
     let mut text = String::new();
     let mut middleware = Vec::new();
     let mut entries = Vec::new();
+    // `bootstrap/app.php` comes first in path order and says whether the app is a site.
+    let mut site = None;
     for file in files {
         let config_name = file
             .name
@@ -450,8 +800,11 @@ pub fn read(files: Vec<ReadFile>) -> Read {
             marks: Vec::new(),
             classes: Vec::new(),
             values: Vec::new(),
+            site,
         };
-        if let Err(at) = reader(&mut cursor) {
+        let read = reader(&mut cursor);
+        site = cursor.site;
+        if let Err(at) = read {
             let (start, end) = tokens
                 .get(at)
                 .map_or((parsed.size, parsed.size), |token| (token.start, token.end));
@@ -490,6 +843,7 @@ pub fn read(files: Vec<ReadFile>) -> Read {
         problems: text,
         middleware,
         config: entries,
+        site,
     }
 }
 
@@ -532,6 +886,15 @@ struct Cursor<'t> {
     classes: Vec<String>,
     /// Each entry of a config file, by its key (P2R-716).
     values: Vec<(String, ConfigValue)>,
+    /// What `bootstrap/app.php` gives a site app (P2R-720).
+    site: Option<Site>,
+}
+
+/// What the `withRouting` of a site app's `bootstrap/app.php` names (P2R-720).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Site {
+    pub commands: bool,
+    pub health: bool,
 }
 
 impl Cursor<'_> {
@@ -641,7 +1004,11 @@ fn bootstrap(cursor: &mut Cursor<'_>) -> Result<(), usize> {
     named(cursor, "illuminate\\foundation\\application")?;
     cursor.expect_all(":: configure ( basePath : dirname ( __DIR__ )")?;
     cursor.close(")")?;
-    cursor.expect_all("-> withRouting ( api : __DIR__ . '/../routes/api.php'")?;
+    cursor.expect_all("-> withRouting (")?;
+    if cursor.peek() == Some("web") {
+        return site_bootstrap(cursor, &uses);
+    }
+    cursor.expect_all("api : __DIR__ . '/../routes/api.php'")?;
     cursor.close(")")?;
     cursor.expect("->")?;
     if cursor.eat("withMiddleware") {
@@ -679,6 +1046,75 @@ fn bootstrap(cursor: &mut Cursor<'_>) -> Result<(), usize> {
     cursor.end()
 }
 
+/// The rest of a site app's `bootstrap/app.php` after `->withRouting(`, in the form of
+/// P2R-720.
+fn site_bootstrap(cursor: &mut Cursor<'_>, uses: &HashMap<String, String>) -> Result<(), usize> {
+    // `web:` makes the app a site, also when a later token is out of form, so its other
+    // files are read as a site's.
+    let mut site = Site::default();
+    cursor.site = Some(site);
+    cursor.expect_all("web : __DIR__ . '/../routes/web.php'")?;
+    if cursor.eat(",") && cursor.eat("commands") {
+        cursor.expect_all(": __DIR__ . '/../routes/console.php'")?;
+        site.commands = true;
+        cursor.site = Some(site);
+        cursor.eat(",");
+    }
+    if cursor.eat("health") {
+        cursor.expect_all(": '/up'")?;
+        site.health = true;
+        cursor.site = Some(site);
+    }
+    cursor.close(")")?;
+    for (method, class) in [
+        (
+            "withMiddleware",
+            "illuminate\\foundation\\configuration\\middleware",
+        ),
+        (
+            "withExceptions",
+            "illuminate\\foundation\\configuration\\exceptions",
+        ),
+    ] {
+        cursor.expect_all(&format!("-> {method} ("))?;
+        cursor.eat("static");
+        cursor.expect_all("function (")?;
+        let at = cursor.at;
+        if cursor.class(uses)? != class {
+            return Err(at);
+        }
+        cursor.variable()?;
+        cursor.expect_all(") : void { }")?;
+        cursor.close(")")?;
+    }
+    cursor.expect_all("-> create ( ) ;")?;
+    cursor.site = Some(site);
+    cursor.end()
+}
+
+/// `routes/console.php` in the form of P2R-720.
+fn console(cursor: &mut Cursor<'_>) -> Result<(), usize> {
+    let uses = cursor.preamble(true)?;
+    let named = |cursor: &mut Cursor<'_>, full: &str| {
+        let at = cursor.at;
+        if cursor.class(&uses)? == full {
+            Ok(())
+        } else {
+            Err(at)
+        }
+    };
+    named(cursor, "illuminate\\support\\facades\\artisan")?;
+    cursor.expect_all(":: command ( 'inspire' , function ( ) { $this -> comment (")?;
+    named(cursor, "illuminate\\foundation\\inspiring")?;
+    cursor.expect_all(":: quote ( ) ) ; } ) -> purpose (")?;
+    let at = cursor.at;
+    if single_quoted(cursor)? != "Display an inspiring quote" {
+        return Err(at);
+    }
+    cursor.expect_all(") ;")?;
+    cursor.end()
+}
+
 /// The variable `name` again, which PHP compares by its exact letters.
 fn expect_variable(cursor: &mut Cursor<'_>, name: &str) -> Result<(), usize> {
     let at = cursor.at;
@@ -694,7 +1130,16 @@ fn index(cursor: &mut Cursor<'_>) -> Result<(), usize> {
     let uses = cursor.preamble(true)?;
     cursor.expect_all("define ( 'LARAVEL_START' , microtime ( true )")?;
     cursor.close(")")?;
-    cursor.expect_all("; require __DIR__ . '/../vendor/autoload.php' ;")?;
+    cursor.expect(";")?;
+    // A site app may check for maintenance mode first (P2R-720).
+    if cursor.site.is_some() && cursor.eat("if") {
+        cursor.expect_all("( file_exists (")?;
+        let maintenance = cursor.variable()?;
+        cursor.expect_all("= __DIR__ . '/../storage/framework/maintenance.php' ) ) { require")?;
+        expect_variable(cursor, &maintenance)?;
+        cursor.expect_all("; }")?;
+    }
+    cursor.expect_all("require __DIR__ . '/../vendor/autoload.php' ;")?;
     let app = cursor.variable()?;
     cursor.expect_all("= require_once __DIR__ . '/../bootstrap/app.php' ;")?;
     expect_variable(cursor, &app)?;

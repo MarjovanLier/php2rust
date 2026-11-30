@@ -200,7 +200,10 @@ fn written_crate(
             if files.iter().any(|(path, _)| path == "php2rust/database.rs") {
                 let cargo = convert::app::cargo_toml(&files);
                 files.push(("Cargo.toml".to_owned(), cargo));
-                files.push(convert::app::server());
+                // A site app's crate brings its own server (P2R-723).
+                if !files.iter().any(|(path, _)| path == "php2rust/main.rs") {
+                    files.push(convert::app::server());
+                }
             }
             match write_crate(output, &files) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -262,6 +265,8 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             .cmp(b.as_os_str().as_encoded_bytes())
     });
     let (mut converted, mut read, mut stray) = (Vec::new(), Vec::new(), Vec::new());
+    // The route files of a site app, which an API app does not read (P2R-720).
+    let mut site_paths = Vec::new();
     for path in relative {
         let parts: Vec<String> = path
             .components()
@@ -274,6 +279,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             | ["public", "index.php"]
             | ["config", _]
             | ["routes", "api.php"] => read.push(path),
+            ["routes", "web.php" | "console.php"] => site_paths.push(path),
             ["app", ..] => converted.push(path),
             _ => stray.push(path),
         }
@@ -291,7 +297,34 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         })
         .partition(|file| file.name == "routes/api.php");
     let read = convert::app::read(read);
+    if let Some(site) = read.site {
+        let site_files = match read_inputs(input, &shown, &site_paths) {
+            Ok(files) => files,
+            Err(reason) => return invalid(reason),
+        };
+        let app = SiteApp {
+            shown: &shown,
+            input,
+            output: &output,
+            site,
+            read: &read,
+            routes,
+            site_files,
+            converted: &converted,
+            stray: &stray,
+            included,
+            migrations,
+            targets,
+        };
+        return convert_site(app);
+    }
     let mut problems = read.problems.clone();
+    stray.extend(site_paths);
+    stray.sort_by(|a, b| {
+        a.as_os_str()
+            .as_encoded_bytes()
+            .cmp(b.as_os_str().as_encoded_bytes())
+    });
     let table = match routes.into_iter().next() {
         Some(file) => match convert::app::route_table(file) {
             Ok(table) => Some(table),
@@ -381,6 +414,165 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             ExitCode::from(1)
         }
         Ok(_) => ExitCode::from(1),
+    }
+}
+
+/// What `convert_app` knows of a site app when `bootstrap/app.php` gives `web:` (P2R-720).
+struct SiteApp<'a> {
+    shown: &'a str,
+    input: &'a Path,
+    output: &'a Path,
+    site: convert::app::Site,
+    read: &'a convert::app::Read,
+    /// `routes/api.php`, which a site app does not read.
+    routes: Vec<convert::app::ReadFile>,
+    /// `routes/web.php` and `routes/console.php`.
+    site_files: Vec<convert::Input>,
+    converted: &'a [PathBuf],
+    stray: &'a [PathBuf],
+    included: Vec<convert::Included>,
+    migrations: Option<Vec<convert::Migration>>,
+    targets: &'a [mago_php_version::PHPVersion],
+}
+
+/// Converts a site app whole (P2R-720 to P2R-727): its read files, `routes/web.php`, the
+/// views of Laravel it answers with, and `app/` when it holds code.
+fn convert_site(app: SiteApp<'_>) -> ExitCode {
+    let shown = app.shown;
+    let mut problems = app.read.problems.clone();
+    let below = |name: &str| {
+        if shown.ends_with('/') {
+            format!("{shown}{name}")
+        } else {
+            format!("{shown}/{name}")
+        }
+    };
+    let mut routes_text = None;
+    let mut web_seen = false;
+    for file in app.site_files {
+        let file = convert::app::ReadFile {
+            shown: file.shown,
+            name: file.name,
+            source: file.source,
+        };
+        if file.name == "routes/console.php" {
+            problems.push_str(&convert::app::read_console(file, app.site));
+            continue;
+        }
+        web_seen = true;
+        match convert::app::web_table(file, app.site.health) {
+            Ok(text) => routes_text = Some(text),
+            Err(lines) => problems.push_str(&lines),
+        }
+    }
+    if !web_seen {
+        problems.push_str(&format!(
+            "{shown}: the app holds no routes/web.php, which bootstrap/app.php names (P2R-721)\n"
+        ));
+    }
+    if app.site.commands && !app.input.join("routes/console.php").is_file() {
+        problems.push_str(&format!(
+            "{shown}: the app holds no routes/console.php, which bootstrap/app.php names (P2R-720)\n"
+        ));
+    }
+    // A site app reads no routes/api.php (P2R-720).
+    for file in app.routes {
+        problems.push_str(&format!(
+            "{}:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n",
+            file.shown
+        ));
+    }
+    if app.input.join("lang").is_dir() {
+        problems.push_str(&format!(
+            "{}: a site app converts only without a lang directory, whose translations __() would read (P2R-727)\n",
+            below("lang")
+        ));
+    }
+    for path in app.stray {
+        let name = path.to_string_lossy().replace('\\', "/");
+        problems.push_str(&format!(
+            "{}:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n",
+            below(&name)
+        ));
+    }
+    // Laravel's own views that a site app answers with, from its vendor/ (P2R-727).
+    let source = |name: &str, path: &str| convert::blade::Source {
+        name: name.to_owned(),
+        shown: below(path),
+        bytes: fs::read(app.input.join(path)).ok(),
+    };
+    let foundation = "vendor/laravel/framework/src/Illuminate/Foundation";
+    let views: Vec<convert::blade::Source> = ["404", "419", "500", "minimal"]
+        .into_iter()
+        .map(|view| {
+            source(
+                &format!("errors::{view}"),
+                &format!("{foundation}/Exceptions/views/{view}.blade.php"),
+            )
+        })
+        .chain([source(
+            "health-up",
+            &format!("{foundation}/resources/health-up.blade.php"),
+        )])
+        .collect();
+    let symfony = "vendor/symfony/error-handler/Resources";
+    let views = convert::blade::module(
+        &views,
+        &source("error", &format!("{symfony}/views/error.html.php")),
+        &source("error.css", &format!("{symfony}/assets/css/error.css")),
+    );
+    let views = match views {
+        Ok(text) => Some(text),
+        Err(lines) => {
+            problems.push_str(&lines);
+            None
+        }
+    };
+    let inputs = match read_inputs(app.input, shown, app.converted) {
+        Ok(inputs) => inputs,
+        Err(reason) => return invalid(reason),
+    };
+    let converted = if inputs.is_empty() {
+        Ok(Vec::new())
+    } else {
+        let parts = convert::app::Parts {
+            routes: Vec::new(),
+            middleware: Vec::new(),
+            config: app.read.config.clone(),
+        };
+        convert::convert_crate(
+            inputs,
+            app.included,
+            app.migrations,
+            app.targets,
+            (true, &parts),
+        )
+        .map(|(files, _, _)| files)
+    };
+    match (problems.is_empty(), routes_text, views, converted) {
+        (true, Some(routes), Some(views), Ok(files)) => {
+            let config = convert::app::config_module(&app.read.config);
+            let files = convert::app::site_crate(files, &routes, &config, &views).ok_or_else(|| {
+                Failure::Refused(format!(
+                    "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"
+                ))
+            });
+            written_crate(app.output, shown, files)
+        }
+        (_, _, _, converted) => {
+            eprint!("{problems}");
+            match converted {
+                Err(Failure::Invalid(text)) => {
+                    eprint!("{text}");
+                    ExitCode::from(2)
+                }
+                Err(Failure::Refused(lines)) => {
+                    eprint!("{lines}");
+                    ExitCode::from(1)
+                }
+                Ok(_) => ExitCode::from(1),
+            }
+        }
     }
 }
 

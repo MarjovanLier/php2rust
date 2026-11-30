@@ -187,7 +187,7 @@ pub fn handle(
 
 /// `answer` with the CORS headers of Laravel's default `cors` config for the decoded path
 /// `shown`, after its own (P2R-707).
-fn with_cors(mut answer: Response, method: &str, shown: &str) -> Response {
+pub(crate) fn with_cors(mut answer: Response, method: &str, shown: &str) -> Response {
     if has_cors(shown) {
         if method == "OPTIONS" {
             let vary = b"Access-Control-Request-Method".to_vec();
@@ -236,7 +236,7 @@ pub fn preflight(
 
 /// The path of the request target `target` as Symfony's `getPathInfo()` gives it: without
 /// a scheme and host, the query, the fragment, and the front controller `/index.php`.
-fn path_info(target: &str) -> &str {
+pub(crate) fn path_info(target: &str) -> &str {
     let from_path = match target.split_once("://") {
         Some((_, rest)) if !target.starts_with('/') && !rest.starts_with('/') => {
             rest.find(['/', '?', '#']).map_or("", |at| &rest[at..])
@@ -264,7 +264,7 @@ fn path_info(target: &str) -> &str {
 }
 
 /// `info` as `Request::path()` shows it: without the `/` at both ends, `/` for nothing.
-fn shown_path(info: &str) -> &str {
+pub(crate) fn shown_path(info: &str) -> &str {
     let trimmed = info.trim_matches('/');
     if trimmed.is_empty() { "/" } else { trimmed }
 }
@@ -482,7 +482,7 @@ impl Request {
         Request { input, files }
     }
 
-    fn value(&self, key: &str) -> Option<&Input> {
+    pub(crate) fn value(&self, key: &str) -> Option<&Input> {
         self.input
             .iter()
             .find(|(other, _)| other == key)

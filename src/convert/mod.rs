@@ -33,6 +33,7 @@ pub use models::Migration;
 use variables::Variables;
 
 pub mod app;
+pub mod blade;
 mod booleans;
 mod changes;
 mod classes;

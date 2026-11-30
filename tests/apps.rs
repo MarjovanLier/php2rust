@@ -227,15 +227,16 @@ fn routes_outside_their_form_stop() {
 
 #[test]
 fn bootstrap_outside_its_form_stops() {
+    // `web:` starts the form of a site app (P2R-720), so `pages:` is outside both forms.
     let dir = app("bootstrap", |root| {
-        replace(root, "bootstrap/app.php", "api: __DIR__", "web: __DIR__");
+        replace(root, "bootstrap/app.php", "api: __DIR__", "pages: __DIR__");
     });
-    let text = BOOTSTRAP.replacen("api: __DIR__", "web: __DIR__", 1);
+    let text = BOOTSTRAP.replacen("api: __DIR__", "pages: __DIR__", 1);
     stops(
         &dir,
         &format!(
             "app/bootstrap/app.php:{}: this is outside the form of bootstrap/app.php that the tool reads (P2R-701)\n",
-            at(&text, "web:")
+            at(&text, "pages:")
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");
@@ -1661,4 +1662,241 @@ fn the_demo_app_reads_its_five_files_without_a_stop() {
         assert!(!stderr.contains(read), "{read} stops:\n{stderr}");
     }
     let _ = fs::remove_dir_all(&out);
+}
+
+const SITE_BOOTSTRAP: &str = "<?php
+
+use Illuminate\\Foundation\\Application;
+use Illuminate\\Foundation\\Configuration\\Exceptions;
+use Illuminate\\Foundation\\Configuration\\Middleware;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__ . '/../routes/web.php',
+        commands: __DIR__ . '/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        //
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        //
+    })->create();
+";
+
+const SITE_WEB: &str = "<?php
+
+use Illuminate\\Support\\Facades\\Route;
+
+Route::permanentRedirect('/blog', '/posts');
+Route::get('/old/{any?}', static fn() => response('', 410))->where('any', '.*');
+";
+
+/// The files of Laravel and Symfony that a site app's views come from (P2R-727).
+const SITE_VENDOR: [&str; 7] = [
+    "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/404.blade.php",
+    "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/419.blade.php",
+    "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/500.blade.php",
+    "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/minimal.blade.php",
+    "vendor/laravel/framework/src/Illuminate/Foundation/resources/health-up.blade.php",
+    "vendor/symfony/error-handler/Resources/views/error.html.php",
+    "vendor/symfony/error-handler/Resources/assets/css/error.css",
+];
+
+/// A new directory holding a site app named `app` in the closed forms of P2R-720 and
+/// P2R-721, with the framework files of its views copied from the site demo app, changed by
+/// `change`; `None` when the site demo app has no `vendor/`.
+fn site(test: &str, change: impl Fn(&Path)) -> Option<PathBuf> {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"skipped a site app test: run composer install in tests/differential/apps/site (P2R-720)\n",
+        );
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-sites-{test}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("app");
+    let console = fs::read_to_string(demo.join("routes/console.php")).expect("console.php");
+    let index = fs::read_to_string(demo.join("public/index.php")).expect("index.php");
+    for (path, text) in [
+        ("artisan", "#!/usr/bin/env php\n".to_owned()),
+        ("bootstrap/app.php", SITE_BOOTSTRAP.to_owned()),
+        ("public/index.php", index),
+        ("routes/web.php", SITE_WEB.to_owned()),
+        ("routes/console.php", console),
+        ("database/migrations/.keep", String::new()),
+    ] {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, text).expect("write");
+    }
+    for path in SITE_VENDOR {
+        let file = root.join(path);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::copy(demo.join(path), file).expect("copy a vendor file");
+    }
+    change(&root);
+    Some(dir)
+}
+
+/// P2R-720 to P2R-727: a site app of redirects and 410 routes converts to a crate with the
+/// web group, the views and its own server.
+#[test]
+fn a_site_app_in_the_closed_forms_converts() {
+    let Some(dir) = site("converts", |_| {}) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    let routes = fs::read_to_string(dir.join("out/php2rust/routes.rs")).expect("routes.rs");
+    assert!(routes.contains("\"(?s)^/up$\""), "{routes}");
+    assert!(routes.contains("\"(?s)^/old(?:/.*)?$\""), "{routes}");
+    assert!(routes.contains("Action::Redirect(\"/posts\")"), "{routes}");
+    for module in ["web.rs", "views.rs", "main.rs"] {
+        assert!(dir.join("out/php2rust").join(module).is_file(), "{module}");
+    }
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-720: a site app's `bootstrap/app.php` with a middleware call stops.
+#[test]
+fn a_site_bootstrap_outside_its_form_stops() {
+    let from = "        //\n    })\n    ->withExceptions";
+    let to = "        $middleware->trustProxies(at: '*');\n    })\n    ->withExceptions";
+    let Some(dir) = site("bootstrap", |root| {
+        replace(root, "bootstrap/app.php", from, to)
+    }) else {
+        return;
+    };
+    let text = SITE_BOOTSTRAP.replacen(from, to, 1);
+    stops(
+        &dir,
+        &format!(
+            "app/bootstrap/app.php:{}: this is outside the form of bootstrap/app.php that the tool reads (P2R-701)\n",
+            at(&text, "$middleware->")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-720: `routes/console.php` with another command stops, and without `commands:` it is
+/// a file the app does not convert.
+#[test]
+fn a_console_file_outside_its_form_stops() {
+    let Some(dir) = site("console", |root| {
+        replace(root, "routes/console.php", "'inspire'", "'greet'");
+    }) else {
+        return;
+    };
+    let text = fs::read_to_string(dir.join("app/routes/console.php")).expect("console.php");
+    stops(
+        &dir,
+        &format!(
+            "app/routes/console.php:{}: this is outside the form of routes/console.php that the tool reads (P2R-720)\n",
+            at(&text, "'greet'")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    let from = "        commands: __DIR__ . '/../routes/console.php',\n";
+    let Some(dir) = site("console-unnamed", |root| {
+        replace(root, "bootstrap/app.php", from, "");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/routes/console.php:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-721: a closure that answers another status, and a `where` on a redirect, stop.
+#[test]
+fn a_web_route_outside_its_form_stops() {
+    let from = "response('', 410))->where";
+    let to = "response('', 404))->where";
+    let Some(dir) = site("web", |root| replace(root, "routes/web.php", from, to)) else {
+        return;
+    };
+    let text = SITE_WEB.replacen(from, to, 1);
+    stops(
+        &dir,
+        &format!(
+            "app/routes/web.php:{}: this is outside the form of routes/web.php that the tool reads (P2R-721)\n",
+            at(&text, "404")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    let from = "'/posts');";
+    let to = "'/posts')->where('x', '.*');";
+    let Some(dir) = site("web-where", |root| {
+        replace(root, "routes/web.php", from, to)
+    }) else {
+        return;
+    };
+    let text = SITE_WEB.replacen(from, to, 1);
+    stops(
+        &dir,
+        &format!(
+            "app/routes/web.php:{}: this is outside the form of routes/web.php that the tool reads (P2R-721)\n",
+            at(&text, "'x'")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-727: a `lang/` directory, a Blade directive outside the compiled forms, and a view
+/// of the app's own stop; P2R-700 names the view.
+#[test]
+fn a_site_view_outside_its_forms_stops() {
+    let Some(dir) = site("lang", |root| {
+        fs::create_dir_all(root.join("lang/en")).expect("mkdir");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/lang: a site app converts only without a lang directory, whose translations __() would read (P2R-727)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    let view = "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/404.blade.php";
+    let Some(dir) = site("view", |root| {
+        replace(
+            root,
+            view,
+            "@section('code', '404')",
+            "@foreach ($codes as $code)",
+        );
+    }) else {
+        return;
+    };
+    let text = fs::read_to_string(dir.join("app").join(view)).expect("the view");
+    stops(
+        &dir,
+        &format!(
+            "app/{view}:{}: this Blade view is outside the forms the tool compiles (P2R-727)\n",
+            at(&text, "@foreach")
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    let Some(dir) = site("own-view", |root| {
+        let file = root.join("resources/views/errors/404.blade.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, "<p>Lost</p>\n").expect("write");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/resources/views/errors/404.blade.php:1:1: a Laravel app converts no PHP file at this path (P2R-700)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
 }

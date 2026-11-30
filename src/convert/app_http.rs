@@ -142,7 +142,9 @@ pub fn handle(
     };
     let asked_method = header("Access-Control-Request-Method");
     let asked_headers = header("Access-Control-Request-Headers");
-    let mut answer = if let Some(answer) = preflight(method, target, asked_method, asked_headers) {
+    let mut answer = if host_refused(header("Host").unwrap_or_default()) {
+        message(400, "Bad request.")
+    } else if let Some(answer) = preflight(method, target, asked_method, asked_headers) {
         answer
     } else if let Some(shown) = raw_url_decode(shown_path(path_info(target))) {
         match (body, route(routes, method, target)) {
@@ -183,6 +185,151 @@ pub fn handle(
             .all(|&byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
     });
     answer
+}
+
+/// Whether Symfony's `getHost()` refuses the `Host` header `host`, which Laravel answers with
+/// 400 (P2R-712). The value, trimmed and without a last `:` and digits, is refused when it
+/// is not empty and is not one of: `[`, an IPv6 address and `]`; an IPv4 address, when it
+/// ends in `.` and digits (and an optional `.`); runs of ASCII letters, digits, `-` and `_`,
+/// each followed by at most one `.`. The addresses are read as PHP's `filter_var` reads
+/// them, as Symfony's `isHostValid` does.
+pub fn host_refused(host: &[u8]) -> bool {
+    let host = host.trim_ascii();
+    // `preg_replace('/:\d+$/', '', ..)`: a last `:` that only digits follow.
+    let host = match host.iter().rposition(|&byte| byte == b':') {
+        Some(at) if at + 1 < host.len() && host[at + 1..].iter().all(u8::is_ascii_digit) => {
+            &host[..at]
+        }
+        _ => host,
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if host[0] == b'[' {
+        return !(host.len() >= 2 && host.ends_with(b"]") && ipv6(&host[1..host.len() - 1]));
+    }
+    // `/\.[0-9]++\.?$/D`: a last label of digits makes the host an IPv4 address.
+    let bare = host.strip_suffix(b".").unwrap_or(host);
+    let digits = bare
+        .iter()
+        .rev()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits > 0 && bare.len() > digits && bare[bare.len() - digits - 1] == b'.' {
+        return !ipv4(host);
+    }
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+    let mut at = 0;
+    while at < host.len() {
+        if !allowed(host[at]) {
+            return true;
+        }
+        while at < host.len() && allowed(host[at]) {
+            at += 1;
+        }
+        if host.get(at) == Some(&b'.') {
+            at += 1;
+        }
+    }
+    false
+}
+
+/// PHP's `_php_filter_validate_ipv4`: four decimal parts of 0 to 255, split by `.`, without
+/// a leading zero.
+fn ipv4(text: &[u8]) -> bool {
+    let mut parts = 0;
+    let mut at = 0;
+    while at < text.len() {
+        if !text[at].is_ascii_digit() {
+            return false;
+        }
+        let leading_zero = text[at] == b'0';
+        let mut length = 1;
+        let mut number = u32::from(text[at] - b'0');
+        at += 1;
+        while at < text.len() && text[at].is_ascii_digit() {
+            number = number * 10 + u32::from(text[at] - b'0');
+            length += 1;
+            if number > 255 || length > 3 {
+                return false;
+            }
+            at += 1;
+        }
+        if leading_zero && (number != 0 || length > 1) {
+            return false;
+        }
+        parts += 1;
+        if parts == 4 {
+            return at == text.len();
+        }
+        if at >= text.len() || text[at] != b'.' {
+            return false;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// PHP's `_php_filter_validate_ipv6`: blocks of one to four hex digits split by `:`, one
+/// `::` at most, and an IPv4 address at the end in place of the last two blocks.
+fn ipv6(text: &[u8]) -> bool {
+    if !text.contains(&b':') {
+        return false;
+    }
+    let mut end = text.len();
+    let mut blocks = 0;
+    if let Some(dot) = text.iter().position(|&byte| byte == b'.') {
+        let start = text[..dot]
+            .iter()
+            .rposition(|&byte| byte == b':')
+            .map_or(0, |at| at + 1);
+        if !ipv4(&text[start..]) || start < 2 {
+            return false;
+        }
+        // The `:` before the IPv4 address belongs to it unless it is half of a `::`.
+        end = if text[start - 2] == b':' {
+            start
+        } else {
+            start - 1
+        };
+        blocks = 2;
+    }
+    let mut compressed = false;
+    let mut at = 0;
+    while at < end {
+        if text[at] == b':' {
+            at += 1;
+            if at >= end {
+                return false;
+            }
+            if text[at] == b':' {
+                if compressed {
+                    return false;
+                }
+                compressed = true;
+                blocks += 1;
+                at += 1;
+                if at == end {
+                    return blocks <= 8;
+                }
+            } else if at - 1 == 0 {
+                return false;
+            }
+        }
+        let digits = text[at..end]
+            .iter()
+            .take_while(|byte| byte.is_ascii_hexdigit())
+            .count();
+        if !(1..=4).contains(&digits) {
+            return false;
+        }
+        at += digits;
+        blocks += 1;
+        if blocks > 8 {
+            return false;
+        }
+    }
+    (compressed && blocks <= 8) || blocks == 8
 }
 
 /// `answer` with the CORS headers of Laravel's default `cors` config for the decoded path

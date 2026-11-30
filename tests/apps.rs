@@ -1799,6 +1799,127 @@ fn every_query_normalises_as_symfony_does() {
 }
 "#;
 
+/// The crate test of `a_host_is_refused_as_symfony_does`: each line of `hosts.txt` is a
+/// `Host` value in hex, and the same line of `refused.txt` is `1` when Symfony's
+/// `getHost()` refuses it and `0` when it does not.
+const HOST_TEST: &str = r#"
+#[test]
+fn every_host_is_refused_as_symfony_does() {
+    let unhex = |text: &str| {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect::<Vec<u8>>()
+    };
+    let hosts = std::fs::read_to_string("hosts.txt").expect("hosts.txt");
+    let refused = std::fs::read_to_string("refused.txt").expect("refused.txt");
+    let wrong: Vec<String> = hosts
+        .lines()
+        .zip(refused.lines())
+        .filter(|(host, php)| {
+            let rust = app::php2rust::http::host_refused(&unhex(host));
+            (if rust { "1" } else { "0" }) != *php
+        })
+        .map(|(host, php)| format!("{:?}: PHP {php}", String::from_utf8_lossy(&unhex(host))))
+        .collect();
+    assert_eq!(hosts.lines().count(), refused.lines().count());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(20)].join("\n"));
+}
+"#;
+
+/// P2R-712: the converted server refuses a `Host` exactly when Symfony's `getHost()` does,
+/// over seeded hosts of letters, digits, brackets, dots, ports and other bytes, checked
+/// against PHP.
+#[test]
+fn a_host_is_refused_as_symfony_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    let Some(dir) = site("host", |_| {}) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parts = [
+        "a",
+        "Z",
+        "0",
+        "9",
+        "-",
+        "_",
+        ":",
+        "]",
+        "[",
+        ".",
+        "..",
+        " ",
+        "!",
+        "%",
+        "\u{e9}",
+        ":80",
+        ":8080",
+        ":",
+        "[::1]",
+        "example",
+        ".test",
+        "\t",
+        "1.2.3.4",
+        "255",
+        "256",
+        "01",
+        ".5",
+        "[2001:db8::1]",
+        "[::ffff:1.2.3.4]",
+        "::",
+        "ffff",
+        "fffff",
+        "[1:2:3:4:5:6:7:8]",
+        "[1::2::3]",
+        "1.2.3",
+        "0.0.0.0",
+    ];
+    let mut state: u64 = 0x0000_0000_0b57_a11c;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let hosts: Vec<String> = (0..6000)
+        .map(|_| (0..1 + next(5)).map(|_| parts[next(parts.len())]).collect())
+        .collect();
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let lines: Vec<String> = hosts.iter().map(|host| hex(host.as_bytes())).collect();
+    fs::write(dir.join("out/hosts.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $request = Symfony\\Component\\HttpFoundation\\Request::create('/', 'GET', [], [], [], ['HTTP_HOST' => hex2bin($line)]); try { $request->getHost(); echo \"0\\n\"; } catch (Symfony\\Component\\HttpFoundation\\Exception\\SuspiciousOperationException) { echo \"1\\n\"; } }";
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/hosts.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/refused.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/host.rs"), HOST_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-723: the converted site normalises a query string as Symfony's
 /// `normalizeQueryString` does, over seeded queries of keys with brackets, numbers, dots,
 /// spaces, NUL and bytes that are not UTF-8, checked against PHP.

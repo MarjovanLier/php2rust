@@ -147,9 +147,9 @@ pub fn handle(
     );
     let asked_method = header("Access-Control-Request-Method");
     let asked_headers = header("Access-Control-Request-Headers");
-    let mut answer = if let Some(answer) =
-        http::preflight(method, target, asked_method, asked_headers)
-    {
+    let mut answer = if http::host_refused(header("Host").unwrap_or_default()) {
+        error(400, "Bad request.", json)
+    } else if let Some(answer) = http::preflight(method, target, asked_method, asked_headers) {
         answer
     } else if let Some(shown) = http::raw_url_decode(http::shown_path(http::path_info(target))) {
         let answer = match body {

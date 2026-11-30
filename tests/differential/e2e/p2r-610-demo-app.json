@@ -110,6 +110,16 @@
       "name": "title-empty",
       "request": {"method": "PATCH", "path": "/api/tasks/2", "headers": {"Content-Type": "application/json"}, "body": "{\"title\":\"\"}"},
       "response": {"status": 200, "body": "{\"id\":2,\"title\":\"\",\"done\":true}"}
+    },
+    {
+      "name": "invalid-host",
+      "request": {"method": "GET", "path": "/api/projects", "headers": {"Host": "bad_host!"}},
+      "response": {"status": 400, "headers": {"Content-Type": "application/json", "Access-Control-Allow-Origin": null, "X-Demo-App": null}, "body": "{\n    \"message\": \"Bad request.\"\n}"}
+    },
+    {
+      "name": "host-with-ipv6-and-port",
+      "request": {"method": "GET", "path": "/api/projects/9", "headers": {"Host": "[::1]:80"}},
+      "response": {"status": 404, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"No query results for model [App\\\\Models\\\\Project] 9\"\n}"}
     }
   ]
 }

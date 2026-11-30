@@ -1,8 +1,9 @@
-//! Bools, comparisons and logic (P2R-20, P2R-42 to P2R-44, P2R-50).
+//! Bools, comparisons and logic (P2R-20, P2R-42 to P2R-44, P2R-50, P2R-810).
 
 use mago_syntax::cst::*;
 
 use super::Converter;
+use super::helpers::Helper;
 use crate::printer::{BinOp, RExpr};
 use crate::types::RustType;
 
@@ -100,6 +101,20 @@ impl Converter<'_> {
             );
             return None;
         }
+        // PHP compares two numeric strings as numbers, other strings by their bytes (P2R-810).
+        let test = match op {
+            BinOp::Lt => Some("is_lt"),
+            BinOp::Gt => Some("is_gt"),
+            BinOp::Le => Some("is_le"),
+            BinOp::Ge => Some("is_ge"),
+            _ => None,
+        };
+        if let (RustType::String, Some(test)) = (&left_type, test) {
+            let left = self.borrowed(left, &RustType::String);
+            let right = self.borrowed(right, &RustType::String);
+            let order = self.helper_call(Helper::PhpCompare, vec![left, right]);
+            return Some((RExpr::Method(Box::new(order), test), RustType::Bool));
+        }
         let expr = RExpr::Binary(Box::new(left), op, Box::new(right));
         Some((expr, RustType::Bool))
     }
@@ -174,9 +189,8 @@ pub(super) fn refusal(
     let ordering = matches!(op, BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge);
     match left {
         RustType::I64 | RustType::F64 => None,
-        RustType::String if ordering => {
-            Some("<, >, <= and >= on strings are not supported in version 1 (P2R-44)")
-        }
+        // The comparison converts through php_compare (P2R-810).
+        RustType::String if ordering => None,
         // PHP compares two numeric strings as numbers: "1e3" == "1000" is true.
         RustType::String if !strict => {
             Some("== and != on strings are not supported in version 1; use === or !== (P2R-44)")

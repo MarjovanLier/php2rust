@@ -1,0 +1,4 @@
+input.php:7:10: a comparison needs two operands of the same type (P2R-43)
+input.php:8:10: only === and !== compare values that may be null (P2R-103)
+input.php:9:10: == and != on strings are not supported in version 1; use === or !== (P2R-44)
+input.php:10:10: <=> is not supported in version 1 (P2R-44)

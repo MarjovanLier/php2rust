@@ -1,0 +1,177 @@
+{
+  "app": "site",
+  "masks": [
+    {"pattern": "(XSRF-TOKEN|laravel_session)=[^;]+", "with": "$1=<value>"},
+    {"pattern": "expires=[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", "with": "expires=<date>"},
+    {"pattern": "rendered in [0-9]+ms", "with": "rendered in <n>ms"},
+    {"pattern": "/\\*! normalize\\.css v8\\.0\\.1 [^\\n]*", "with": "<normalize.css>"}
+  ],
+  "cases": [
+    {
+      "name": "redirect-blog",
+      "request": {"method": "GET", "path": "/blog"},
+      "response": {
+        "status": 301,
+        "headers": {
+          "Location": "/posts",
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": null,
+          "Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; httponly; samesite=lax"
+        },
+        "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/posts'\" />\n\n        <title>Redirecting to /posts</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/posts\">/posts</a>.\n    </body>\n</html>"
+      }
+    },
+    {
+      "name": "redirect-trailing-slash",
+      "request": {"method": "GET", "path": "/journal/"},
+      "response": {"status": 301, "headers": {"Location": "/posts"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/posts'\" />\n\n        <title>Redirecting to /posts</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/posts\">/posts</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "redirect-home-with-query",
+      "request": {"method": "GET", "path": "/home?from=old"},
+      "response": {"status": 301, "headers": {"Location": "/"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "redirect-of-the-later-statement",
+      "request": {"method": "GET", "path": "/archive"},
+      "response": {"status": 301, "headers": {"Location": "/"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "redirect-of-the-later-statement-with-slash",
+      "request": {"method": "GET", "path": "/archive/"},
+      "response": {"status": 301, "headers": {"Location": "/"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "redirect-any-method-with-same-origin",
+      "request": {"method": "DELETE", "path": "/blog", "headers": {"Sec-Fetch-Site": "same-origin"}},
+      "response": {"status": 301, "headers": {"Location": "/posts"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/posts'\" />\n\n        <title>Redirecting to /posts</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/posts\">/posts</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "redirect-with-the-xsrf-cookie",
+      "request": {"method": "POST", "path": "/blog", "headers": {"X-XSRF-TOKEN": "{cookie:XSRF-TOKEN}"}},
+      "response": {"status": 301, "headers": {"Location": "/posts"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/posts'\" />\n\n        <title>Redirecting to /posts</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/posts\">/posts</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "forged-post",
+      "request": {"method": "POST", "path": "/blog", "headers": {"X-XSRF-TOKEN": "forged"}},
+      "response": {
+        "status": 419,
+        "headers": {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache, private",
+          "Set-Cookie": "laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; httponly; samesite=lax"
+        },
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\n        <title>Page Expired</title>\n\n        <style>\n            <normalize.css>\n        </style>\n\n        <style>\n            body {\n                font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n            }\n        </style>\n    </head>\n    <body class=\"antialiased bg-white text-black\">\n        <div class=\"relative flex items-top justify-center min-h-screen bg-white text-black sm:items-center sm:pt-0\" role=\"main\">\n            <div class=\"max-w-xl mx-auto sm:px-6 lg:px-8\">\n                <div class=\"flex items-center pt-8 sm:justify-start sm:pt-0\">\n                    <h1 class=\"px-4 text-lg text-black border-r border-gray-400\">\n                        419                    </h1>\n\n                    <div class=\"ml-4 text-lg text-black\">\n                        Page Expired                    </div>\n                </div>\n            </div>\n        </div>\n    </body>\n</html>\n"
+      }
+    },
+    {
+      "name": "forged-post-as-json",
+      "request": {"method": "PATCH", "path": "/blog", "headers": {"Accept": "application/json"}},
+      "response": {"status": 419, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"CSRF token mismatch.\"\n}"}
+    },
+    {
+      "name": "gone-below-any-path",
+      "request": {"method": "GET", "path": "/notes/2019/feed"},
+      "response": {
+        "status": 410,
+        "headers": {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache, private",
+          "Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; httponly; samesite=lax"
+        },
+        "body": ""
+      }
+    },
+    {
+      "name": "gone-with-an-encoded-slash",
+      "request": {"method": "GET", "path": "/a%2Fb/feed"},
+      "response": {"status": 410, "body": ""}
+    },
+    {
+      "name": "gone-feed-with-slash",
+      "request": {"method": "GET", "path": "/feed/"},
+      "response": {"status": 410, "body": ""}
+    },
+    {
+      "name": "gone-optional-parameter-missing",
+      "request": {"method": "GET", "path": "/old-admin"},
+      "response": {"status": 410, "body": ""}
+    },
+    {
+      "name": "gone-optional-parameter-deep",
+      "request": {"method": "GET", "path": "/old-admin/users/1"},
+      "response": {"status": 410, "body": ""}
+    },
+    {
+      "name": "gone-head",
+      "request": {"method": "HEAD", "path": "/legacy.php"},
+      "response": {"status": 410, "headers": {"Content-Type": "text/html; charset=utf-8"}, "body": ""}
+    },
+    {
+      "name": "options-of-a-get-route",
+      "request": {"method": "OPTIONS", "path": "/feed"},
+      "response": {"status": 200, "headers": {"Allow": "GET,HEAD", "Content-Type": "text/html; charset=utf-8", "Set-Cookie": null}, "body": ""}
+    },
+    {
+      "name": "method-not-allowed",
+      "request": {"method": "POST", "path": "/feed"},
+      "response": {
+        "status": 405,
+        "headers": {"Allow": "GET, HEAD", "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, private", "Set-Cookie": null},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"robots\" content=\"noindex,nofollow,noarchive\" />\n    <title>An Error Occurred: Method Not Allowed</title>\n    <link rel=\"icon\" href=\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 128 128%22><text y=%221.2em%22 font-size=%2296%22>❌</text></svg>\" />\n    <style>body { background-color: #fff; color: #222; font: 16px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif; margin: 0; }\n.container { margin: 30px; max-width: 600px; }\nh1 { color: #dc3545; font-size: 24px; }\nh2 { font-size: 18px; }</style>\n</head>\n<body>\n<div class=\"container\">\n    <h1>Oops! An Error Occurred</h1>\n    <h2>The server returned a \"405 Method Not Allowed\".</h2>\n\n    <p>\n        Something is broken. Please let us know what you were doing when this error occurred.\n        We will fix it as soon as possible. Sorry for any inconvenience caused.\n    </p>\n</div>\n</body>\n</html>"
+      }
+    },
+    {
+      "name": "method-not-allowed-as-json",
+      "request": {"method": "PUT", "path": "/feed", "headers": {"Accept": "text/html;q=0.5, application/json"}},
+      "response": {"status": 405, "headers": {"Allow": "GET, HEAD", "Content-Type": "application/json"}, "body": "{\n    \"message\": \"The PUT method is not supported for route feed. Supported methods: GET, HEAD.\"\n}"}
+    },
+    {
+      "name": "not-found",
+      "request": {"method": "GET", "path": "/nothing/here"},
+      "response": {
+        "status": 404,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, private", "Set-Cookie": null},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\n        <title>Not Found</title>\n\n        <style>\n            <normalize.css>\n        </style>\n\n        <style>\n            body {\n                font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n            }\n        </style>\n    </head>\n    <body class=\"antialiased bg-white text-black\">\n        <div class=\"relative flex items-top justify-center min-h-screen bg-white text-black sm:items-center sm:pt-0\" role=\"main\">\n            <div class=\"max-w-xl mx-auto sm:px-6 lg:px-8\">\n                <div class=\"flex items-center pt-8 sm:justify-start sm:pt-0\">\n                    <h1 class=\"px-4 text-lg text-black border-r border-gray-400\">\n                        404                    </h1>\n\n                    <div class=\"ml-4 text-lg text-black\">\n                        Not Found                    </div>\n                </div>\n            </div>\n        </div>\n    </body>\n</html>\n"
+      }
+    },
+    {
+      "name": "not-found-in-another-case",
+      "request": {"method": "GET", "path": "/BLOG", "headers": {"X-Requested-With": "XMLHttpRequest"}},
+      "response": {"status": 404, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"The route BLOG could not be found.\"\n}"}
+    },
+    {
+      "name": "not-found-with-two-leading-slashes",
+      "request": {"method": "GET", "path": "//blog", "headers": {"Accept": "application/json"}},
+      "response": {"status": 404, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"The route blog could not be found.\"\n}"}
+    },
+    {
+      "name": "malformed-path",
+      "request": {"method": "GET", "path": "/%FF"},
+      "response": {
+        "status": 400,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Set-Cookie": null},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"robots\" content=\"noindex,nofollow,noarchive\" />\n    <title>An Error Occurred: Bad Request</title>\n    <link rel=\"icon\" href=\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 128 128%22><text y=%221.2em%22 font-size=%2296%22>❌</text></svg>\" />\n    <style>body { background-color: #fff; color: #222; font: 16px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif; margin: 0; }\n.container { margin: 30px; max-width: 600px; }\nh1 { color: #dc3545; font-size: 24px; }\nh2 { font-size: 18px; }</style>\n</head>\n<body>\n<div class=\"container\">\n    <h1>Oops! An Error Occurred</h1>\n    <h2>The server returned a \"400 Bad Request\".</h2>\n\n    <p>\n        Something is broken. Please let us know what you were doing when this error occurred.\n        We will fix it as soon as possible. Sorry for any inconvenience caused.\n    </p>\n</div>\n</body>\n</html>"
+      }
+    },
+    {
+      "name": "cors-preflight",
+      "request": {"method": "OPTIONS", "path": "/api/notes", "headers": {"Access-Control-Request-Method": "get"}},
+      "response": {"status": 204, "headers": {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET", "Set-Cookie": null}, "body": ""}
+    },
+    {
+      "name": "cors-on-a-missing-api-path",
+      "request": {"method": "GET", "path": "/api/notes", "headers": {"Accept": "application/json"}},
+      "response": {"status": 404, "headers": {"Access-Control-Allow-Origin": "*"}, "body": "{\n    \"message\": \"The route api/notes could not be found.\"\n}"}
+    },
+    {
+      "name": "health",
+      "request": {"method": "GET", "path": "/up"},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, private", "Set-Cookie": null},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\n    <title>Laravel</title>\n\n    <!-- Fonts -->\n    <link rel=\"preconnect\" href=\"https://fonts.bunny.net\">\n    <link href=\"https://fonts.bunny.net/css?family=figtree:400,600&display=swap\" rel=\"stylesheet\" />\n\n    <!-- Styles -->\n    <script src=\"https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4\"></script>\n\n    <style type=\"text/tailwindcss\">\n        @theme {\n            --font-sans: 'Figtree', 'ui-sans-serif', 'system-ui', 'sans-serif', \"Apple Color Emoji\", \"Segoe UI Emoji\";\n        }\n    </style>\n</head>\n<body class=\"antialiased\">\n<div class=\"relative flex justify-center items-center min-h-screen bg-gray-100 selection:bg-red-500 selection:text-white\">\n    <div class=\"w-full sm:w-3/4 xl:w-1/2 mx-auto p-6\">\n        <div class=\"px-6 py-4 bg-white from-gray-700/50 via-transparent rounded-lg shadow-2xl shadow-gray-500/20 flex items-center focus:outline focus:outline-2 focus:outline-red-500\">\n            <div class=\"relative flex h-3 w-3 group \">\n                <span class=\"animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 group-[.status-down]:bg-red-600 opacity-75\"></span>\n                <span class=\"relative inline-flex rounded-full h-3 w-3 bg-green-400 group-[.status-down]:bg-red-600\"></span>\n            </div>\n\n            <div class=\"ml-6\">\n                <h2 class=\"text-xl font-semibold text-gray-900\">Application up</h2>\n\n                <p class=\"mt-2 text-gray-500 dark:text-gray-400 text-sm leading-relaxed\">\n                    HTTP request received.\n\n                                            Response rendered in <n>ms.\n                                    </p>\n            </div>\n        </div>\n    </div>\n</div>\n</body>\n</html>\n"
+      }
+    }
+  ]
+}

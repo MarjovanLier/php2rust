@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Support\Facades\Route;
+
+// Old addresses of the journal, which moved.
+Route::permanentRedirect('/blog', '/posts');
+Route::permanentRedirect('/journal/', '/posts');
+Route::permanentRedirect('/home', '/');
+
+// Two statements of one path: the later replaces the earlier in its place.
+Route::permanentRedirect('/archive', '/posts');
+Route::permanentRedirect('/archive/', '/');
+
+// Paths of a former platform that no longer exist.
+Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');
+Route::get('/feed', static fn() => response('', 410));
+Route::get('/old-admin/{any?}', static fn() => response('', 410))->where('any', '.*');
+Route::get('/legacy.php', static fn() => response('', 410));

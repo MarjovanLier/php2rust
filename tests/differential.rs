@@ -183,7 +183,8 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let object = json.as_object().ok_or("not a JSON object")?;
     let app = tier == "e2e" && object.contains_key("app");
     let mut top = if app {
-        vec!["app", "php", "cases"]
+        // A site app's answers carry random cookies, which masks replace (P2R-611).
+        vec!["app", "php", "cases", "masks"]
     } else {
         vec!["subject", "php", "laravel", "cases"]
     };
@@ -964,12 +965,13 @@ fn exchange(name: &str, case: &Map<String, Value>) -> Result<(Request, Answer), 
 }
 
 /// Sends `request` to the server on `port` on a new connection and reads its answer to
-/// the end, keeping the headers in `named` (P2R-610).
+/// the end, keeping the headers in `named` (P2R-610), and each `Set-Cookie` value in
+/// order (P2R-611).
 fn send(
     port: u16,
     request: &Request,
     named: &BTreeMap<String, Option<String>>,
-) -> Result<Answer, String> {
+) -> Result<(Answer, Vec<String>), String> {
     let failed = |err: std::io::Error| format!("{} {}: {err}", request.method, request.path);
     let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(failed)?;
     stream
@@ -1023,11 +1025,94 @@ fn send(
         .keys()
         .map(|key| (key.clone(), sent.get(key).map(|values| values.join(", "))))
         .collect();
-    Ok(Answer {
-        status,
-        headers,
-        body: body.to_owned(),
-    })
+    let cookies = sent.get("set-cookie").cloned().unwrap_or_default();
+    Ok((
+        Answer {
+            status,
+            headers,
+            body: body.to_owned(),
+        },
+        cookies,
+    ))
+}
+
+/// The cookie jar of one side of a site app's fixture: each cookie's name and value, in
+/// the order first set (P2R-611).
+#[derive(Default)]
+struct Jar(Vec<(String, String)>);
+
+impl Jar {
+    /// Keeps the name and value of each `Set-Cookie` value.
+    fn keep(&mut self, set_cookies: &[String]) {
+        for line in set_cookies {
+            let pair = line.split(';').next().unwrap_or_default();
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            match self.0.iter_mut().find(|(other, _)| other == name) {
+                Some(cookie) => cookie.1 = value.to_owned(),
+                None => self.0.push((name.to_owned(), value.to_owned())),
+            }
+        }
+    }
+
+    /// `request` with each `{cookie:<name>}` of its header values replaced by that cookie,
+    /// percent-decoded, and with the jar as one `Cookie` header unless it names one.
+    fn applied(&self, request: &Request) -> Request {
+        let mut headers: Vec<(String, String)> = request
+            .headers
+            .iter()
+            .map(|(key, value)| {
+                let mut value = value.clone();
+                for (name, cookie) in &self.0 {
+                    value = value.replace(&format!("{{cookie:{name}}}"), &percent_decoded(cookie));
+                }
+                (key.clone(), value)
+            })
+            .collect();
+        let named = headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("cookie"));
+        if !named && !self.0.is_empty() {
+            let pairs: Vec<String> = self
+                .0
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            headers.push(("Cookie".to_owned(), pairs.join("; ")));
+        }
+        Request {
+            method: request.method.clone(),
+            path: request.path.clone(),
+            headers,
+            body: request.body.clone(),
+        }
+    }
+}
+
+/// `encoded` with each `%XX` as its byte, as a browser's `decodeURIComponent` reads a
+/// cookie.
+fn percent_decoded(encoded: &str) -> String {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[at], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    text(&out)
 }
 
 /// An `app` fixture's two sides: a new SQLite file and `artisan migrate` for each, then
@@ -1035,6 +1120,15 @@ fn send(
 /// to that one server (P2R-610).
 fn http(fixture: &Fixture) -> Result<(), String> {
     let work = scratch(fixture);
+    // The folders a deployed app has, where Blade writes its compiled views (P2R-611).
+    for dir in [
+        "storage/framework/views",
+        "storage/framework/cache",
+        "storage/framework/sessions",
+        "storage/logs",
+    ] {
+        fs::create_dir_all(fixture.subject.join(dir)).map_err(|err| err.to_string())?;
+    }
     let php_database = migrated(fixture, &work, "php")?;
     let in_app = |args: &[&str]| {
         let mut command = Command::new(php());
@@ -1091,6 +1185,8 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let log = fs::File::create(work.join("rust-server.log")).map_err(|err| err.to_string())?;
     let mut server = Command::new(target.join("debug/app"))
         .arg(format!("127.0.0.1:{port}"))
+        // From the app's directory, as `php -S` runs (P2R-611).
+        .current_dir(&fixture.subject)
         .envs(app_env(&rust_database))
         .stdout(Stdio::null())
         .stderr(log)
@@ -1102,13 +1198,18 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     answered
 }
 
-/// The environment of an app's server on `database` (P2R-610).
-fn app_env(database: &Path) -> [(&'static str, String); 4] {
+/// The environment of an app's server on `database` (P2R-610), with the key that a site
+/// app's cookies need (P2R-611).
+fn app_env(database: &Path) -> [(&'static str, String); 5] {
     [
         ("DB_CONNECTION", "sqlite".to_owned()),
         ("DB_DATABASE", database.display().to_string()),
         ("APP_ENV", "testing".to_owned()),
         ("APP_DEBUG", "false".to_owned()),
+        (
+            "APP_KEY",
+            "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=".to_owned(),
+        ),
     ]
 }
 
@@ -1159,10 +1260,22 @@ fn served(fixture: &Fixture, port: u16, side: &str) -> Result<(), String> {
         ));
     }
     let mut errors = Vec::new();
+    let mut jar = Jar::default();
     for case in &fixture.cases {
         let name = case["name"].as_str().unwrap_or_default();
         let (request, expected) = exchange(name, case)?;
-        let answer = send(port, &request, &expected.headers)?;
+        let (answer, set_cookies) = send(port, &jar.applied(&request), &expected.headers)?;
+        jar.keep(&set_cookies);
+        // The masks hide what is random on both sides, such as cookies (P2R-611).
+        let answer = Answer {
+            status: answer.status,
+            headers: answer
+                .headers
+                .into_iter()
+                .map(|(key, value)| (key, value.map(|value| fixture.mask(&value))))
+                .collect(),
+            body: fixture.mask(&answer.body),
+        };
         if answer != expected {
             errors.push(format!(
                 "case {name}: {side} gives {answer:?}\n-- the fixture expects {expected:?}"

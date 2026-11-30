@@ -6718,30 +6718,42 @@ the site demo app under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   (P2R-702) MUST be read, not stopped, when it is, after the opening tag,
   `use` statements and an optional `declare(strict_types=1);`, the one
   statement `return [..];`, and every value in it, at any depth, is one of:
-  a literal (string, integer, `true`, `false`, `null`); an array of such
-  values with literal or constant keys; `env('<NAME>')` or `env('<NAME>',
-  <value>)`; a `(string)`, `(int)` or `(bool)` cast of a value; two values
-  joined with `.`; `Str::slug(<value>)` or `Str::slug(<value>, '<sep>')`;
+  a literal (string, integer, float, `true`, `false`, `null`); an array of such
+  values with literal or constant keys, or with `...<value>` spreads;
+  `env('<NAME>')` or `env('<NAME>',
+  <value>)`; a `(string)`, `(int)`, `(float)` or `(bool)` cast of a value;
+  two values joined with `.`; a product of integer literals with `*`; `Str::slug(<value>)` or `Str::slug(<value>, '<sep>')`;
   `Str::snake(<value>)`; `storage_path`, `database_path`, `public_path`,
   `base_path` or `resource_path` of a string literal or of nothing;
   `explode('<sep>', <value>)`; `array_filter(<value>)`;
   `extension_loaded('<name>') ? <value> : <value>`; `parse_url(<value>,
-  PHP_URL_HOST)`; `PHP_VERSION_ID >= <int> ? <value> : <value>`; a class
-  constant or `<Class>::class`. The first value outside these forms MUST
-  stop with `this config value is outside the forms the tool reads in
-  Laravel's config files (P2R-750)`. An API app keeps the stop of P2R-702.
+  PHP_URL_HOST)`; `PHP_VERSION_ID >= <int> ? <value> : <value>`;
+  `env('<NAME>') === null ? <value> : <value>` (or `!==`); the constant
+  `LOG_USER`; a class constant or `<Class>::class`. The first value outside
+  these forms MUST stop with `this config value is outside the forms the
+  tool reads in Laravel's config files (P2R-750)`. A site's other config
+  file (a package's, such as `sentry.php`) that is outside the form of
+  P2R-702 MUST be read in these forms too, and `config()` of its keys
+  stops by P2R-716. `config/octane.php` MUST be read as `return [..];`
+  without a check of its values, because only Octane's own server reads
+  them and the converted server replaces it (ADR 0018, decision 11). An
+  API app keeps the stop of P2R-702.
 - **P2R-751** The converted site MUST evaluate, at start and as PHP does,
   `app.name`, `app.env`, `app.debug`, `app.key`, `app.cipher`,
-  `app.previous_keys` and every key of `session`, where `config/app.php`
+  `app.previous_keys` and the keys of `session` that P2R-752 names, where
+  `config/app.php`
   and `config/session.php` exist, and Laravel's own copies of those files
   (`vendor/laravel/framework/config`) where they do not. Such a key MUST
   hold a literal, `env()`, a cast, `.`, `Str::slug`, `Str::snake`,
-  `explode`, `array_filter` or a list of literals, or stop with `config
+  `explode`, `array_filter` or a list of literals and spreads, or stop
+  with `config
   key <file>.<key> is outside the forms the converted site evaluates
   (P2R-751)`. `env()` reads as P2R-716 reads it; `Str::slug` and
   `Str::snake` give what Laravel 13 gives for text of ASCII letters,
   digits, spaces, `-` and `_`, and a value with any other byte ends the
-  server at start with exit code 1 and one line.
+  server at start with exit code 1 and one line, as `(int)` of a string
+  other than an optional `-` and decimal digits does, and as any value
+  that PHP would turn into a string with a warning or a `TypeError`.
 - **P2R-752** At start the server MUST end with exit code 1 and the line
   `config <file>.<key> gives <value>, which a converted site does not
   serve (P2R-752)` unless: `app.cipher` is `AES-256-CBC`;
@@ -6749,7 +6761,10 @@ the site demo app under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   `database`, `lifetime` 120, `expire_on_close`, `encrypt` and
   `partitioned` false, `connection` and `store` null, `table` `sessions`,
   `lottery` `[2, 100]`, `path` `/`, `domain` and `secure` null,
-  `http_only` true and `same_site` `lax`; and `session.cookie` is a
+  `http_only` true and `same_site` `lax`; `sentry.dsn`, read from the
+  site's own `config/sentry.php` where it has one, is null or empty,
+  because the converted server reports to no Sentry; and
+  `session.cookie` is a
   non-empty string of ASCII letters, digits, `-` and `_`. The session
   cookie then takes the name `session.cookie` gives, `app.name` is the
   name of P2R-723, and `app()->isProduction()` (P2R-734) reads `app.env`.

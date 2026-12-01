@@ -29,6 +29,35 @@
       }
     },
     {
+      "name": "a-page-by-its-path-parameter",
+      "request": {"method": "GET", "path": "/pages/opening-hours", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Page - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"http://localhost/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Opening hours &amp; days</h1>\n        <p>Open on &lt;weekdays&gt;.</p>\n    </main>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "the-parameter-is-decoded",
+      "request": {"method": "GET", "path": "/pages/opening%2Dhours", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Page - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"http://localhost/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Opening hours &amp; days</h1>\n        <p>Open on &lt;weekdays&gt;.</p>\n    </main>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "a-missing-slug-takes-the-else-branch",
+      "request": {"method": "GET", "path": "/pages/missing", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Page - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"http://localhost/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <p>This page is not written yet.</p>\n    </main>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "an-encoded-slash-matches-no-route",
+      "request": {"method": "GET", "path": "/pages/a%2Fb", "headers": {"Host": "localhost", "X-Requested-With": "XMLHttpRequest"}},
+      "response": {"status": 404, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"The route pages/a%2Fb could not be found.\"\n}"}
+    },
+    {
       "name": "a-missing-page-takes-the-else-branch",
       "request": {"method": "GET", "path": "/prices", "headers": {"Host": "localhost"}},
       "response": {

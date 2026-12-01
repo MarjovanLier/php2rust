@@ -818,7 +818,7 @@ fn problem_at(shown: String, source: &str, at: usize, message: &str) -> String {
 /// view's shown path and source by its name.
 fn lower_controllers(
     inputs: &mut [convert::Input],
-    controllers: &[(String, String)],
+    controllers: &[convert::app::ControllerRoute],
     views: &[String],
     routes: &str,
     view_source: &dyn Fn(&str) -> Option<(String, String)>,
@@ -993,7 +993,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     let mut web_seen = false;
     // The controller routes, as class and method in lower case, and the site's own views
     // (P2R-780).
-    let mut controllers: Vec<(String, String)> = Vec::new();
+    let mut controllers: Vec<convert::app::ControllerRoute> = Vec::new();
     let mut site_views: Vec<String> = Vec::new();
     for file in app.site_files {
         let file = convert::app::ReadFile {
@@ -1215,7 +1215,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             };
             // Each controller route calls its converted method on a new controller: the
             // one module that declares the class's struct (P2R-780).
-            for (n, (class, method)) in controllers.iter().enumerate() {
+            for (n, (class, method, parameters)) in controllers.iter().enumerate() {
                 let short = class.rsplit('\\').next().unwrap_or_default();
                 let found: Vec<&String> = files
                     .iter()
@@ -1259,6 +1259,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                     &convert::app::controller_action(
                         &format!("{module}::{struct_name}"),
                         &rust_method,
+                        parameters.len(),
                     ),
                 );
             }

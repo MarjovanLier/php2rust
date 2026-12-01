@@ -27,6 +27,13 @@ final class PageController extends Controller
         return view('pages.page', compact('page', 'note'));
     }
 
+    public function show(string $slug): View
+    {
+        $page = Page::findBySlug($slug);
+
+        return view('pages.page', compact('page'));
+    }
+
     public function prices(): View
     {
         $page = Page::findBySlug('prices');

@@ -43,7 +43,7 @@ struct Piece {
 /// that P2R-781 stops at.
 pub fn lower(
     source: &str,
-    routed: &[(String, String)],
+    routed: &[super::app::ControllerRoute],
     views: &[String],
     every_key: &dyn Fn(&str) -> Vec<String>,
 ) -> Result<Option<Lowered>, usize> {
@@ -58,7 +58,7 @@ pub fn lower(
     }
     let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
     let mut imports: Vec<(String, String)> = Vec::new();
-    let mut methods: Vec<&Method<'_>> = Vec::new();
+    let mut methods: Vec<(&Method<'_>, &[String])> = Vec::new();
     let mut space = String::new();
     let mut at = 0;
     while at < statements.len() {
@@ -98,17 +98,17 @@ pub fn lower(
                         // The route names the method as declared, which its Rust name
                         // follows.
                         let name = String::from_utf8_lossy(method.name.value);
-                        if routed
+                        if let Some((_, _, parameters)) = routed
                             .iter()
-                            .any(|(class, method)| *class == full && *method == name)
+                            .find(|(class, method, _)| *class == full && *method == name)
                         {
-                            methods.push(method);
+                            methods.push((method, parameters.as_slice()));
                         }
                     }
                 }
                 // The route builds the controller with no arguments, so a routed class
                 // holds no constructor and no property (P2R-781).
-                let routed_here = routed.iter().any(|(class, _)| *class == full);
+                let routed_here = routed.iter().any(|(class, _, _)| *class == full);
                 let built = class.members.iter().any(|member| match member {
                     ClassLikeMember::Property(_) => true,
                     ClassLikeMember::Method(method) => {
@@ -139,10 +139,10 @@ pub fn lower(
     };
     let mut pieces = Vec::new();
     let mut calls = Vec::new();
-    for method in methods {
+    for (method, parameters) in methods {
         let name_at = method.name.span().start.offset as usize;
         let (method_pieces, call) =
-            method_pieces(method, source, &resolve, views, every_key).ok_or(name_at)?;
+            method_pieces(method, parameters, source, &resolve, views, every_key).ok_or(name_at)?;
         pieces.extend(method_pieces);
         calls.push(call);
     }
@@ -168,6 +168,7 @@ pub fn lower(
 /// when the method is outside the form of P2R-781.
 fn method_pieces(
     method: &Method<'_>,
+    path_parameters: &[String],
     source: &str,
     resolve: &dyn Fn(&[u8]) -> String,
     views: &[String],
@@ -189,36 +190,58 @@ fn method_pieces(
         return None;
     }
     let mut pieces = Vec::new();
-    // The request, which the view's helpers read.
-    match method
-        .parameter_list
-        .parameters
-        .iter()
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [] => {
-            let span = method.parameter_list.span();
-            pieces.push(Piece {
-                start: span.start.offset as usize,
-                end: span.end.offset as usize,
-                text: "(\\Illuminate\\Http\\Request $request)".to_owned(),
-                copied: Vec::new(),
-            });
-        }
-        [parameter] => {
-            let request = matches!(&parameter.hint, Some(Hint::Identifier(name)) if resolve(name.value()) == "illuminate\\http\\request")
-                && parameter.variable.name == b"$request"
-                && parameter.default_value.is_none()
-                && parameter.ellipsis.is_none()
-                && parameter.ampersand.is_none()
-                && parameter.modifiers.is_empty()
-                && parameter.attribute_lists.is_empty();
-            if !request {
-                return None;
+    // An optional `Request $request`, then one `string $<name>` per path parameter in the
+    // path's order (P2R-781).
+    let bare = |parameter: &FunctionLikeParameter<'_>| {
+        parameter.default_value.is_none()
+            && parameter.ellipsis.is_none()
+            && parameter.ampersand.is_none()
+            && parameter.modifiers.is_empty()
+            && parameter.attribute_lists.is_empty()
+    };
+    let declared: Vec<&FunctionLikeParameter<'_>> =
+        method.parameter_list.parameters.iter().collect();
+    let has_request = declared.first().is_some_and(|parameter| {
+        matches!(&parameter.hint, Some(Hint::Identifier(name)) if resolve(name.value()) == "illuminate\\http\\request")
+            && parameter.variable.name == b"$request"
+            && bare(parameter)
+    });
+    let rest = if has_request {
+        &declared[1..]
+    } else {
+        &declared[..]
+    };
+    let matches_path = rest.len() == path_parameters.len()
+        && rest.iter().zip(path_parameters).all(|(parameter, name)| {
+            bare(parameter)
+                && matches!(&parameter.hint, Some(Hint::String(_)))
+                && parameter.variable.name == format!("${name}").as_bytes()
+        });
+    if !matches_path {
+        return None;
+    }
+    // The request, which the view's helpers read, comes first.
+    if !has_request {
+        match declared.first() {
+            None => {
+                let span = method.parameter_list.span();
+                pieces.push(Piece {
+                    start: span.start.offset as usize,
+                    end: span.end.offset as usize,
+                    text: "(\\Illuminate\\Http\\Request $request)".to_owned(),
+                    copied: Vec::new(),
+                });
+            }
+            Some(first) => {
+                let at = first.span().start.offset as usize;
+                pieces.push(Piece {
+                    start: at,
+                    end: at,
+                    text: "\\Illuminate\\Http\\Request $request, ".to_owned(),
+                    copied: Vec::new(),
+                });
             }
         }
-        _ => return None,
     }
     let hint = method.return_type_hint.as_ref()?.hint.span();
     pieces.push(Piece {
@@ -363,8 +386,8 @@ mod tests {
         let views = ["pages.page".to_owned()];
         let class = "app\\http\\controllers\\pagecontroller".to_owned();
         let routed = [
-            (class.clone(), "hours".to_owned()),
-            (class, "prices".to_owned()),
+            (class.clone(), "hours".to_owned(), Vec::new()),
+            (class, "prices".to_owned(), Vec::new()),
         ];
         let lowered = lower(CONTROLLER, &routed, &views, &|_| Vec::new())
             .expect("form")
@@ -427,7 +450,7 @@ mod tests {
     fn a_method_outside_the_form_stops_at_its_name() {
         let views = ["pages.page".to_owned()];
         let class = "app\\http\\controllers\\pagecontroller".to_owned();
-        let hours = [(class.clone(), "hours".to_owned())];
+        let hours = [(class.clone(), "hours".to_owned(), Vec::new())];
         let early = CONTROLLER.replace(
             "$page = Page::findBySlug('hours');",
             "if (true) { return view('pages.page', compact('page')); }",
@@ -442,7 +465,7 @@ mod tests {
             lower(&unknown, &hours, &views, &|_| Vec::new()).err(),
             Some(at)
         );
-        let other = [(class.clone(), "other".to_owned())];
+        let other = [(class.clone(), "other".to_owned(), Vec::new())];
         assert!(
             lower(CONTROLLER, &other, &views, &|_| Vec::new())
                 .expect("form")

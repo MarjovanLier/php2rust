@@ -417,13 +417,13 @@ fn routes(cursor: &mut Cursor<'_>) -> Result<Vec<(String, String, String, String
 }
 
 /// The module `routes` of a site app from `routes/web.php` in the form of P2R-721, with the
-/// health route first when `health` is set (P2R-726), and each controller route's class
-/// and method in lower case, whose marks the module holds (P2R-780); or its problem line.
+/// health route first when `health` is set (P2R-726), and each controller route, whose
+/// marks the module holds (P2R-780); or its problem line.
 pub fn web_table(
     file: ReadFile,
     health: bool,
     views: &[String],
-) -> Result<(String, Vec<(String, String)>), String> {
+) -> Result<(String, Vec<ControllerRoute>), String> {
     let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
     let tokens = tokens(&parsed);
     let mut cursor = Cursor {
@@ -512,10 +512,21 @@ pub fn controller_mark(n: usize) -> String {
     format!("__php2rust_controller_{n}__")
 }
 
+/// A controller route: the class's full name in lower case, the method as the route
+/// names it, and the names of the path's parameters in order (P2R-780).
+pub type ControllerRoute = (String, String, Vec<String>);
+
 /// The action of a controller route: the converted method on a new controller, called
-/// with the request (P2R-780, P2R-781).
-pub fn controller_action(path: &str, method: &str) -> String {
-    format!("|request| {path}::new().{method}(request)")
+/// with the request and the path's `parameters` decoded values (P2R-780, P2R-781).
+pub fn controller_action(path: &str, method: &str, parameters: usize) -> String {
+    if parameters == 0 {
+        return format!("|request| {path}::new().{method}(request)");
+    }
+    let values: Vec<String> = (0..parameters).map(|at| format!("&values[{at}]")).collect();
+    format!(
+        "|request, values| {path}::new().{method}(request, {})",
+        values.join(", ")
+    )
 }
 
 /// The statements of `routes/web.php`.
@@ -524,7 +535,7 @@ fn web_routes(
     health: bool,
     views: &[String],
     names: &mut Vec<(String, String)>,
-    controllers: &mut Vec<(String, String)>,
+    controllers: &mut Vec<ControllerRoute>,
 ) -> Result<Vec<WebRoute>, usize> {
     const ANY: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
     const GET: [&str; 2] = ["GET", "HEAD"];
@@ -591,6 +602,8 @@ fn web_routes(
             }
         }
         cursor.expect(",")?;
+        // A controller route captures its path's parameters for its method (P2R-780).
+        let mut controller = false;
         let action = if redirect {
             let to_at = cursor.at;
             let to = single_quoted(cursor)?;
@@ -611,11 +624,26 @@ fn web_routes(
             cursor.expect_all(":: class ,")?;
             let method = single_quoted(cursor)?;
             cursor.expect("]")?;
-            if segments.iter().any(|segment| parameter(segment).is_some()) {
-                return Err(path_at);
+            // Its path's parameters, none of them optional, reach the method by name.
+            let mut parameters = Vec::new();
+            for segment in &segments {
+                match parameter(segment) {
+                    Some((_, true)) => return Err(path_at),
+                    Some((name, false)) => parameters.push(name.to_owned()),
+                    None => {}
+                }
             }
-            controllers.push((class, method));
-            format!("Action::View({})", controller_mark(controllers.len() - 1))
+            controller = true;
+            let action = if parameters.is_empty() {
+                "View"
+            } else {
+                "Page"
+            };
+            controllers.push((class, method, parameters));
+            format!(
+                "Action::{action}({})",
+                controller_mark(controllers.len() - 1)
+            )
         } else {
             cursor.eat("static");
             let arrow = cursor.eat("fn");
@@ -657,8 +685,9 @@ fn web_routes(
             cursor.expect_all("-> name (")?;
             let name_at = cursor.at;
             let name = single_quoted(cursor)?;
+            let has_parameters = segments.iter().any(|segment| parameter(segment).is_some());
             if redirect
-                || segments.iter().any(|segment| parameter(segment).is_some())
+                || (has_parameters && !controller)
                 || names.iter().any(|(other, _)| *other == name)
             {
                 return Err(name_at);
@@ -669,7 +698,10 @@ fn web_routes(
             } else {
                 format!("/{}", segments.join("/"))
             };
-            names.push((name, shown));
+            // `route()` reads only a name without parameters (P2R-761, P2R-780).
+            if !has_parameters {
+                names.push((name, shown));
+            }
         }
         // `->where('<name>', '.*')` on the last parameter lets it match `/` too.
         let mut open = None;
@@ -717,6 +749,8 @@ fn web_routes(
                     };
                     if optional {
                         pattern.push_str(&format!("(?:/{requirement})?"));
+                    } else if controller {
+                        pattern.push_str(&format!("/({requirement})"));
                     } else {
                         pattern.push_str(&format!("/{requirement}"));
                     }

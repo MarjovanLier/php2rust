@@ -409,12 +409,27 @@ fn two_calls_of_a_view_with_other_keys_stop() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// P2R-780: a controller route takes no path parameter.
+/// P2R-781: a method takes each path parameter of its route as a `string` of its name.
 #[test]
-fn a_controller_route_with_a_parameter_stops() {
-    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/page/{slug}', [PageController::class, 'show']);\n";
-    let class = "final class PageController\n{\n    public function show(): View\n    {\n        return view('pages.page', ['title' => 'a']);\n    }\n}\n";
+fn a_controller_without_its_path_parameter_stops() {
+    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/page/{slug}', [PageController::class, 'show'])->name('page');\n";
+    let class = "final class PageController\n{\n    public function show(string $name): View\n    {\n        return view('pages.page', ['title' => $name]);\n    }\n}\n";
     let Some(dir) = controller_site("controller-parameter", web, class) else {
+        return;
+    };
+    stops_first(
+        &dir,
+        "app/app/Http/Controllers/PageController.php:11:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]) (P2R-781)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-780: a controller route takes no optional path parameter.
+#[test]
+fn a_controller_route_with_an_optional_parameter_stops() {
+    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/page/{slug?}', [PageController::class, 'show']);\n";
+    let class = "final class PageController\n{\n    public function show(string $slug): View\n    {\n        return view('pages.page', ['title' => $slug]);\n    }\n}\n";
+    let Some(dir) = controller_site("controller-optional", web, class) else {
         return;
     };
     stops_first(

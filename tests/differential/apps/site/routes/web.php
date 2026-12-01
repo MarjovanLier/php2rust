@@ -22,6 +22,7 @@ Route::get('/about', static fn() => view('pages.about'))->name('about');
 Route::get('/hours', [PageController::class, 'hours'])->name('hours');
 Route::get('/prices', [PageController::class, 'prices'])->name('prices');
 Route::get('/noted', [PageController::class, 'noted'])->name('noted');
+Route::get('/pages/{slug}', [PageController::class, 'show'])->name('pages.show');
 
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');

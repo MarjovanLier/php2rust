@@ -245,6 +245,8 @@ pub enum Action {
     Health,
     /// A closure that returns `view('<name>')`: the view's function (P2R-761).
     View(fn(&http::Request) -> String),
+    /// A controller's page whose path has parameters, which it gets decoded (P2R-780).
+    Page(fn(&http::Request, &[String]) -> String),
 }
 
 /// `e($value)` of a string: `htmlspecialchars` with `ENT_QUOTES` and `ENT_SUBSTITUTE`, which
@@ -1234,8 +1236,20 @@ fn routed(
                 body: views::health_up(&settings().app_name, elapsed.round() as u128),
             };
         }
+        // The decoded text of each parameter a controller's path captures (P2R-780).
+        let values: Vec<String> = patterns()[index]
+            .captures(&decoded)
+            .map(|groups| {
+                groups
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .map(|group| group.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
         return std::panic::catch_unwind(|| {
-            web(route, method, target, headers, body, origin, json)
+            web(route, method, target, headers, body, origin, json, &values)
         })
         .unwrap_or_else(|_| error(500, "Server Error", json));
     }
@@ -1280,6 +1294,7 @@ fn web(
     body: &[u8],
     origin: &Origin,
     json: bool,
+    values: &[String],
 ) -> Response {
     let header = |name: &str| {
         headers
@@ -1324,17 +1339,23 @@ fn web(
         let mut answer = hit.unwrap_or_else(|| match route.action {
             Action::Redirect(to) => redirect(to),
             // A view's page, which reads the request through the trusted proxies (P2R-761).
-            Action::View(view) => {
+            // A controller's page gets the path's parameters too (P2R-780).
+            Action::View(_) | Action::Page(_) => {
                 let mut request = request.clone().with_headers(headers, routes::TRUSTED);
                 request.token.clone_from(&token);
                 session.lend_to(&mut request);
+                let body = match route.action {
+                    Action::View(view) => view(&request),
+                    Action::Page(page) => page(&request, values),
+                    _ => String::new(),
+                };
                 Response {
                     status: 200,
                     headers: vec![
                         ("Cache-Control", b"no-cache, private".to_vec()),
                         ("Content-Type", b"text/html; charset=utf-8".to_vec()),
                     ],
-                    body: view(&request),
+                    body,
                 }
             }
             _ => Response {

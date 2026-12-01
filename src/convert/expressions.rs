@@ -112,6 +112,15 @@ impl Converter<'_> {
                 self.array_key_exists(call, expression)
             }
             Expression::Construct(Construct::Isset(isset)) => self.isset(isset, expression),
+            // `empty()` of a list, which is true for `[]` only (P2R-255).
+            Expression::Construct(Construct::Empty(empty)) => {
+                let (value, ty) = self.expression(empty.value)?;
+                if !matches!(ty, RustType::Vec(_)) {
+                    self.refuse(expression, "empty() converts only of a list (P2R-255)");
+                    return None;
+                }
+                Some((RExpr::Method(Box::new(value), "is_empty"), RustType::Bool))
+            }
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"intdiv") => {
                 self.intdiv(call, expression)
             }

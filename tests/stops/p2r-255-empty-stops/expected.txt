@@ -1,0 +1,3 @@
+input.php:8:12: empty() converts only of a list (P2R-255)
+input.php:8:28: empty() converts only of a list (P2R-255)
+input.php:8:45: empty() converts only of a list (P2R-255)

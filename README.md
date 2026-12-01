@@ -770,6 +770,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   the first answer's `date` among them; the converted site sends its own.
 - A `route()` that throws while a site's own error view renders: Laravel answers its
   fallback page with the view's status, the converted site its 500.
+- `json_encode()` of a string that is not valid UTF-8 in PHP: PHP gives `false`, the
+  Rust encodes the string with U+FFFD in place of each byte that does not decode.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

@@ -702,6 +702,9 @@ requirement IDs.
     renders (an empty value, or braces in it): Laravel answers its
     fallback page with the error view's status (404 for the own 404
     view, measured on PHP 8.3 and 8.6), the converted site its 500.
+  - `json_encode()` of P2R-890 with a string that is not valid UTF-8 in
+    PHP: PHP gives `false`, which prints nothing; the Rust string holds
+    U+FFFD there and encodes.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -7267,6 +7270,39 @@ view's variables; a null model takes the view's `@else`.
   passes data to and a closure route also shows MUST stop at the
   controller's call with `every call of the view <name> passes the same
   keys (P2R-782)`.
+
+## 80. JSON documents (ADR 0018, decision 14)
+
+A site's seo component builds its structured data as nested arrays and
+writes them with `json_encode()`. Such an array is a document: it exists
+only to be encoded, so the output holds it as a tree of two static kinds,
+a list or a map of literal string keys, and never models PHP's dynamic
+arrays (ADR 0015).
+
+- **P2R-890** `json_encode(<document>)` and `json_encode(<document>,
+  <flags>)`, where `<flags>` is `0` or `JSON_UNESCAPED_SLASHES`,
+  `JSON_PRETTY_PRINT` and `JSON_UNESCAPED_UNICODE` joined by `|`, MUST
+  convert to the string PHP writes. A document is an array literal whose
+  elements are all values (a list) or all `'<key>' => <value>` with
+  distinct string-literal keys that PHP keeps as strings (a map: a key
+  such as `'0'` or `'-5'`, which PHP turns into an int, stops); a value
+  is a document, `null`, or a value of type `string`, `int`, `bool` or one
+  of those that may be null. The string is PHP's: an empty array as `[]`;
+  `"`, `\` and, without `JSON_UNESCAPED_SLASHES`, `/` escaped; `\b`,
+  `\f`, `\n`, `\r`, `\t` and `\u00XX` for the other bytes below `0x20`;
+  without `JSON_UNESCAPED_UNICODE` every character above ASCII as
+  `\uXXXX` in lower-case hex, as UTF-16 surrogate pairs above `U+FFFF`,
+  and with it U+2028 and U+2029 still escaped; DEL kept; under
+  `JSON_PRETTY_PRINT` four spaces per level, one item per line and `": "`
+  after a key. Mago types the call `string|false`; a document of these
+  forms always encodes, so the value is a `String`, and a variable that
+  holds it reads as one. A float, an object, any other array or value, and
+  any other flag MUST stop with `json_encode() converts only a list or a
+  map of string keys of strings, ints, bools, null and such arrays
+  (P2R-890)`, or for the flags `json_encode() converts only with
+  JSON_UNESCAPED_SLASHES, JSON_PRETTY_PRINT and JSON_UNESCAPED_UNICODE as
+  its flags (P2R-890)`. Checked by a case folder against PHP and a golden
+  fixture of escapes under each flag on PHP 8.3 to 8.6.
 
 ## Spec checklist
 

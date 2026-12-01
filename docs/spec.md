@@ -961,7 +961,9 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
   variable, as a `foreach` value is (P2R-41).
   - `$v !== null` (or `null !== $v`), where `$v` is a variable or parameter,
     and `$v` alone where its type is `Option` of a class, which PHP reads as
-    true whenever it holds an object (and `!$v` as `$v === null` below),
+    true whenever it holds an object (and `!$v` as `$v === null` below; in
+    any other condition, of `!`, `&&`, `||`, `?:` or a loop, such a value
+    converts to `.is_some()` without a binding),
     as the condition of an `if` or `elseif` or as an operand of the
     top-level `&&` chain of that condition, becomes `let Some(v) = ...` in an
     `if let` or `else if let` (a let chain when the condition has other
@@ -7055,9 +7057,12 @@ view's variables; a null model takes the view's `@else`.
   statement MUST be its only `return`: `return view('<name>', <data>);`,
   where `<name>` is a literal of a site's own view and `<data>` is
   `compact('<a>', ..)` of literals or a literal array of string keys,
-  `['<a>' => <expression>, ..]`. Otherwise it MUST stop with `a page of a
+  `['<a>' => <expression>, ..]`. Its class holds no constructor and no
+  property, because the route builds it with no arguments. Otherwise it
+  MUST stop with `a page of a
   controller converts only as one return of view('<name>', compact(..)) or
-  view('<name>', ['<key>' => ..]) (P2R-781)` at the method's name. The tool
+  view('<name>', ['<key>' => ..]) (P2R-781)` at the method's name, or at
+  the class's name for a constructor or property. The tool
   lowers the method in its file, keeping the offset of each piece it keeps,
   as P2R-760 does: the request becomes its parameter, the return type
   `string`, and the `return` calls the view's function with each key as a

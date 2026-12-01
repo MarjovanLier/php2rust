@@ -6922,7 +6922,11 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   own `config/<file>.php` when its top-level key is there, else from
   Laravel's own `config/<file>.php`, and null when neither holds the key,
   because Laravel merges its own config files with the site's by
-  top-level key. A key whose value is an array, a file outside the forms
+  top-level key; under an option of `LoadConfiguration::mergeableOptions`
+  (`logging.channels`, `cache.stores` and the like) the merge goes one
+  level deeper, so the site's file decides only where it holds the key's
+  first two parts (measured with `logging.channels.extra` in the site's
+  file: `logging.channels.stack.driver` still gives Laravel's `stack`). A key whose value is an array, a file outside the forms
   of P2R-750, or any other call of `config()` in a view MUST stop with
   `config() in a view converts only as config('<file>.<key>') of a
   string, int, bool or null value (P2R-753)`.

@@ -5319,8 +5319,9 @@ own tests check them (P2R-609).
   test shares, one fixture's build at a time, and the harness copies the
   binary into the fixture's own work directory, because every app's
   binary is named `app` and cargo leaves a fresh crate's binary as it is;
-  that copy serves a new SQLite file that `artisan migrate
-  --force` made, with `DB_DATABASE` naming it, on a free port of
+  that copy serves a new
+  SQLite file that `artisan migrate --force` made, with `DB_DATABASE`
+  naming it, on a free port of
   `127.0.0.1`, where the cases are sent in order and compared as for PHP.
   An app that does not convert or a crate that does not build fails the
   fixture with php2rust's or cargo's output.

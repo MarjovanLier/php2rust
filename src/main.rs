@@ -388,6 +388,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             .collect(),
         config: read.config.clone(),
         site: false,
+        view_types: false,
     };
     let converted = convert::convert_crate(inputs, included, migrations, targets, (true, &parts));
     if let (true, Some(table), Ok((files, calls, middleware))) =
@@ -459,11 +460,191 @@ struct SiteApp<'a> {
 
 /// The site's own Blade views lowered to PHP inputs in the namespace `BladeViews`, one
 /// function each (P2R-760); the error is the problem lines of the views that do not lower.
+/// The types each prop of a component takes at its calls, as the parts of Mago's union, by
+/// the component's function and the prop (P2R-762).
+type PropTypes = std::collections::HashMap<(String, String), std::collections::BTreeSet<String>>;
+
+/// The parts of a union as Mago writes it, split at each `|` outside `<>`, `{}` and `()`.
+fn union_parts(text: &str) -> Vec<String> {
+    let (mut parts, mut depth, mut start) = (Vec::new(), 0i32, 0);
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' | '{' | '(' => depth += 1,
+            '>' | '}' | ')' => depth -= 1,
+            '|' if depth == 0 => {
+                parts.push(text[start..at].trim().to_owned());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim().to_owned());
+    parts
+}
+
+/// The prop types of the lines that the first pass gives (P2R-762).
+fn prop_types(text: &str) -> PropTypes {
+    let mut types = PropTypes::new();
+    for line in text.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(function), Some(prop), Some(ty)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let entry = types
+            .entry((function.to_owned(), prop.to_owned()))
+            .or_default();
+        entry.extend(union_parts(ty));
+    }
+    types
+}
+
+/// The native hint and the docblock type of a prop with the type parts its calls give and
+/// its default, or `None` for parts of more than one kind, `mixed`, or a class inside a
+/// generic type (P2R-762).
+fn prop_hint(
+    parts: &std::collections::BTreeSet<String>,
+    default: Option<&str>,
+) -> Option<(String, String)> {
+    let mut parts = parts.clone();
+    let default_kind = match default {
+        Some("null") => Some("null"),
+        Some("true" | "false") => Some("bool"),
+        Some(text) if text.starts_with('\'') => Some("string"),
+        Some(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => Some("int"),
+        _ => None,
+    };
+    parts.extend(default_kind.map(str::to_owned));
+    let nullable = parts.remove("null");
+    // Mago refines a scalar with words before it (`truthy-lowercase-string`).
+    let refined = |part: &str, base: &str| {
+        part == base
+            || part.strip_suffix(base).is_some_and(|words| {
+                words.ends_with('-') && words.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            })
+    };
+    let kind = |part: &str| -> Option<String> {
+        let generic = part.contains(['<', '{']);
+        Some(match part {
+            _ if refined(part, "string") => "string".to_owned(),
+            _ if refined(part, "int") || part.starts_with("int<") => "int".to_owned(),
+            "float" => "float".to_owned(),
+            "bool" | "true" | "false" => "bool".to_owned(),
+            "array" => "array".to_owned(),
+            _ if generic && part.contains('\\') => return None,
+            _ if part.starts_with("list<")
+                || part.starts_with("non-empty-list<")
+                || part.starts_with("array<")
+                || part.starts_with("non-empty-array<")
+                || part.starts_with("array{") =>
+            {
+                "array".to_owned()
+            }
+            // A class, which Mago names in full; its pseudo-types (`mixed`) are lower case.
+            _ if (part.contains('\\') || part.starts_with(|c: char| c.is_ascii_uppercase()))
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'\\') =>
+            {
+                format!("\\{part}")
+            }
+            _ => return None,
+        })
+    };
+    let kinds: std::collections::BTreeSet<String> =
+        parts.iter().map(|part| kind(part)).collect::<Option<_>>()?;
+    let kinds: Vec<String> = kinds.into_iter().collect();
+    let [hint] = kinds.as_slice() else {
+        return None;
+    };
+    // A scalar's docblock type is its kind; an array keeps Mago's parts, a class its name.
+    let scalar = matches!(hint.as_str(), "string" | "int" | "float" | "bool");
+    let doc: Vec<String> = if scalar {
+        vec![hint.clone()]
+    } else {
+        parts
+            .iter()
+            .map(|part| {
+                if part.contains(['<', '{']) || !hint.starts_with('\\') {
+                    part.clone()
+                } else {
+                    format!("\\{part}")
+                }
+            })
+            .collect()
+    }
+    .into_iter()
+    .chain(nullable.then(|| "null".to_owned()))
+    .collect();
+    let hint = if nullable {
+        format!("?{hint}")
+    } else {
+        hint.clone()
+    };
+    Some((hint, doc.join("|")))
+}
+
+/// The types of the props of the site's components, from Mago's types at their calls; a
+/// pass runs again while a type changes, since a layout passes its own props on (P2R-762).
+fn component_types(
+    app: (&Path, &[PathBuf], &convert::app::Read),
+    analysis: (
+        &[mago_php_version::PHPVersion],
+        &[convert::Included],
+        &Option<Vec<convert::Migration>>,
+    ),
+    below: &dyn Fn(&str) -> String,
+    inputs: &[convert::Input],
+) -> PropTypes {
+    let ((input, views, read), (targets, included, migrations)) = (app, analysis);
+    let mut types = PropTypes::new();
+    for _ in 0..4 {
+        let (lowered, _) = lower_views(input, below, views, &types);
+        if lowered.is_empty() {
+            break;
+        }
+        let mut all = inputs.to_vec();
+        all.extend(lowered);
+        let parts = convert::app::Parts {
+            routes: Vec::new(),
+            middleware: read
+                .middleware
+                .iter()
+                .map(|(class, _)| class.clone())
+                .collect(),
+            config: read.config.clone(),
+            site: true,
+            view_types: true,
+        };
+        let pass = convert::convert_crate(
+            all,
+            included.to_vec(),
+            migrations.clone(),
+            &targets[..1],
+            (true, &parts),
+        );
+        let Ok((files, _, _)) = pass else {
+            break;
+        };
+        let next = files
+            .iter()
+            .find(|(path, _)| path == "view-types")
+            .map(|(_, text)| prop_types(text))
+            .unwrap_or_default();
+        if next == types {
+            break;
+        }
+        types = next;
+    }
+    types
+}
+
 fn lower_views(
     input: &Path,
     below: &dyn Fn(&str) -> String,
     views: &[PathBuf],
-) -> Result<Vec<convert::Input>, String> {
+    types: &PropTypes,
+) -> (Vec<convert::Input>, String) {
     let mut sources = Vec::new();
     for path in views {
         let name = path.to_string_lossy().replace('\\', "/");
@@ -488,6 +669,24 @@ fn lower_views(
             .find(|(other, _)| other == view)
             .map(|(_, found)| found.clone())
     };
+    // The text that names views: the site's own PHP and its views.
+    let mut naming: Vec<String> = sources
+        .iter()
+        .map(|(_, _, source)| source.clone())
+        .collect();
+    for directory in ["app", "routes"] {
+        naming.extend(php_texts(&input.join(directory)));
+    }
+    let named = |view: &str| {
+        let tag = view
+            .strip_prefix("components.")
+            .map(|name| format!("<x-{name}"));
+        naming.iter().any(|text| {
+            text.contains(&format!("'{view}'"))
+                || text.contains(&format!("\"{view}\""))
+                || tag.as_ref().is_some_and(|tag| text.contains(tag.as_str()))
+        })
+    };
     let mut lowered = Vec::new();
     for (name, view, source) in &sources {
         if view.starts_with("errors.") {
@@ -497,8 +696,30 @@ fn lower_views(
             ));
             continue;
         }
+        if view.starts_with("vendor.") {
+            problems.push_str(&format!(
+                "{}:1:1: a site's own view of a package replaces the package's, which the converted site does not serve yet (P2R-760)\n",
+                below(name)
+            ));
+            continue;
+        }
+        // Laravel renders a view only by its name: one the site names nowhere is never
+        // rendered (P2R-760).
+        if !named(view) {
+            continue;
+        }
         let own = component(view).unwrap_or_default();
-        match convert::blade_lower::lower(view, source, &own, &component) {
+        let function = convert::blade_lower::function_name(view);
+        let typed = |prop: &str| {
+            let default = own
+                .iter()
+                .find(|other| other.name == prop)
+                .and_then(|other| other.default.as_deref());
+            types
+                .get(&(format!("bladeviews\\{function}"), prop.to_owned()))
+                .and_then(|parts| prop_hint(parts, default))
+        };
+        match convert::blade_lower::lower(view, source, &own, &component, &typed) {
             Ok(done) => {
                 let header = "<?php\n\ndeclare(strict_types=1);\n\nnamespace BladeViews;\n\n";
                 let map = done
@@ -516,11 +737,24 @@ fn lower_views(
             Err(at) => problems.push_str(&view_problem(below(name), source, at)),
         }
     }
-    if problems.is_empty() {
-        Ok(lowered)
-    } else {
-        Err(problems)
+    (lowered, problems)
+}
+
+/// The text of each PHP file below `directory`, for the names of views it holds.
+fn php_texts(directory: &Path) -> Vec<String> {
+    let mut texts = Vec::new();
+    let Ok(entries) = fs::read_dir(directory) else {
+        return texts;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            texts.extend(php_texts(&path));
+        } else if path.extension().is_some_and(|extension| extension == "php") {
+            texts.extend(fs::read_to_string(&path));
+        }
     }
+    texts
 }
 
 /// The problem line of a view at the byte offset `at`, which the lowering does not read.
@@ -539,7 +773,14 @@ fn view_problem(shown: String, source: &str, at: usize) -> String {
 
 /// Converts a site app whole (P2R-720 to P2R-727): its read files, `routes/web.php`, the
 /// views of Laravel it answers with, and `app/` when it holds code.
-fn convert_site(app: SiteApp<'_>) -> ExitCode {
+fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
+    // The typed session helpers of the lowered views (P2R-763).
+    if !app.views.is_empty() {
+        app.included.push(convert::Included {
+            name: "php2rust://blade-helpers.php".to_owned(),
+            source: convert::blade_lower::HELPERS.as_bytes().to_vec(),
+        });
+    }
     let shown = app.shown;
     let mut problems = app.read.problems.clone();
     let below = |name: &str| {
@@ -664,10 +905,15 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
-    match lower_views(app.input, &below, app.views) {
-        Ok(lowered) => inputs.extend(lowered),
-        Err(lines) => problems.push_str(&lines),
-    }
+    let types = component_types(
+        (app.input, app.views, app.read),
+        (app.targets, &app.included, &app.migrations),
+        &below,
+        &inputs,
+    );
+    let (lowered, lines) = lower_views(app.input, &below, app.views, &types);
+    inputs.extend(lowered);
+    problems.push_str(&lines);
     let converted = if inputs.is_empty() {
         Ok((
             Vec::new(),
@@ -684,6 +930,7 @@ fn convert_site(app: SiteApp<'_>) -> ExitCode {
                 .collect(),
             config: app.read.config.clone(),
             site: true,
+            view_types: false,
         };
         convert::convert_crate(
             inputs,
@@ -1046,4 +1293,40 @@ fn write_atomically(output: &Path, text: &str) -> std::io::Result<()> {
 fn invalid(reason: String) -> ExitCode {
     eprintln!("{reason}");
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(list: &[&str]) -> std::collections::BTreeSet<String> {
+        list.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_prop_takes_the_kind_its_calls_give() {
+        assert_eq!(
+            union_parts("list<array{'a': string|int}>|null"),
+            ["list<array{'a': string|int}>", "null"]
+        );
+        let string = parts(&["truthy-lowercase-string", "uppercase-non-empty-string"]);
+        assert_eq!(
+            prop_hint(&string, None),
+            Some(("string".to_owned(), "string".to_owned()))
+        );
+        assert_eq!(
+            prop_hint(&parts(&["App\\Data\\Seo"]), Some("null")),
+            Some((
+                "?\\App\\Data\\Seo".to_owned(),
+                "\\App\\Data\\Seo|null".to_owned()
+            ))
+        );
+        assert_eq!(
+            prop_hint(&parts(&["list<string>"]), Some("[]")),
+            Some(("array".to_owned(), "list<string>".to_owned()))
+        );
+        assert_eq!(prop_hint(&parts(&["string", "int"]), None), None);
+        assert_eq!(prop_hint(&parts(&["mixed"]), None), None);
+        assert_eq!(prop_hint(&parts(&["list<App\\Data\\Seo>"]), None), None);
+    }
 }

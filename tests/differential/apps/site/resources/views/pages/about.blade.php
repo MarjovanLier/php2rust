@@ -16,9 +16,10 @@
     @endif
     <ul>
     @foreach ($topics as $topic)
-        <li>{{ $topic }}</li>
+        <li><x-note :note="$topic" label="Topic" /></li>
     @endforeach
     </ul>
+    <x-note :note="strtoupper($topics[0])" />
     @forelse ($archive as $old)
         <p>{{ $old }}</p>
     @empty

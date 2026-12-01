@@ -23,6 +23,34 @@ pub fn label(name: Option<&str>) -> String {
     .to_string();
 }
 
+pub fn first(value: Option<&str>) -> Option<String> {
+    return value.map(ToOwned::to_owned);
+}
+
+pub fn tested(value: Option<&str>) -> String {
+    let mut out = String::from("");
+    if first(value)
+        .as_deref()
+        .is_some_and(|text| !text.is_empty() && text != "0")
+    {
+        out += "if ";
+    }
+    if !first(value)
+        .as_deref()
+        .is_some_and(|text| !text.is_empty() && text != "0")
+    {
+        out += "not ";
+    }
+    if first(value)
+        .as_deref()
+        .is_some_and(|text| !text.is_empty() && text != "0")
+        && value != Some(" ")
+    {
+        out += "and";
+    }
+    return out;
+}
+
 fn main() {
     for value in vec![
         None,
@@ -35,6 +63,8 @@ fn main() {
         print!("{}", shown(value.as_deref()));
         print!("|");
         print!("{}", label(value.as_deref()));
+        print!("|");
+        print!("{}", tested(value.as_deref()));
         print!("\n");
     }
 }

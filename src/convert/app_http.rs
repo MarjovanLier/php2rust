@@ -611,6 +611,12 @@ pub struct Request {
     pub headers: Vec<(String, Vec<u8>)>,
     /// Whether Laravel's `TrustProxies` has trusted the proxies for this read (P2R-732).
     pub trusted: bool,
+    /// The session's token, which a view's `@csrf` writes (P2R-763).
+    pub token: String,
+    /// The session's string attributes, which a view's `session()` reads (P2R-763).
+    pub session: Vec<(String, String)>,
+    /// The flashed old input's strings, which a view's `old()` reads (P2R-763).
+    pub old: Vec<(String, String)>,
 }
 
 impl Request {
@@ -656,6 +662,9 @@ impl Request {
             query: raw_query,
             headers: Vec::new(),
             trusted: false,
+            token: String::new(),
+            session: Vec::new(),
+            old: Vec::new(),
         }
     }
 

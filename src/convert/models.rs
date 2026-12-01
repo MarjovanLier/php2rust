@@ -2788,6 +2788,7 @@ fn tell(codebase: &mut CodebaseMetadata, key: &[u8], fields: &[Field]) {
 
 /// A file of `--migrations`: the path its reasons print, and its bytes, or none when it
 /// could not be read or is not UTF-8 (P2R-400).
+#[derive(Clone)]
 pub struct Migration {
     pub shown: String,
     pub source: Option<Vec<u8>>,

@@ -79,6 +79,7 @@ mod throws;
 mod unions;
 mod uses;
 mod variables;
+mod view_types;
 
 /// The first line of every output (P2R-52).
 pub const HEADER: &str =
@@ -94,6 +95,7 @@ pub enum Failure {
 
 /// One input file: the path its problems print (P2R-03, P2R-171), the name Mago knows it
 /// by, and its bytes.
+#[derive(Clone)]
 pub struct Input {
     pub shown: String,
     pub name: String,
@@ -108,6 +110,7 @@ pub type ViewMap = Vec<(usize, usize, usize)>;
 
 /// A file of `--include`, read for its symbols only: the name Mago knows it by, and its
 /// bytes (P2R-340).
+#[derive(Clone)]
 pub struct Included {
     pub name: String,
     pub source: Vec<u8>,
@@ -421,6 +424,16 @@ fn analyse_for(
             resolved: names,
             artifacts,
         });
+    }
+    // The first pass over a site's views asks only for the types at the calls of its
+    // components (P2R-762).
+    if parts.view_types {
+        let text = view_types::argument_types(programs, resolved, &analysed);
+        return Ok(Ok((
+            vec![("view-types".to_owned(), text)],
+            Vec::new(),
+            Vec::new(),
+        )));
     }
     let units: Vec<Program<'_>> = flats
         .iter()

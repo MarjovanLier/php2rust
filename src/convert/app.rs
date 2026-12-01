@@ -913,6 +913,9 @@ pub struct Parts {
     pub config: Vec<(String, ConfigValue)>,
     /// True for a site app, whose middleware convert as classes (P2R-733).
     pub site: bool,
+    /// True for the pass that only gives the types at the calls of a site's components
+    /// (P2R-762).
+    pub view_types: bool,
 }
 
 /// The names of Laravel 13's own config files, which Laravel reads itself (P2R-702).

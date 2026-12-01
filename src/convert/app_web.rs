@@ -264,6 +264,137 @@ pub fn escaped(value: &str) -> String {
     out
 }
 
+/// `csrf_token()` in a view: the session's token (P2R-763).
+pub fn csrf_token(request: &http::Request) -> String {
+    request.token.clone()
+}
+
+/// `@vite([..])` in a view: Laravel's tags for the entry points from the build's
+/// `public/build/manifest.json`, which Laravel reads at each request; a missing manifest or
+/// entry panics, which the pipeline answers 500, as Laravel does (P2R-765).
+pub fn vite(request: &http::Request, entries: &[&str]) -> String {
+    const LOST: &str = "Laravel answers 500 for a Vite manifest or entry it cannot read (P2R-765)";
+    let text = std::fs::read_to_string("public/build/manifest.json").expect(LOST);
+    let Some(http::Input::Array(manifest)) = http::decode_json(&text) else {
+        panic!("{LOST}");
+    };
+    let field = |chunk: &'_ http::Input, name: &str| -> Option<http::Input> {
+        match chunk {
+            http::Input::Array(fields) => fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone()),
+            _ => None,
+        }
+    };
+    let file = |chunk: &http::Input| match field(chunk, "file") {
+        Some(http::Input::Text(file)) => file,
+        _ => panic!("{LOST}"),
+    };
+    let list = |chunk: &http::Input, name: &str| -> Vec<String> {
+        match field(chunk, name) {
+            Some(http::Input::Array(items)) => items
+                .into_iter()
+                .filter_map(|(_, item)| match item {
+                    http::Input::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    // `asset('build/<file>')`: the request's root, as `route()` writes it.
+    let lookup = |key: &str| header_of(request, key);
+    let origin = Origin::of(&lookup, "", request.trusted);
+    let root = format!("{}{}", origin.scheme_and_host(), origin.prefix);
+    let url = |file: &str| format!("{root}/build/{}", file.trim_matches('/'));
+    let css = |url: &str| {
+        let path = url.split('?').next().unwrap_or(url);
+        [".css", ".less", ".sass", ".scss", ".styl", ".stylus", ".pcss", ".postcss"]
+            .iter()
+            .any(|extension| path.ends_with(extension))
+    };
+    let (mut preloads, mut tags): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut add = |list: &mut Vec<String>, item: String| {
+        if !list.contains(&item) {
+            list.push(item);
+        }
+    };
+    for entry in entries {
+        let chunk = chunk_or_lost(&manifest, entry);
+        let own = url(&file(&chunk));
+        add(&mut preloads, own.clone());
+        for import in list(&chunk, "imports") {
+            let imported = chunk_or_lost(&manifest, &import);
+            add(&mut preloads, url(&file(&imported)));
+            for sheet in list(&imported, "css") {
+                add(&mut preloads, url(&sheet));
+                add(&mut tags, url(&sheet));
+            }
+        }
+        add(&mut tags, own);
+        for sheet in list(&chunk, "css") {
+            add(&mut preloads, url(&sheet));
+            add(&mut tags, url(&sheet));
+        }
+    }
+    // The preloads of style sheets first, then the style sheets, then the scripts.
+    let (sheets, scripts): (Vec<String>, Vec<String>) = preloads.into_iter().partition(|url| css(url));
+    let mut out = String::new();
+    for url in &sheets {
+        out.push_str(&format!("<link rel=\"preload\" as=\"style\" href=\"{url}\" />"));
+    }
+    for url in &scripts {
+        out.push_str(&format!("<link rel=\"modulepreload\" as=\"script\" href=\"{url}\" />"));
+    }
+    let (sheets, scripts): (Vec<String>, Vec<String>) = tags.into_iter().partition(|url| css(url));
+    for url in &sheets {
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{url}\" />"));
+    }
+    for url in &scripts {
+        out.push_str(&format!("<script type=\"module\" src=\"{url}\"></script>"));
+    }
+    out
+}
+
+/// The manifest's chunk of `key`, or the panic of a lost entry (P2R-765).
+fn chunk_or_lost(manifest: &[(String, http::Input)], key: &str) -> http::Input {
+    manifest
+        .iter()
+        .find(|(other, _)| other == key)
+        .map(|(_, chunk)| chunk.clone())
+        .expect("Laravel answers 500 for a Vite manifest or entry it cannot read (P2R-765)")
+}
+
+/// `session('<key>')` in a view: the session's string of that key, or null (P2R-763).
+pub fn session(request: &http::Request, key: &str) -> Option<String> {
+    request
+        .session
+        .iter()
+        .find(|(other, _)| other == key)
+        .map(|(_, value)| value.clone())
+}
+
+/// `old('<key>')` in a view: the flashed old input's string of that key, or null (P2R-763).
+pub fn old(request: &http::Request, key: &str) -> Option<String> {
+    request
+        .old
+        .iter()
+        .find(|(other, _)| other == key)
+        .map(|(_, value)| value.clone())
+}
+
+/// `@error('<key>')` in a view: whether the error bag has a message for the key. The
+/// converted site flashes no error bag yet, so it has none (P2R-763).
+pub fn error_has(_request: &http::Request, _key: &str) -> bool {
+    false
+}
+
+/// `$message` of `@error('<key>')`: the key's first message (P2R-763).
+pub fn error_first(_request: &http::Request, _key: &str) -> String {
+    String::new()
+}
+
 /// `route('<name>')`: the request's root, its scheme and host through the trusted proxies
 /// and the forwarded prefix, then the named route's path (P2R-761).
 pub fn route(request: &http::Request, name: &str) -> String {
@@ -300,6 +431,7 @@ fn served() -> Vec<(&'static str, setting::Value)> {
     vec![
         ("app.debug", Value::Bool(false)),
         ("app.previous_keys", Value::List(Vec::new())),
+        ("app.asset_url", Value::Null),
         ("session.driver", text("database")),
         ("session.lifetime", Value::Int(120)),
         ("session.expire_on_close", Value::Bool(false)),
@@ -321,6 +453,13 @@ fn served() -> Vec<(&'static str, setting::Value)> {
 /// serves; the error is the server's one line on stderr (P2R-723, P2R-751, P2R-752).
 pub fn start() -> Result<(), String> {
     use setting::Value;
+    // With `public/hot`, Laravel's `@vite` serves Vite's development server (P2R-765).
+    if std::path::Path::new("public/hot").exists() {
+        return Err(
+            "public/hot is there, so Laravel's @vite would serve Vite's development server, which a converted site does not (P2R-765)"
+                .to_owned(),
+        );
+    }
     let values = routes::site_config()?;
     let value = |key: &str| {
         values
@@ -876,14 +1015,19 @@ fn web(
         let mut answer = match route.action {
             Action::Redirect(to) => redirect(to),
             // A view's page, which reads the request through the trusted proxies (P2R-761).
-            Action::View(view) => Response {
-                status: 200,
-                headers: vec![
-                    ("Cache-Control", b"no-cache, private".to_vec()),
-                    ("Content-Type", b"text/html; charset=utf-8".to_vec()),
-                ],
-                body: view(&request.clone().with_headers(headers, routes::TRUSTED)),
-            },
+            Action::View(view) => {
+                let mut request = request.clone().with_headers(headers, routes::TRUSTED);
+                request.token.clone_from(&token);
+                session.lend_to(&mut request);
+                Response {
+                    status: 200,
+                    headers: vec![
+                        ("Cache-Control", b"no-cache, private".to_vec()),
+                        ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                    ],
+                    body: view(&request),
+                }
+            }
             _ => Response {
                 status: 410,
                 headers: vec![
@@ -1555,6 +1699,23 @@ impl Session {
             None => session.attributes.push(("_token".to_owned(), token)),
         }
         session
+    }
+
+    /// Gives a view's request the session's strings and the flashed old input (P2R-763).
+    fn lend_to(&self, request: &mut http::Request) {
+        for (key, value) in &self.attributes {
+            match value {
+                Value::Text(text) => request.session.push((key.clone(), text.clone())),
+                Value::Array(items) if key == "_old_input" => {
+                    for (item, value) in items {
+                        if let (Key::Text(item), Value::Text(text)) = (item, value) {
+                            request.old.push((item.clone(), text.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn text(&self, key: &str) -> Option<&str> {

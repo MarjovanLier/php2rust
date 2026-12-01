@@ -4,6 +4,7 @@
 <head>
     <meta charset="utf-8">
     <title>{{ $title }} - Example</title>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body>
     {{-- The same navigation on every page --}}

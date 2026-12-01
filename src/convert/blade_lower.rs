@@ -132,6 +132,27 @@ const DIRECTIVES: [&str; 121] = [
 
 pub const FORM: &str = "this Blade form is outside the forms the tool lowers (P2R-760)";
 
+/// The functions a lowered view calls for the session, read for their types only (P2R-340):
+/// inside the namespace `BladeViews` they take the place of Laravel's untyped helpers of
+/// the same names (P2R-763).
+pub const HELPERS: &str = "<?php
+
+namespace BladeViews;
+
+function csrf_token(): string {}
+
+function old(string $key): ?string {}
+
+function session(string $key): ?string {}
+
+function error_has(string $key): bool {}
+
+function error_first(string $key): string {}
+
+/** @param list<string>|string $entrypoints */
+function vite(array|string $entrypoints): string {}
+";
+
 /// A view lowered to PHP: the function's text and, for each expression copied from the
 /// view, its offset in the PHP text, its offset in the view and its length.
 pub struct Lowered {
@@ -166,12 +187,73 @@ struct Writer<'s> {
     map: Vec<(usize, usize, usize)>,
     /// The name of the variable the current text goes to: `$__out`, or a component's slot.
     target: Vec<String>,
-    /// Each open component: its view name and its attributes as PHP arguments by name.
-    open: Vec<(String, Vec<(String, String)>)>,
+    /// Each open component: its view name and its attributes by name.
+    open: Vec<(String, Vec<(String, Arg)>)>,
     slots: usize,
+    /// The variables the view only reads as `$name ?? ..` and never sets (P2R-764).
+    unset: Vec<String>,
+}
+
+/// The variables of `source` that every use reads as `$<name> ??`, other than the view's
+/// parameters and the lowering's own: nothing sets them, so PHP reads null (P2R-764).
+fn unset_variables(source: &str, own: &[Prop]) -> Vec<String> {
+    let mut seen: Vec<(String, bool)> = Vec::new();
+    for (at, _) in source.match_indices('$') {
+        let name: String = source[at + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        let after = at + 1 + name.len();
+        let rest = source[after..].trim_start_matches([' ', '\t']);
+        let coalesced = rest.starts_with("??") && !rest.starts_with("??=");
+        match seen.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, only)) => *only &= coalesced,
+            None => seen.push((name, coalesced)),
+        }
+    }
+    seen.into_iter()
+        .filter(|(name, only)| {
+            *only
+                && !name.starts_with("__")
+                && !matches!(name.as_str(), "request" | "slot" | "this")
+                && own.iter().all(|prop| prop.name != *name)
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// `text` with each `$<name> ??` of an unset variable blanked to spaces of its length, so
+/// the `??` gives its right side, as PHP does, and every offset stays (P2R-764).
+fn blanked(text: &str, unset: &[String]) -> String {
+    let mut out = text.to_owned();
+    for name in unset {
+        let needle = format!("${name}");
+        let mut from = 0;
+        while let Some(found) = out[from..].find(&needle).map(|offset| from + offset) {
+            let after = found + needle.len();
+            let follows_word = out[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let spaces = out[after..].len() - out[after..].trim_start_matches([' ', '\t']).len();
+            let operator = after + spaces;
+            if !follows_word && out[operator..].starts_with("??") {
+                out.replace_range(found..operator + 2, &" ".repeat(operator + 2 - found));
+            }
+            from = after;
+        }
+    }
+    out
 }
 
 impl Writer<'_> {
+    /// The view's code from `start` to `end`, as the lowering copies it.
+    fn copied(&self, start: usize, end: usize) -> String {
+        blanked(&self.source[start..end], &self.unset)
+    }
     fn out(&self) -> &str {
         self.target.last().map_or("$__out", String::as_str)
     }
@@ -190,7 +272,8 @@ impl Writer<'_> {
         let line_start = format!("    {} .= {prefix}", self.out());
         self.php.push_str(&line_start);
         self.map.push((self.php.len(), start, end - start));
-        self.php.push_str(&self.source[start..end]);
+        let copied = self.copied(start, end);
+        self.php.push_str(&copied);
         self.php.push_str(suffix);
         self.php.push_str(";\n");
     }
@@ -200,7 +283,8 @@ impl Writer<'_> {
         self.php.push_str("    ");
         self.php.push_str(prefix);
         self.map.push((self.php.len(), start, end - start));
-        self.php.push_str(&self.source[start..end]);
+        let copied = self.copied(start, end);
+        self.php.push_str(&copied);
         self.php.push_str(suffix);
         self.php.push('\n');
     }
@@ -227,9 +311,13 @@ fn directive(
     // Each block's directive opens its kind, and only its own end closes it.
     let opens = match word {
         "if" | "unless" | "isset" | "foreach" | "forelse" if arguments.is_some() => Some(word),
+        "production" if arguments.is_none() => Some(word),
+        "error" if arguments.is_some() => Some(word),
         _ => None,
     };
     let closes = match word {
+        "endproduction" => Some(&["production"][..]),
+        "enderror" => Some(&["error"][..]),
         "endif" => Some(&["if"][..]),
         "endunless" => Some(&["unless"][..]),
         "endisset" => Some(&["isset"][..]),
@@ -266,9 +354,30 @@ fn directive(
             let number = forelse.ok_or(at)?;
             writer.line(&format!("}} if ($__empty{number}) {{"));
         }
-        ("endif" | "endunless" | "endisset" | "endforeach" | "endforelse", false) => {
+        (
+            "endif" | "endunless" | "endisset" | "endforeach" | "endforelse" | "endproduction",
+            false,
+        ) => {
             writer.line("}");
         }
+        // `csrf_field()`, the session's token in a hidden input; `e()` changes no letter or
+        // digit of the token.
+        ("csrf", false) => {
+            writer.text("<input type=\"hidden\" name=\"_token\" value=\"");
+            let out = writer.out().to_owned();
+            writer.line(&format!("{out} .= e(csrf_token());"));
+            writer.text("\" autocomplete=\"off\">");
+        }
+        // `app()->environment('production')`, which is `isProduction()`.
+        ("production", false) => writer.line("if (app()->isProduction()) {"),
+        // The error bag's first message of the key, as `$message` (P2R-763).
+        ("error", true) => {
+            writer.code("if (error_has(", start, end, ")) {");
+            writer.code("$message = error_first(", start, end, ");");
+        }
+        ("enderror", false) => writer.line("}"),
+        // Laravel's tags for the build's entry points (P2R-765).
+        ("vite", true) => writer.expression("vite(", start, end, ")"),
         _ => return Err(at),
     }
     if let Some(kind) = opens {
@@ -277,6 +386,8 @@ fn directive(
             "unless" => "unless",
             "isset" => "isset",
             "foreach" => "foreach",
+            "production" => "production",
+            "error" => "error",
             _ => "forelse",
         };
         blocks.push((kind, writer.slots));
@@ -376,13 +487,16 @@ pub fn props(source: &str) -> Result<Vec<Prop>, usize> {
             .and_then(|name| name.strip_suffix('\''))
             .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
             .ok_or(open)?;
-        // A default is a single-quoted string without an escape or a quote.
+        // A default is a single-quoted string without an escape or a quote, `[]`, `null`,
+        // `true`, `false` or a decimal integer.
         if let Some(default) = &default {
-            let plain = default.len() >= 2
+            let quoted = default.len() >= 2
                 && default.starts_with('\'')
                 && default.ends_with('\'')
                 && !default[1..default.len() - 1].contains(['\'', '\\']);
-            if !plain {
+            let literal = matches!(default.as_str(), "[]" | "null" | "true" | "false")
+                || (!default.is_empty() && default.bytes().all(|b| b.is_ascii_digit()));
+            if !quoted && !literal {
                 return Err(open);
             }
         }
@@ -401,6 +515,7 @@ pub fn lower(
     source: &str,
     own: &[Prop],
     components: &dyn Fn(&str) -> Option<Vec<Prop>>,
+    typed: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> Result<Lowered, usize> {
     let mut writer = Writer {
         source,
@@ -409,15 +524,28 @@ pub fn lower(
         target: Vec::new(),
         open: Vec::new(),
         slots: 0,
+        unset: unset_variables(source, own),
     };
     let mut parameters = vec!["\\Illuminate\\Http\\Request $request".to_owned()];
     if name.starts_with("components.") {
         parameters.push("string $slot".to_owned());
     }
+    // A prop's type is the one its calls give it (P2R-762), else a string default's.
+    let mut docs = Vec::new();
     for prop in own {
-        match &prop.default {
-            Some(default) => parameters.push(format!("string ${} = {default}", prop.name)),
-            None => parameters.push(format!("string ${}", prop.name)),
+        let default = prop
+            .default
+            .as_deref()
+            .map(|default| format!(" = {default}"))
+            .unwrap_or_default();
+        let quoted = prop.default.as_deref().is_some_and(|d| d.starts_with('\''));
+        match typed(&prop.name) {
+            Some((hint, doc)) => {
+                docs.push(format!(" * @param {doc} ${}\n", prop.name));
+                parameters.push(format!("{hint} ${}{default}", prop.name));
+            }
+            None if quoted => parameters.push(format!("string ${}{default}", prop.name)),
+            None => parameters.push(format!("${}{default}", prop.name)),
         }
     }
     let mut at = 0;
@@ -521,8 +649,13 @@ pub fn lower(
         return Err(source.len());
     }
     let body = std::mem::take(&mut writer.php);
+    let docblock = if docs.is_empty() {
+        String::new()
+    } else {
+        format!("/**\n{} */\n", docs.concat())
+    };
     let header = format!(
-        "function {}({}): string\n{{\n    $__out = '';\n",
+        "{docblock}function {}({}): string\n{{\n    $__out = '';\n",
         function_name(name),
         parameters.join(", ")
     );
@@ -538,14 +671,26 @@ pub fn lower(
     Ok(Lowered { php, map })
 }
 
-/// Lowers the component tag at `at`, `<x-name ..>`, `<x-name .. />` or `</x-name>`, and
-/// gives the offset after it and the newline its `?>` eats.
-fn tag(
-    writer: &mut Writer<'_>,
-    at: usize,
-    components: &dyn Fn(&str) -> Option<Vec<Prop>>,
-) -> Result<usize, usize> {
-    let source = writer.source;
+/// The value of a component tag's attribute: `name="text"`, or `:name="<PHP>"` by its
+/// offsets in the view.
+#[derive(Clone, Debug, PartialEq)]
+enum Arg {
+    Text(String),
+    Code(usize, usize),
+}
+
+/// A component tag: the offset of its `>`, whether it closes a component (and which),
+/// its component's name, its attributes and whether it closes itself.
+struct Tag {
+    end: usize,
+    closes: Option<String>,
+    name: String,
+    attributes: Vec<(String, Arg)>,
+    closes_itself: bool,
+}
+
+/// Reads the component tag at `at`: `<x-name ..>`, `<x-name .. />` or `</x-name>`.
+fn parse_tag(source: &str, at: usize) -> Result<Tag, usize> {
     // The `>` that ends the tag, outside the quotes of an attribute.
     let mut quoted = false;
     let end = source[at..]
@@ -560,8 +705,79 @@ fn tag(
         .ok_or(at)?;
     let inner = &source[at + 1..end];
     if let Some(closed) = inner.strip_prefix("/x-") {
+        return Ok(Tag {
+            end,
+            closes: Some(closed.trim().to_owned()),
+            name: String::new(),
+            attributes: Vec::new(),
+            closes_itself: false,
+        });
+    }
+    let closes_itself = inner.ends_with('/');
+    let stop = if closes_itself { end - 1 } else { end };
+    let body_start = at + "<x-".len();
+    let name_end = source[body_start..stop]
+        .find(char::is_whitespace)
+        .map_or(stop, |offset| body_start + offset);
+    let name = &source[body_start..name_end];
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b))
+    {
+        return Err(at);
+    }
+    // Attributes: `name="text"` without `{{`, or `:name="<PHP>"`.
+    let mut attributes = Vec::new();
+    let mut position = name_end;
+    loop {
+        position += source[position..stop]
+            .bytes()
+            .take_while(u8::is_ascii_whitespace)
+            .count();
+        if position >= stop {
+            break;
+        }
+        let eq = find(source, position, "=\"")
+            .filter(|eq| *eq < stop)
+            .ok_or(at)?;
+        let key = source[position..eq].trim();
+        let value_start = eq + 2;
+        let value_end = find(source, value_start, "\"").ok_or(at)?;
+        let value = &source[value_start..value_end];
+        let (key, arg) = match key.strip_prefix(':') {
+            Some(key) if !value.trim().is_empty() => (key, Arg::Code(value_start, value_end)),
+            Some(_) => return Err(at),
+            None if !value.contains(['\\', '\'', '{', '@']) => (key, Arg::Text(value.to_owned())),
+            None => return Err(at),
+        };
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(at);
+        }
+        attributes.push((key.to_owned(), arg));
+        position = value_end + 1;
+    }
+    Ok(Tag {
+        end,
+        closes: None,
+        name: name.to_owned(),
+        attributes,
+        closes_itself,
+    })
+}
+
+/// Lowers the component tag at `at`, and gives the offset after it and the newline its
+/// `?>` eats.
+fn tag(
+    writer: &mut Writer<'_>,
+    at: usize,
+    components: &dyn Fn(&str) -> Option<Vec<Prop>>,
+) -> Result<usize, usize> {
+    let source = writer.source;
+    let tag = parse_tag(source, at)?;
+    if let Some(closed) = tag.closes {
         let (name, attributes) = writer.open.pop().ok_or(at)?;
-        if closed.trim() != name {
+        if closed != name {
             return Err(at);
         }
         let slot = writer.target.pop().ok_or(at)?;
@@ -570,81 +786,54 @@ fn tag(
         // Laravel trims a slot with `trim()`; 8.6 also trims a form feed (P2R-60).
         let trimmed = format!("trim({slot}, \" \\n\\r\\t\\v\\0\")");
         call(writer, &name, &attributes, &trimmed, components, at)?;
-        return Ok(eat_newline(source, end + 1));
+        return Ok(eat_newline(source, tag.end + 1));
     }
-    let closing_self = inner.ends_with('/');
-    let inner = inner.trim_end_matches('/');
-    let body = &inner["x-".len()..];
-    let name_end = body.find(char::is_whitespace).unwrap_or(body.len());
-    let name = &body[..name_end];
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-._".contains(&b))
-    {
-        return Err(at);
-    }
-    // Attributes: `name="literal"` only, without `{{` inside.
-    let mut attributes = Vec::new();
-    let mut rest = body[name_end..].trim();
-    while !rest.is_empty() {
-        let eq = rest.find("=\"").ok_or(at)?;
-        let key = rest[..eq].trim();
-        let value_end = rest[eq + 2..].find('"').ok_or(at)? + eq + 2;
-        let value = &rest[eq + 2..value_end];
-        if key.starts_with(':')
-            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || value.contains(['\\', '\'', '{', '@'])
-        {
-            return Err(at);
-        }
-        attributes.push((key.to_owned(), format!("'{value}'")));
-        rest = rest[value_end + 1..].trim_start();
-    }
-    if closing_self {
-        call(writer, name, &attributes, "''", components, at)?;
+    if tag.closes_itself {
+        call(writer, &tag.name, &tag.attributes, "''", components, at)?;
     } else {
         writer.slots += 1;
         let slot = format!("$__slot{}", writer.slots);
         writer.php.push_str(&format!("    {slot} = '';\n"));
         writer.target.push(slot);
-        writer.open.push((name.to_owned(), attributes));
+        writer.open.push((tag.name, tag.attributes));
     }
-    Ok(eat_newline(source, end + 1))
+    Ok(eat_newline(source, tag.end + 1))
 }
 
 /// Writes the call of the component `name` with its slot and its attributes, each given to
-/// the prop of its name; an attribute that names no prop stops.
+/// the prop of its name. Laravel puts an attribute that is no prop in `$attributes` and
+/// unsets its variable, so the call leaves it out; a component that reads `$attributes`
+/// stops in the converter (P2R-762).
 fn call(
     writer: &mut Writer<'_>,
     name: &str,
-    attributes: &[(String, String)],
+    attributes: &[(String, Arg)],
     slot: &str,
     components: &dyn Fn(&str) -> Option<Vec<Prop>>,
     at: usize,
 ) -> Result<(), usize> {
     let view = format!("components.{name}");
     let props = components(&view).ok_or(at)?;
-    if attributes
-        .iter()
-        .any(|(key, _)| props.iter().all(|prop| prop.name != *key))
-    {
-        return Err(at);
-    }
-    let mut arguments = vec!["$request".to_owned(), slot.to_owned()];
+    let out = writer.out().to_owned();
+    writer.php.push_str(&format!(
+        "    {out} .= {}($request, {slot}",
+        function_name(&view)
+    ));
     for prop in &props {
         match attributes.iter().find(|(key, _)| *key == prop.name) {
-            Some((key, value)) => arguments.push(format!("{key}: {value}")),
+            Some((key, Arg::Text(text))) => writer.php.push_str(&format!(", {key}: '{text}'")),
+            Some((key, Arg::Code(start, end))) => {
+                let (start, end) = (*start, *end);
+                writer.php.push_str(&format!(", {key}: "));
+                writer.map.push((writer.php.len(), start, end - start));
+                let copied = writer.copied(start, end);
+                writer.php.push_str(&copied);
+            }
             None if prop.default.is_some() => {}
             None => return Err(at),
         }
     }
-    let out = writer.out().to_owned();
-    writer.php.push_str(&format!(
-        "    {out} .= {}({});\n",
-        function_name(&view),
-        arguments.join(", ")
-    ));
+    writer.php.push_str(");\n");
     Ok(())
 }
 
@@ -663,9 +852,13 @@ mod tests {
                 default: Some("'Example'".to_owned())
             }]
         );
-        let lowered = lower("components.layouts.site", layout, &props_of_layout, &|_| {
-            None
-        })
+        let lowered = lower(
+            "components.layouts.site",
+            layout,
+            &props_of_layout,
+            &|_| None,
+            &|_| None,
+        )
         .expect("lowered");
         assert!(lowered.php.starts_with("function view_components_layouts_site(\\Illuminate\\Http\\Request $request, string $slot, string $title = 'Example'): string\n"), "{}", lowered.php);
         assert!(
@@ -684,9 +877,13 @@ mod tests {
             &layout[view..view + length]
         );
         let page = "<x-layouts.site title=\"About <us>\">\n    <h1>{{ route('home') }}</h1>\n</x-layouts.site>\n";
-        let lowered = lower("pages.about", page, &[], &|name| {
-            (name == "components.layouts.site").then(|| props_of_layout.clone())
-        })
+        let lowered = lower(
+            "pages.about",
+            page,
+            &[],
+            &|name| (name == "components.layouts.site").then(|| props_of_layout.clone()),
+            &|_| None,
+        )
         .expect("lowered");
         assert!(lowered.php.contains("view_components_layouts_site($request, trim($__slot1, \" \\n\\r\\t\\v\\0\"), title: 'About <us>')"), "{}", lowered.php);
     }
@@ -694,20 +891,24 @@ mod tests {
     #[test]
     fn a_known_directive_stops_and_an_unknown_word_is_text() {
         assert_eq!(
-            lower("pages.a", "a @media b", &[], &|_| None).map(|l| l.php.contains("a @media b")),
+            lower("pages.a", "a @media b", &[], &|_| None, &|_| None)
+                .map(|l| l.php.contains("a @media b")),
             Ok(true)
         );
         assert_eq!(
-            lower("pages.a", "a\n@switch(true)", &[], &|_| None).err(),
+            lower("pages.a", "a\n@switch(true)", &[], &|_| None, &|_| None).err(),
             Some(2)
         );
         assert_eq!(
-            lower("pages.a", "a\n@if(true)", &[], &|_| None).err(),
+            lower("pages.a", "a\n@if(true)", &[], &|_| None, &|_| None).err(),
             Some(11)
         );
-        assert_eq!(lower("pages.a", "a\n@endif", &[], &|_| None).err(), Some(2));
         assert_eq!(
-            lower("pages.a", "a@if b @@if(x) @@", &[], &|_| None)
+            lower("pages.a", "a\n@endif", &[], &|_| None, &|_| None).err(),
+            Some(2)
+        );
+        assert_eq!(
+            lower("pages.a", "a@if b @@if(x) @@", &[], &|_| None, &|_| None)
                 .map(|l| l.php.contains("'a@if b '") && l.php.contains("'@if(x) @@'")),
             Ok(true)
         );
@@ -716,7 +917,7 @@ mod tests {
     #[test]
     fn blocks_and_php_lower_to_statements() {
         let view = "@php $n = 2; @endphp\n@if ($n > 1)\nmany\n@elseif($n === 1)\none\n@else\nnone\n@endif\n@forelse([1, 2] as $i)\n{{ $i }}\n@empty\nnothing\n@endforelse\n";
-        let lowered = lower("pages.a", view, &[], &|_| None).expect("lowered");
+        let lowered = lower("pages.a", view, &[], &|_| None, &|_| None).expect("lowered");
         for line in [
             "     $n = 2; \n",
             "    if ($n > 1) {\n",
@@ -733,5 +934,49 @@ mod tests {
             "{}",
             lowered.php
         );
+    }
+
+    #[test]
+    fn an_unset_variable_read_with_coalesce_is_blanked_in_place() {
+        let view = "{{ $label ?? 'Note' }} {{ $seen ?? 'x' }} {{ $seen }} {{ $note ?? 'y' }}";
+        let own = [Prop {
+            name: "note".to_owned(),
+            default: None,
+        }];
+        assert_eq!(unset_variables(view, &own), vec!["label".to_owned()]);
+        assert_eq!(
+            blanked("$label ?? 'Note' . $labels", &["label".to_owned()]),
+            "          'Note' . $labels"
+        );
+    }
+
+    #[test]
+    fn session_directives_and_code_attributes_lower() {
+        let component = [Prop {
+            name: "note".to_owned(),
+            default: None,
+        }];
+        let view = "<x-note :note=\"strtoupper($a)\" label=\"x\" />@csrf\n@error('name')\n{{ $message }}\n@enderror\n@production\nlive\n@endproduction\n";
+        let lowered = lower(
+            "pages.a",
+            view,
+            &[],
+            &|name| (name == "components.note").then(|| component.to_vec()),
+            &|_| None,
+        )
+        .expect("lowered");
+        for line in [
+            "view_components_note($request, '', note: strtoupper($a));\n",
+            "    $__out .= e(csrf_token());\n",
+            "    if (error_has('name')) {\n",
+            "    $message = error_first('name');\n",
+            "    if (app()->isProduction()) {\n",
+        ] {
+            assert!(lowered.php.contains(line), "{line:?} in {}", lowered.php);
+        }
+        // The attribute that is no prop does not reach the call.
+        assert!(!lowered.php.contains("label"), "{}", lowered.php);
+        let (php, at, length) = lowered.map[0];
+        assert_eq!(&lowered.php[php..php + length], &view[at..at + length]);
     }
 }

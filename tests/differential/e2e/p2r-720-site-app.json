@@ -5,7 +5,8 @@
     {"pattern": "expires=[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", "with": "expires=<date>"},
     {"pattern": "Max-Age=7199;", "with": "Max-Age=7200;"},
     {"pattern": "rendered in [0-9]+ms", "with": "rendered in <n>ms"},
-    {"pattern": "/\\*! normalize\\.css v8\\.0\\.1 [^\\n]*", "with": "<normalize.css>"}
+    {"pattern": "/\\*! normalize\\.css v8\\.0\\.1 [^\\n]*", "with": "<normalize.css>"},
+    {"pattern": "name=\"_token\" value=\"[A-Za-z0-9]{40}\"", "with": "name=\"_token\" value=\"<token>\""}
   ],
   "cases": [
     {
@@ -247,7 +248,7 @@
       "response": {
         "status": 200,
         "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, private", "X-Frame-Options": "SAMEORIGIN"},
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Example - Example</title>\n</head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Welcome</h1>\n    <p>Notes on <a href=\"http://localhost/about\">this site</a> &amp; its \"pages\".</p>\n    </main>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Example - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"http://localhost/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Welcome</h1>\n    <p>Notes on <a href=\"http://localhost/about\">this site</a> &amp; its \"pages\".</p>\n        <form method=\"post\" action=\"http://localhost/about\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">        <input name=\"name\" value=\"\">\n                <select name=\"kind\">\n            <option value=\"a\" >A</option>\n        </select>\n    </form>\n    </main>\n</body>\n</html>\n"
       }
     },
     {
@@ -255,7 +256,7 @@
       "request": {"method": "GET", "path": "/about", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "example.test", "X-Forwarded-Prefix": "/site/"}},
       "response": {
         "status": 200,
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>About &lt;us&gt; - Example</title>\n</head>\n<body>\n    \n    <nav>\n        <a href=\"https://example.test/site\">Home</a>\n        <a href=\"https://example.test/site/about\">About</a>\n    </nav>\n    <main>\n        <h1>About</h1>\n    \n            <p>Two topics.</p>\n        <ul>\n            <li>notes</li>\n            <li>links &amp; tools</li>\n        </ul>\n            <p>No archive yet.</p>\n        <p>Written @if needed, mail a@example.test.</p>\n    <p>Back to the <a href=\"https://example.test/site\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>About &lt;us&gt; - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"https://example.test/site/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"https://example.test/site/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"https://example.test/site/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"https://example.test/site/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"https://example.test/site/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"https://example.test/site/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"https://example.test/site/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"https://example.test/site/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"https://example.test/site/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"https://example.test/site\">Home</a>\n        <a href=\"https://example.test/site/about\">About</a>\n    </nav>\n    <main>\n        <h1>About</h1>\n    \n            <p>Two topics.</p>\n        <ul>\n            <li><span class=\"note\">Note: notes</span>\n</li>\n            <li><span class=\"note\">Note: links &amp; tools</span>\n</li>\n        </ul>\n    <span class=\"note\">Note: NOTES</span>\n            <p>No archive yet.</p>\n        <p>Written @if needed, mail a@example.test.</p>\n    <p>Back to the <a href=\"https://example.test/site\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
       }
     },
     {

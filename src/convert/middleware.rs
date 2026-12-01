@@ -18,6 +18,7 @@ const SITE_MIDDLEWARE: &str = "a middleware of a site converts only as a final c
 pub(super) const NEXT: &str = "$next converts only as $next($request) (P2R-733)";
 const VIEW: &str =
     "a view converts e() only of a string and route() only of a route's name (P2R-761)";
+const VITE: &str = "@vite converts only with a string literal or a list of them (P2R-765)";
 const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
 
@@ -294,15 +295,62 @@ impl Converter<'_> {
         let helper = match key.as_slice() {
             b"bladeviews\\e" => "escaped",
             b"bladeviews\\route" => "route",
+            b"bladeviews\\csrf_token" => "csrf_token",
+            b"bladeviews\\old" => "old",
+            b"bladeviews\\session" => "session",
+            b"bladeviews\\error_has" => "error_has",
+            b"bladeviews\\error_first" => "error_first",
+            b"bladeviews\\vite" => "vite",
             _ => return None,
         };
         if !self.site || self.functions.contains_key(&key) {
             return None;
         }
+        // `@csrf`'s token, which the lowering writes (P2R-763).
+        if helper == "csrf_token" {
+            if !call.argument_list.arguments.is_empty() {
+                self.refuse_expression(node, VIEW);
+                return Some(None);
+            }
+            self.read_named(b"request", node.span());
+            let text = "crate::php2rust::web::csrf_token(request)".to_owned();
+            return Some(Some((RExpr::Raw(text), Some(RustType::String))));
+        }
         let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {
             self.refuse_expression(node, VIEW);
             return Some(None);
         };
+        // `@vite` of a string literal or a list of them (P2R-765).
+        if helper == "vite" {
+            let literal = |expression: &Expression<'_>| match unparenthesized(expression) {
+                Expression::Literal(Literal::String(text)) => text
+                    .value
+                    .and_then(|text| std::str::from_utf8(text).ok())
+                    .map(printer::quote),
+                _ => None,
+            };
+            let entries = match unparenthesized(argument) {
+                Expression::Array(array) => array
+                    .elements
+                    .iter()
+                    .map(|element| match element {
+                        ArrayElement::Value(value) => literal(value.value),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<String>>>(),
+                other => literal(other).map(|entry| vec![entry]),
+            };
+            let Some(entries) = entries.filter(|entries| !entries.is_empty()) else {
+                self.refuse_expression(node, VITE);
+                return Some(None);
+            };
+            self.read_named(b"request", node.span());
+            let text = format!(
+                "crate::php2rust::web::vite(request, &[{}])",
+                entries.join(", ")
+            );
+            return Some(Some((RExpr::Raw(text), Some(RustType::String))));
+        }
         let text = if helper == "route" {
             let Expression::Literal(Literal::String(text)) = unparenthesized(argument) else {
                 self.refuse_expression(node, VIEW);
@@ -323,14 +371,29 @@ impl Converter<'_> {
             let Some((value, ty)) = self.expression(argument) else {
                 return Some(None);
             };
-            if ty != RustType::String {
+            let nullable = ty == RustType::Option(Box::new(RustType::String));
+            if ty != RustType::String && !(nullable && helper == "escaped") {
                 self.refuse_expression(node, VIEW);
                 return Some(None);
             }
-            format!(
-                "crate::php2rust::web::escaped({})",
-                printer::expr(&self.borrowed(value, &ty), false)
-            )
+            let value = printer::expr(&self.borrowed(value, &ty), false);
+            // The session's reads take the view's request (P2R-763).
+            if helper != "escaped" {
+                self.read_named(b"request", node.span());
+                let returns = match helper {
+                    "error_has" => RustType::Bool,
+                    "error_first" => RustType::String,
+                    _ => RustType::Option(Box::new(RustType::String)),
+                };
+                let text = format!("crate::php2rust::web::{helper}(request, {value})");
+                return Some(Some((RExpr::Raw(text), Some(returns))));
+            }
+            // `e(null)` writes nothing.
+            if nullable {
+                format!("crate::php2rust::web::escaped({value}.unwrap_or_default())")
+            } else {
+                format!("crate::php2rust::web::escaped({value})")
+            }
         };
         Some(Some((RExpr::Raw(text), Some(RustType::String))))
     }

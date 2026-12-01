@@ -1,0 +1,22 @@
+{
+  "_vendor-Bq7x2kLm.js": {
+    "file": "assets/vendor-Bq7x2kLm.js",
+    "name": "vendor",
+    "css": ["assets/vendor-Dk3n9pQa.css"]
+  },
+  "resources/css/app.css": {
+    "file": "assets/app-C4h8sTzR.css",
+    "src": "resources/css/app.css",
+    "isEntry": true,
+    "name": "app",
+    "names": ["app.css"]
+  },
+  "resources/js/app.js": {
+    "file": "assets/app-Mv6wQ1eY.js",
+    "name": "app",
+    "src": "resources/js/app.js",
+    "isEntry": true,
+    "imports": ["_vendor-Bq7x2kLm.js"],
+    "css": ["assets/app-Rf2tYu8i.css"]
+  }
+}

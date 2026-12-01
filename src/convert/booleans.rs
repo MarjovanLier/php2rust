@@ -15,6 +15,17 @@ impl Converter<'_> {
             return self.preg_match(call, expression);
         }
         let (expr, ty) = self.expression(expression)?;
+        // A string that may be null is true when it is set, not empty and not "0", as PHP
+        // reads it (P2R-745).
+        if ty == RustType::Option(Box::new(RustType::String)) {
+            let text = self.borrowed(expr, &ty);
+            let test = RExpr::Raw("|text| !text.is_empty() && text != \"0\"".to_owned());
+            return Some(RExpr::MethodCall(
+                Box::new(text),
+                "is_some_and".to_owned(),
+                vec![test],
+            ));
+        }
         if matches!(ty, RustType::Option(_)) {
             self.refuse(
                 expression,

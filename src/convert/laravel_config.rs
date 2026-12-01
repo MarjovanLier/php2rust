@@ -17,7 +17,15 @@ pub const FORM: &str =
 pub const EVALUATED: [(&str, &[&str]); 2] = [
     (
         "app",
-        &["name", "env", "debug", "key", "cipher", "previous_keys"],
+        &[
+            "name",
+            "env",
+            "debug",
+            "key",
+            "cipher",
+            "previous_keys",
+            "asset_url",
+        ],
     ),
     (
         "session",

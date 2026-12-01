@@ -2589,13 +2589,14 @@ fn a_name_is_slugged_as_laravel_does() {
 }
 
 /// The keys of P2R-751, in the order `site_config()` gives them.
-const EVALUATED_KEYS: [&str; 21] = [
+const EVALUATED_KEYS: [&str; 22] = [
     "app.name",
     "app.env",
     "app.debug",
     "app.key",
     "app.cipher",
     "app.previous_keys",
+    "app.asset_url",
     "session.driver",
     "session.lifetime",
     "session.expire_on_close",
@@ -2614,12 +2615,13 @@ const EVALUATED_KEYS: [&str; 21] = [
 ];
 
 /// The variables the evaluated keys read.
-const CONFIG_VARIABLES: [&str; 19] = [
+const CONFIG_VARIABLES: [&str; 20] = [
     "APP_NAME",
     "APP_ENV",
     "APP_DEBUG",
     "APP_KEY",
     "APP_PREVIOUS_KEYS",
+    "ASSET_URL",
     "SESSION_DRIVER",
     "SESSION_LIFETIME",
     "SESSION_EXPIRE_ON_CLOSE",

@@ -6853,7 +6853,17 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   the others. Nothing can change such a property after the constructor,
   so the check still holds and the `expect` never fails. A site's data
   class reads `if ($this->image === null) { return ..; }` and then
-  `str_starts_with($this->image, 'http')`.
+  `str_starts_with($this->image, 'http')`. In a `?:` of strings, such a
+  read is owned, as a call arm of P2R-746 is.
+- **P2R-749** The condition of a `?:` whose top-level `&&` chain holds a
+  check against null of P2R-104 (`$v !== null`, `$v instanceof C` of a
+  `?C`, `isset($v)`) MUST convert to a let chain: the check binds the
+  value (`let Some(v) = v`) where a later operand of the chain or the
+  first arm mentions `$v`, and tests `v.is_some()` otherwise; the other
+  operands convert as conditions, and the bindings hold for the rest of
+  the chain and the first arm, as P2R-104's chain does in an `if`. A
+  site's seo component writes `$seo instanceof SeoData && $seo->imageAlt
+  ? $seo->imageAlt : '<default>'`.
 
 ## 75. Laravel's own config files in a site (ADR 0018, decision 11)
 

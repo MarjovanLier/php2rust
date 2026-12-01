@@ -6930,20 +6930,24 @@ cookies of the later request are written over the stored ones.
   `Spatie\ResponseCache\Middlewares\CacheResponse`, MUST read the routes
   inside it as the routes of P2R-721 and P2R-761, each behind the cache of
   P2R-771. Any other route group or middleware stops by P2R-721.
-- **P2R-771** For such a route, a `GET` without `X-Requested-With:
-  XMLHttpRequest`, without a header that `excluded_request_headers` names,
-  and without the bypass header of `bypass.header_name` with the value of
-  `bypass.header_value`, MUST answer from the cache when an entry for the
-  key is younger than `cache.lifetime_in_seconds`: the stored status and
-  body, with the session's CSRF token in place of the token stored, and
-  the stored `Content-Type`. Otherwise the route answers, and an answer of
-  status 2xx or 3xx whose `Content-Type` starts with `text/` or holds
-  `/json` or `+json` MUST be stored, with its token replaced by a mark.
-  The key is the host (P2R-740), the path, the query string as
-  `normalizeQueryString` writes it (P2R-723) without the keys of
-  `ignored_query_parameters`, and the method. The cache lives under
-  `storage/framework/cache/php2rust-responsecache` in the server's working
-  directory, so it outlives a restart, as Laravel's file store does.
+- **P2R-771** For such a route, a `GET` without a header that
+  `excluded_request_headers` names, and without the bypass header of
+  `bypass.header_name` with the value of `bypass.header_value` (when that
+  value is not empty or `0`), MUST answer from the cache when an entry for
+  its key is younger than `cache.lifetime_in_seconds`: the stored status,
+  the route's own headers and the body, with the session's CSRF token in
+  place of the token stored; an XHR reads the cache too. Otherwise the
+  route answers, and when the request is no XHR (`X-Requested-With:
+  XMLHttpRequest`), an answer of status 2xx or 3xx whose `Content-Type`
+  starts with `text/` or holds `/json` or `+json` MUST be stored, with its
+  token replaced by a mark. Two requests share an entry when they share
+  the host (P2R-740), the trusted forwarded prefix, the path, and the
+  query: the query string as `normalizeQueryString` writes it (P2R-723)
+  and, when `ignored_query_parameters` names keys, the list that
+  `parse_str` gives of it without those keys, so `a.b` and `a_b` share
+  one. The cache lives under `storage/framework/cache/php2rust-responsecache`
+  in the server's working directory, so it outlives a restart, as
+  Laravel's file store does.
 - **P2R-772** The server MUST read `config/responsecache.php`, or the
   package's own copy in `vendor/` when the site has none, by P2R-751, and
   end at start with the line of P2R-752 unless `enabled` is true or false,

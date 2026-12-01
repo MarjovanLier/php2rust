@@ -446,6 +446,36 @@ fn a_view_config_outside_its_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-769: `route()` of a name no route has, with a value for a route without parameters,
+/// or of a name that is no literal, stops.
+#[test]
+fn a_route_outside_its_forms_stops() {
+    let view = "<p>{{ route('nowhere') }}</p>\n<p>{{ route('home', 'x') }}</p>\n@php\n    $name = 'home';\n@endphp\n<p>{{ route($name) }}</p>\n<p>{{ route('home') }}</p>\n";
+    let Some(dir) = site("route-forms", |root| {
+        let demo =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+        fs::remove_dir_all(root.join("vendor")).expect("remove");
+        std::os::unix::fs::symlink(demo, root.join("vendor")).expect("link");
+        let file = root.join("resources/views/pages/linked.blade.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, view).expect("write");
+        fs::write(
+            root.join("routes/web.php"),
+            "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/', static fn() => view('pages.linked'))->name('home');\n",
+        )
+        .expect("write");
+    }) else {
+        return;
+    };
+    let shown = "app/resources/views/pages/linked.blade.php";
+    let message = "route() converts only as route('<name>') of a route without parameters or route('<name>', <string>) of a route with one (P2R-769)";
+    stops_first(
+        &dir,
+        &format!("{shown}:1:7: {message}\n{shown}:2:7: {message}\n{shown}:6:7: {message}\n"),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-754: a site's `date()` of a letter that `format()` does not convert, or of a format
 /// that is no literal, stops.
 #[test]
@@ -3182,6 +3212,149 @@ fn every_config_evaluates_as_laravel_does() {
     assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
 }
 "#;
+
+/// The crate test of `a_route_url_encodes_as_laravel_does`: each value's URL from
+/// `route_with` against Laravel's `route()` of it.
+const ROUTE_FUZZ_TEST: &str = r#"
+#[test]
+fn every_route_url_is_laravels() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("values.txt").expect("values.txt");
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    let request = app::php2rust::http::Request::new("GET", "/", "", b"")
+        .with_headers(&[("Host".to_owned(), b"localhost".to_vec())], false);
+    let mut wrong = Vec::new();
+    for (value, php) in values.lines().zip(laravel.lines()) {
+        let value = unhex(value);
+        // Laravel throws for a value that leaves a parameter's braces; the server panics.
+        let rust = std::panic::catch_unwind(|| {
+            app::php2rust::web::route_with(&request, "pages.show", &value)
+        })
+        .unwrap_or_else(|_| "throws".to_owned());
+        if rust != php {
+            wrong.push(format!("{value:?}\n  PHP  {php}\n  Rust {rust}"));
+        }
+    }
+    assert_eq!(values.lines().count(), laravel.lines().count());
+    assert!(values.lines().count() >= 300);
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+"#;
+
+/// P2R-769: `route('<name>', $value)` gives Laravel's URL for seeded values of characters
+/// that `rawurlencode` and Laravel's own table treat differently, checked against PHP.
+#[test]
+fn a_route_url_encodes_as_laravel_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-route-fuzz-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A seeded generator, so a failure repeats.
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let pieces = [
+        "a",
+        "Z",
+        "0",
+        "-",
+        "_",
+        ".",
+        "~",
+        " ",
+        "/",
+        "?",
+        "#",
+        "%",
+        "&",
+        "+",
+        "=",
+        "@",
+        ":",
+        ";",
+        ",",
+        "!",
+        "*",
+        "|",
+        "'",
+        "\"",
+        "<",
+        ">",
+        "\\",
+        "^",
+        "`",
+        "{",
+        "}",
+        "[",
+        "]",
+        "$",
+        "%2F",
+        "%3F",
+        "\u{e9}",
+        "\u{fc}",
+        "\u{4e2d}",
+        "\u{1f600}",
+    ];
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let values: Vec<String> = (0..300)
+        .map(|_| {
+            (0..1 + next(8))
+                .map(|_| pieces[next(pieces.len())])
+                .collect()
+        })
+        .collect();
+    fs::write(
+        dir.join("out/values.txt"),
+        values
+            .iter()
+            .map(|value| hex(value) + "\n")
+            .collect::<String>(),
+    )
+    .expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; $app = require $argv[1] . '/bootstrap/app.php'; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { try { echo route('pages.show', hex2bin($line)), \"\\n\"; } catch (Illuminate\\Routing\\Exceptions\\UrlGenerationException) { echo \"throws\\n\"; } }";
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/values.txt"))
+        .env(
+            "APP_KEY",
+            "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=",
+        )
+        .env("APP_ENV", "testing")
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/laravel.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/route.rs"), ROUTE_FUZZ_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
 
 /// P2R-751: `site_config()` gives what Laravel's `config()` gives for each evaluated key, on
 /// a site whose own `config/session.php` sets two keys over Laravel's copy, for seeded

@@ -400,13 +400,115 @@ pub fn error_first(_request: &http::Request, _key: &str) -> String {
 /// `route('<name>')`: the request's root, its scheme and host through the trusted proxies
 /// and the forwarded prefix, then the named route's path (P2R-761).
 pub fn route(request: &http::Request, name: &str) -> String {
+    route_url(request, name, None)
+}
+
+/// `route('<name>', $value)` of a named route with one parameter (P2R-769).
+pub fn route_with(request: &http::Request, name: &str, value: &str) -> String {
+    route_url(request, name, Some(value))
+}
+
+/// `route()` outside a view (P2R-769).
+pub fn route_now(name: &str) -> String {
+    current_request(|request| route_url(request, name, None))
+}
+
+/// `route('<name>', $value)` outside a view (P2R-769).
+pub fn route_with_now(name: &str, value: &str) -> String {
+    current_request(|request| route_url(request, name, Some(value)))
+}
+
+/// Laravel's `RouteUrlGenerator::to()` for a named route that the tool checked: the value
+/// in the parameter's place with `%`, `?` and `#` encoded, the path trimmed of `/`, the root
+/// and path joined and trimmed of `/`, then the whole URL through `rawurlencode` with the
+/// characters Laravel does not encode written back (P2R-769). An empty value throws
+/// `UrlGenerationException` in Laravel, which the server answers as an uncaught error.
+fn route_url(request: &http::Request, name: &str, value: Option<&str>) -> String {
     let lookup = |key: &str| header_of(request, key);
     let origin = Origin::of(&lookup, "", request.trusted);
-    let path = routes::NAMES
+    let template = routes::NAMES
         .iter()
         .find(|(other, _)| *other == name)
         .map_or("", |(_, path)| path);
-    format!("{}{}{path}", origin.scheme_and_host(), origin.prefix)
+    let path = match (template.find('{'), value) {
+        (Some(open), Some(value)) => {
+            if value.is_empty() {
+                panic!(
+                    "Missing required parameter for [Route: {name}] [URI: {}]",
+                    template.trim_start_matches('/')
+                );
+            }
+            let close = template[open..].find('}').map_or(template.len(), |at| open + at + 1);
+            let encoded = value
+                .replace('%', "%25")
+                .replace('?', "%3F")
+                .replace('#', "%23");
+            format!("{}{encoded}{}", &template[..open], &template[close..])
+        }
+        _ => template.to_owned(),
+    };
+    let joined = format!(
+        "{}{}/{}",
+        origin.scheme_and_host(),
+        origin.prefix,
+        path.trim_matches('/')
+    );
+    // Laravel looks for a parameter left unfilled with `/{(.*?)}/` in the joined URL, so a
+    // `{` and a later `}` on one line throw as a missing parameter does.
+    let unfilled = joined.match_indices('{').any(|(at, _)| {
+        joined[at..]
+            .split('\n')
+            .next()
+            .is_some_and(|line| line.contains('}'))
+    });
+    if unfilled {
+        panic!("Missing required parameter for [Route: {name}]");
+    }
+    laravel_encoded(joined.trim_matches('/'))
+}
+
+/// `strtr(rawurlencode($uri), $dontEncode)` of Laravel's `RouteUrlGenerator` (P2R-769).
+fn laravel_encoded(uri: &str) -> String {
+    const KEPT: [(&str, char); 14] = [
+        ("%2F", '/'),
+        ("%40", '@'),
+        ("%3A", ':'),
+        ("%3B", ';'),
+        ("%2C", ','),
+        ("%3D", '='),
+        ("%2B", '+'),
+        ("%21", '!'),
+        ("%2A", '*'),
+        ("%7C", '|'),
+        ("%3F", '?'),
+        ("%26", '&'),
+        ("%23", '#'),
+        ("%25", '%'),
+    ];
+    let mut raw = String::new();
+    for byte in uri.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            raw.push(char::from(byte));
+        } else {
+            raw.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    while at < raw.len() {
+        match KEPT.iter().find(|(code, _)| raw[at..].starts_with(code)) {
+            Some((_, kept)) => {
+                out.push(*kept);
+                at += 3;
+            }
+            None => {
+                let next = raw[at..].chars().next().expect("a character");
+                out.push(next);
+                at += next.len_utf8();
+            }
+        }
+    }
+    out
 }
 
 /// `url('<path>')`: the request's root through the trusted proxies, with the path trimmed of

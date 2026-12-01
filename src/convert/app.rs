@@ -423,7 +423,7 @@ pub fn web_table(
     file: ReadFile,
     health: bool,
     views: &[String],
-) -> Result<(String, Vec<ControllerRoute>), String> {
+) -> Result<(String, Vec<ControllerRoute>, Vec<RouteName>), String> {
     let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
     let tokens = tokens(&parsed);
     let mut cursor = Cursor {
@@ -451,6 +451,12 @@ pub fn web_table(
             for (methods, pattern, action, cached) in routes {
                 entries.push(web_entry(methods, &pattern, action, cached));
             }
+            // Each name with the number of its path's parameters, which `route()` checks
+            // (P2R-769).
+            let counted: Vec<RouteName> = names
+                .iter()
+                .map(|(name, path)| (name.clone(), path.matches('{').count()))
+                .collect();
             let names: Vec<String> = names
                 .iter()
                 .map(|(name, path)| {
@@ -466,6 +472,7 @@ pub fn web_table(
                     names.join("\n")
                 ),
                 controllers,
+                counted,
             ))
         }
         Err(at) => {
@@ -515,6 +522,9 @@ pub fn controller_mark(n: usize) -> String {
 /// A controller route: the class's full name in lower case, the method as the route
 /// names it, and the names of the path's parameters in order (P2R-780).
 pub type ControllerRoute = (String, String, Vec<String>);
+
+/// A named route of `routes/web.php` and the number of its path's parameters (P2R-769).
+pub type RouteName = (String, usize);
 
 /// The action of a controller route: the converted method on a new controller, called
 /// with the request and the path's `parameters` decoded values (P2R-780, P2R-781).
@@ -698,10 +708,8 @@ fn web_routes(
             } else {
                 format!("/{}", segments.join("/"))
             };
-            // `route()` reads only a name without parameters (P2R-761, P2R-780).
-            if !has_parameters {
-                names.push((name, shown));
-            }
+            // `route()` reads the path with its `{<name>}` parameters (P2R-761, P2R-769).
+            names.push((name, shown));
         }
         // `->where('<name>', '.*')` on the last parameter lets it match `/` too.
         let mut open = None;
@@ -1206,6 +1214,8 @@ pub struct Parts {
     pub view_types: bool,
     /// The config keys a site's views read, which the server evaluates at start (P2R-753).
     pub view_config: Vec<String>,
+    /// A site's named routes, each with the number of its parameters (P2R-769).
+    pub route_names: Vec<RouteName>,
 }
 
 /// The names of Laravel 13's own config files, which Laravel reads itself (P2R-702).

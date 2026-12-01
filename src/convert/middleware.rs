@@ -22,6 +22,7 @@ const VITE: &str = "@vite converts only with a string literal or a list of them 
 const URL: &str =
     "url() converts only as url('<path>') of a literal path or url()->current() (P2R-767)";
 const ASSET: &str = "asset() converts only as asset('<path>') of a literal path (P2R-768)";
+const ROUTE: &str = "route() converts only as route('<name>') of a route without parameters or route('<name>', <string>) of a route with one (P2R-769)";
 const VIEW_CONFIG: &str = "config() in a view converts only as config('<file>.<key>') of a string, int, bool or null value (P2R-753)";
 const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
@@ -349,6 +350,7 @@ impl Converter<'_> {
             // Outside a view, Laravel's global helper, with the request the server answers
             // (P2R-767, P2R-768).
             _ if self.site && self.calls_built_in(call, b"url") => "url_now",
+            _ if self.site && self.calls_built_in(call, b"route") => "route_now",
             _ if self.site && self.calls_built_in(call, b"asset") => "asset_now",
             _ => return None,
         };
@@ -422,6 +424,11 @@ impl Converter<'_> {
             };
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
+        // `route()` of a named route, with one value for a route with one parameter
+        // (P2R-761, P2R-769).
+        if matches!(helper, "route" | "route_now") {
+            return Some(self.site_route(call, node, helper == "route"));
+        }
         let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {
             let message = if helper == "config_text" {
                 VIEW_CONFIG
@@ -481,22 +488,7 @@ impl Converter<'_> {
             );
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
-        let text = if helper == "route" {
-            let Expression::Literal(Literal::String(text)) = unparenthesized(argument) else {
-                self.refuse_expression(node, VIEW);
-                return Some(None);
-            };
-            let Some(route) = text.value.and_then(|text| std::str::from_utf8(text).ok()) else {
-                self.refuse_expression(node, VIEW);
-                return Some(None);
-            };
-            // The lowering names the view's request `$request`.
-            self.read_named(b"request", node.span());
-            format!(
-                "crate::php2rust::web::route(request, {})",
-                printer::quote(route)
-            )
-        } else {
+        let text = {
             // The argument's own stop is the problem.
             let Some((value, ty)) = self.expression(argument) else {
                 return Some(None);
@@ -526,6 +518,70 @@ impl Converter<'_> {
             }
         };
         Some(Some((RExpr::Raw(text), Some(RustType::String))))
+    }
+
+    /// `route('<name>')` of a named route without parameters, or `route('<name>', <string>)`
+    /// of one with one parameter; in a view with the view's request, elsewhere with the
+    /// request the server answers (P2R-761, P2R-769).
+    fn site_route(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+        in_view: bool,
+    ) -> Option<(RExpr, Option<RustType>)> {
+        let arguments = positional(&call.argument_list).unwrap_or_default();
+        let name = arguments
+            .first()
+            .and_then(|name| match unparenthesized(name) {
+                Expression::Literal(Literal::String(text)) => {
+                    text.value.and_then(|text| std::str::from_utf8(text).ok())
+                }
+                _ => None,
+            });
+        let parameters = name.and_then(|name| {
+            self.route_names
+                .iter()
+                .find(|(other, _)| other == name)
+                .map(|(_, count)| *count)
+        });
+        let (Some(name), Some(parameters)) = (name, parameters) else {
+            self.refuse_expression(node, ROUTE);
+            return None;
+        };
+        let value = match (parameters, &arguments[1..]) {
+            (0, []) => None,
+            (1, [value]) => {
+                // The value's own stop is the problem.
+                let (value, ty) = self.expression(value)?;
+                if ty != RustType::String {
+                    self.refuse_expression(node, ROUTE);
+                    return None;
+                }
+                Some(printer::expr(&self.borrowed(value, &ty), false))
+            }
+            _ => {
+                self.refuse_expression(node, ROUTE);
+                return None;
+            }
+        };
+        let name = printer::quote(name);
+        let text = match (in_view, value) {
+            (true, value) => {
+                // The lowering names the view's request `$request`.
+                self.read_named(b"request", node.span());
+                match value {
+                    Some(value) => {
+                        format!("crate::php2rust::web::route_with(request, {name}, {value})")
+                    }
+                    None => format!("crate::php2rust::web::route(request, {name})"),
+                }
+            }
+            (false, Some(value)) => {
+                format!("crate::php2rust::web::route_with_now({name}, {value})")
+            }
+            (false, None) => format!("crate::php2rust::web::route_now({name})"),
+        };
+        Some((RExpr::Raw(text), Some(RustType::String)))
     }
 
     /// `new RedirectResponse(<url>, <status>)` of Symfony in a site's middleware (P2R-742).

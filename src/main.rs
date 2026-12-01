@@ -417,6 +417,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         site: false,
         view_types: false,
         view_config: Vec::new(),
+        route_names: Vec::new(),
     };
     let converted = convert::convert_crate(inputs, included, migrations, targets, (true, &parts));
     if let (true, Some(table), Ok((files, calls, middleware))) =
@@ -713,8 +714,10 @@ fn component_types(
             config: read.config.clone(),
             site: true,
             view_types: true,
-            // The pass reads types only; the second pass converts the views' config().
+            // The pass reads types only; the second pass converts the views' config() and
+            // route().
             view_config: Vec::new(),
+            route_names: Vec::new(),
         };
         let pass = convert::convert_crate(
             all,
@@ -1127,6 +1130,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     // The controller routes, as class and method in lower case, and the site's own views
     // (P2R-780).
     let mut controllers: Vec<convert::app::ControllerRoute> = Vec::new();
+    let mut route_names: Vec<convert::app::RouteName> = Vec::new();
     let mut site_views: Vec<String> = Vec::new();
     for file in app.site_files {
         let file = convert::app::ReadFile {
@@ -1153,8 +1157,9 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         let shown = file.shown.clone();
         site_views.clone_from(&views);
         match convert::app::web_table(file, app.site.health, &views) {
-            Ok((text, routed)) => {
+            Ok((text, routed, named)) => {
                 controllers = routed;
+                route_names = named;
                 // A cached route needs the package, whose config the server reads, or it
                 // would run uncached (P2R-772).
                 let installed = convert::laravel_config::PACKAGES
@@ -1315,6 +1320,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             site: true,
             view_types: false,
             view_config,
+            route_names,
         };
         convert::convert_crate(
             inputs,

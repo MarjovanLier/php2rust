@@ -7027,6 +7027,41 @@ cookies of the later request are written over the stored ones.
   hasher, serializer and token replacer (P2R-772)`. With `enabled` false,
   the routes answer without the cache.
 
+## 79. A controller that returns a view (ADR 0018, decision 5)
+
+A site's pages read rows through a controller: `Route::get('/fees',
+[PageController::class, 'fees'])->name('fees')`, whose method reads a
+model and returns `view('public.fees', compact('page'))`. Measured on the
+demo site under `php -S` on PHP 8.3 and 8.6 on 1 Dec 2026, such a page
+answers as a closure's view does (P2R-761), with the data's keys as the
+view's variables; a null model takes the view's `@else`.
+
+- **P2R-780** In `routes/web.php` of a site, `Route::get('<path>',
+  [<class>::class, '<method>'])`, also with `->name('<name>')` and inside
+  the group of P2R-770, where `<class>` resolves through the `use`
+  statements to a class of `app/`, MUST read as a route of P2R-721 whose
+  action is that method, run through the `web` group. Any other array
+  stops by P2R-721.
+- **P2R-781** Such a method MUST be public, not static, without
+  attributes, `&` or parameters other than one `Request $request`, with
+  the return type `Illuminate\Contracts\View\View`, and its body's last
+  statement MUST be its only `return`: `return view('<name>', <data>);`,
+  where `<name>` is a literal of a site's own view and `<data>` is
+  `compact('<a>', ..)` of literals or a literal array of string keys,
+  `['<a>' => <expression>, ..]`. Otherwise it MUST stop with `a page of a
+  controller converts only as one return of view('<name>', compact(..)) or
+  view('<name>', ['<key>' => ..]) (P2R-781)` at the method's name. The tool
+  lowers the method in its file, keeping the offset of each piece it keeps,
+  as P2R-760 does: the request becomes its parameter, the return type
+  `string`, and the `return` calls the view's function with each key as a
+  named argument. The rest of the body and the class convert as any code.
+- **P2R-782** A page view that a controller of P2R-781 names MUST take each
+  key of that call's data as a parameter after the request, typed by its
+  calls as P2R-762 types a prop. Every call of one view MUST pass the same
+  keys, and a closure route's `view('<name>')` passes none; otherwise the
+  second call MUST stop with `every call of the view <name> passes the
+  same keys (P2R-782)`.
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems

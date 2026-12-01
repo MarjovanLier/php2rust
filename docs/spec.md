@@ -1957,8 +1957,9 @@ converts those forms.
   form than a call (P2R-746), such as `??` on a call, or a property read,
   list element or shape element on a call or `new`, because Rust drops that
   string at the
-  end of the arm; an `if` of lists, or of strings or lists that may be null
-  (an `if` of objects and shapes converts by P2R-205); and a value that may
+  end of the arm; an `if` of lists, or of lists that may be null (an `if`
+  of objects and shapes converts by P2R-205, and one of strings that may
+  be null by P2R-747); and a value that may
   be null where the type is not nullable (P2R-106). A check against null
   narrows inside an arm only in the forms of P2R-205, so
   `$x !== null ? $x + 1 : 0` gives `if let Some(x) = x { x + 1 } else { 0 }`.
@@ -6807,6 +6808,16 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   is a call of a function, a method or a static method MUST convert the
   same way, as `String::from(<call>)`, which takes the call's string
   whether the call gives it owned or lent.
+- **P2R-747** Where nothing else types a `?:` (P2R-180), such as a first
+  assignment, an arm that is the literal `null` beside an arm of type `T`
+  MUST make the `?:` `?T`, read from Mago's type of the other arm (`T`
+  itself where that arm may be null); the null arm is `None` and the
+  other arm is wrapped as P2R-102 wraps a value. A `?:` of strings that
+  may be null MUST convert to an owned `Option<String>`: an arm that
+  reads a variable, property or element copies it with `.clone()`, and
+  any other string inside `Some(..)` goes through `String::from(..)`.
+  The seo component of a measured site writes `$time = $seo instanceof
+  SeoData ? $seo->publishedTime : null;`.
 
 ## 75. Laravel's own config files in a site (ADR 0018, decision 11)
 

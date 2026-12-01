@@ -7303,6 +7303,27 @@ arrays (ADR 0015).
   JSON_UNESCAPED_SLASHES, JSON_PRETTY_PRINT and JSON_UNESCAPED_UNICODE as
   its flags (P2R-890)`. Checked by a case folder against PHP and a golden
   fixture of escapes under each flag on PHP 8.3 to 8.6.
+- **P2R-891** A variable MUST hold a document when its value reaches the
+  argument of a `json_encode()` of P2R-890, as that argument or as a value
+  or spread inside it, directly or through another such variable, a
+  spread, or the list of an `array_map()`. Its kind is a map when one of
+  its literals has keys or a `$v['<key>'] = ..` writes it, and a list
+  otherwise; a variable written both ways holds no document, so its uses
+  stop by their own rules. Its forms are: `$v = <literal>`, where `[]` is
+  an empty list or map of the variable's kind; `$v[] = <value>` on a
+  list; `$v['<key>'] = <value>` on a map, which keeps the key's place or
+  adds it last, as PHP does; `...$v` of a list inside a list literal;
+  `$v['<key>']` of a map inside a document, where a key the map lacks
+  panics as Laravel's exception for PHP's warning ends the request;
+  `array_map(fn($x) => <document>, $v)` of a list, with one parameter
+  without a type, default, `&` or `...`, whose `$x['<key>']` reads an
+  item's key; and `$v` as a value inside another document or as the
+  argument of `json_encode()`, copied there as PHP copies an array, so a
+  later write to `$v` does not reach the copy. A write to a document reads
+  it, so P2R-35 does not report a write after its last copy, which PHP
+  allows. Any other use of a document variable stops by the rule of that
+  use. Checked by a case folder against PHP with the seo component's
+  forms, written in neutral words.
 
 ## Spec checklist
 

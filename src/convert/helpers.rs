@@ -35,10 +35,11 @@ pub(super) enum Helper {
     PhpPregSplit,
     PhpStrrev,
     PhpCompare,
+    PhpJsonEncode,
 }
 
 impl Helper {
-    const ALL: [Helper; 28] = [
+    const ALL: [Helper; 29] = [
         Helper::CtypeDigit,
         Helper::PhpInt,
         Helper::PhpOffset,
@@ -67,6 +68,7 @@ impl Helper {
         Helper::PhpPregSplit,
         Helper::PhpStrrev,
         Helper::PhpCompare,
+        Helper::PhpJsonEncode,
     ];
 
     fn name(self) -> &'static str {
@@ -99,6 +101,7 @@ impl Helper {
             Helper::PhpPregSplit => "php_preg_split",
             Helper::PhpStrrev => "php_strrev",
             Helper::PhpCompare => "php_compare",
+            Helper::PhpJsonEncode => "php_json_encode",
         }
     }
 
@@ -142,6 +145,7 @@ impl Helper {
             Helper::PhpPregSplit => PHP_PREG_SPLIT,
             Helper::PhpStrrev => PHP_STRREV,
             Helper::PhpCompare => PHP_COMPARE,
+            Helper::PhpJsonEncode => PHP_JSON_ENCODE,
         }
     }
 
@@ -295,6 +299,13 @@ const PHP_COMPARE: &str = include_str!("helper_code/php_compare.rs");
 
 #[cfg(any(test, kani))]
 include!("helper_code/php_compare.rs");
+
+/// `json_encode()` of a document of P2R-890, with the type it reads; the file is also the
+/// code the tests run.
+const PHP_JSON_ENCODE: &str = include_str!("helper_code/php_json.rs");
+
+#[cfg(test)]
+include!("helper_code/php_json.rs");
 
 /// `str_replace()`, which gives the subject unchanged for an empty search, where Rust's
 /// `replace` inserts the replacement between every character (P2R-185).
@@ -855,6 +866,35 @@ mod tests {
         assert_eq!(meridian(false, 0), 0);
         // `13 PM` carries into the next day, as PHP's `13:30 PM` does.
         assert_eq!(meridian(true, 13), 25);
+    }
+
+    /// Strings PHP 8.5 wrote for these documents on 1 Dec 2026, as the golden fixture
+    /// p2r-890-json-escapes records them (P2R-890).
+    #[test]
+    fn php_json_encode_writes_as_php_did() {
+        let text = |value: &str| PhpJson::List(vec![PhpJson::Text(value.to_owned())]);
+        assert_eq!(
+            php_json_encode(&text("\u{7f}/\"\\"), 0),
+            "[\"\u{7f}\\/\\\"\\\\\"]"
+        );
+        assert_eq!(
+            php_json_encode(&text("\u{1f600}\u{e9}"), 0),
+            "[\"\\ud83d\\ude00\\u00e9\"]"
+        );
+        assert_eq!(
+            php_json_encode(&text("\u{2028}\u{e9}/"), 4 | 1),
+            "[\"\\u2028\u{e9}/\"]"
+        );
+        let mut map = PhpJson::Map(Vec::new());
+        assert_eq!(php_json_encode(&map, 2), "[]");
+        map.set("a", PhpJson::Int(1));
+        map.set("b", PhpJson::List(vec![PhpJson::Null, PhpJson::Bool(true)]));
+        map.set("a", PhpJson::Int(2));
+        assert_eq!(
+            php_json_encode(&map, 2),
+            "{\n    \"a\": 2,\n    \"b\": [\n        null,\n        true\n    ]\n}"
+        );
+        assert_eq!(map.get("a"), PhpJson::Int(2));
     }
 
     /// Orders PHP 8.3 to 8.6 gave for `<` and `<=` both ways round on 30 Nov 2026, the

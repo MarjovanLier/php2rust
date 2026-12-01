@@ -1,0 +1,53 @@
+{
+    "subject": "json",
+    "cases": [
+        {"name": "plain-low", "function": "Json\\plain", "arguments": ["\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007"], "type": "string"},
+        {"name": "plain-named", "function": "Json\\plain", "arguments": ["\b\t\n\u000b\f\r\u000e\u000f"], "type": "string"},
+        {"name": "plain-high", "function": "Json\\plain", "arguments": ["\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017"], "type": "string"},
+        {"name": "plain-top", "function": "Json\\plain", "arguments": ["\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"], "type": "string"},
+        {"name": "plain-ascii", "function": "Json\\plain", "arguments": ["\u007f/\"\\"], "type": "string"},
+        {"name": "plain-latin", "function": "Json\\plain", "arguments": ["é€ÿ "], "type": "string"},
+        {"name": "plain-separators", "function": "Json\\plain", "arguments": ["  "], "type": "string"},
+        {"name": "plain-astral", "function": "Json\\plain", "arguments": ["😀𝄞"], "type": "string"},
+        {"name": "plain-private", "function": "Json\\plain", "arguments": ["￿"], "type": "string"},
+        {"name": "plain-html", "function": "Json\\plain", "arguments": ["a/b c<d>e&f'g"], "type": "string"},
+        {"name": "plain-empty", "function": "Json\\plain", "arguments": [""], "type": "string"},
+        {"name": "plain-cjk", "function": "Json\\plain", "arguments": ["中文"], "type": "string"},
+        {"name": "slashes-low", "function": "Json\\slashes", "arguments": ["\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007"], "type": "string"},
+        {"name": "slashes-named", "function": "Json\\slashes", "arguments": ["\b\t\n\u000b\f\r\u000e\u000f"], "type": "string"},
+        {"name": "slashes-high", "function": "Json\\slashes", "arguments": ["\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017"], "type": "string"},
+        {"name": "slashes-top", "function": "Json\\slashes", "arguments": ["\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"], "type": "string"},
+        {"name": "slashes-ascii", "function": "Json\\slashes", "arguments": ["\u007f/\"\\"], "type": "string"},
+        {"name": "slashes-latin", "function": "Json\\slashes", "arguments": ["é€ÿ "], "type": "string"},
+        {"name": "slashes-separators", "function": "Json\\slashes", "arguments": ["  "], "type": "string"},
+        {"name": "slashes-astral", "function": "Json\\slashes", "arguments": ["😀𝄞"], "type": "string"},
+        {"name": "slashes-private", "function": "Json\\slashes", "arguments": ["￿"], "type": "string"},
+        {"name": "slashes-html", "function": "Json\\slashes", "arguments": ["a/b c<d>e&f'g"], "type": "string"},
+        {"name": "slashes-empty", "function": "Json\\slashes", "arguments": [""], "type": "string"},
+        {"name": "slashes-cjk", "function": "Json\\slashes", "arguments": ["中文"], "type": "string"},
+        {"name": "unicode-low", "function": "Json\\unicode", "arguments": ["\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007"], "type": "string"},
+        {"name": "unicode-named", "function": "Json\\unicode", "arguments": ["\b\t\n\u000b\f\r\u000e\u000f"], "type": "string"},
+        {"name": "unicode-high", "function": "Json\\unicode", "arguments": ["\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017"], "type": "string"},
+        {"name": "unicode-top", "function": "Json\\unicode", "arguments": ["\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"], "type": "string"},
+        {"name": "unicode-ascii", "function": "Json\\unicode", "arguments": ["\u007f/\"\\"], "type": "string"},
+        {"name": "unicode-latin", "function": "Json\\unicode", "arguments": ["é€ÿ "], "type": "string"},
+        {"name": "unicode-separators", "function": "Json\\unicode", "arguments": ["  "], "type": "string"},
+        {"name": "unicode-astral", "function": "Json\\unicode", "arguments": ["😀𝄞"], "type": "string"},
+        {"name": "unicode-private", "function": "Json\\unicode", "arguments": ["￿"], "type": "string"},
+        {"name": "unicode-html", "function": "Json\\unicode", "arguments": ["a/b c<d>e&f'g"], "type": "string"},
+        {"name": "unicode-empty", "function": "Json\\unicode", "arguments": [""], "type": "string"},
+        {"name": "unicode-cjk", "function": "Json\\unicode", "arguments": ["中文"], "type": "string"},
+        {"name": "pretty-low", "function": "Json\\pretty", "arguments": ["\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007"], "type": "string"},
+        {"name": "pretty-named", "function": "Json\\pretty", "arguments": ["\b\t\n\u000b\f\r\u000e\u000f"], "type": "string"},
+        {"name": "pretty-high", "function": "Json\\pretty", "arguments": ["\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017"], "type": "string"},
+        {"name": "pretty-top", "function": "Json\\pretty", "arguments": ["\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f"], "type": "string"},
+        {"name": "pretty-ascii", "function": "Json\\pretty", "arguments": ["\u007f/\"\\"], "type": "string"},
+        {"name": "pretty-latin", "function": "Json\\pretty", "arguments": ["é€ÿ "], "type": "string"},
+        {"name": "pretty-separators", "function": "Json\\pretty", "arguments": ["  "], "type": "string"},
+        {"name": "pretty-astral", "function": "Json\\pretty", "arguments": ["😀𝄞"], "type": "string"},
+        {"name": "pretty-private", "function": "Json\\pretty", "arguments": ["￿"], "type": "string"},
+        {"name": "pretty-html", "function": "Json\\pretty", "arguments": ["a/b c<d>e&f'g"], "type": "string"},
+        {"name": "pretty-empty", "function": "Json\\pretty", "arguments": [""], "type": "string"},
+        {"name": "pretty-cjk", "function": "Json\\pretty", "arguments": ["中文"], "type": "string"}
+    ]
+}

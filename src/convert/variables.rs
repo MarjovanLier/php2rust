@@ -1397,6 +1397,15 @@ impl Converter<'_> {
             (Err(_), Some(value @ RustType::Shape(name))) if name == dates::DATE_PARTS => {
                 Ok(value.clone())
             }
+            // Mago types `json_encode()` as `string|false`, and a document of P2R-890 always
+            // encodes (P2R-890).
+            (Err(_), Some(RustType::String))
+                if self
+                    .expression_type(node)
+                    .is_some_and(types::string_or_false) =>
+            {
+                Ok(RustType::String)
+            }
             // Mago types `preg_split()` as `list<string>|false`, and its helper always gives
             // the list (P2R-580).
             (Err(_), Some(value @ RustType::Vec(element)))
@@ -1952,6 +1961,14 @@ impl Converter<'_> {
         // as the object of a property read; every write keeps the one type (P2R-34,
         // P2R-134).
         if self.expression_type(node).is_none() {
+            return Ok(known.clone());
+        }
+        // A string from `json_encode()`, which Mago types `string|false` (P2R-890).
+        if *known == RustType::String
+            && self
+                .expression_type(node)
+                .is_some_and(types::string_or_false)
+        {
             return Ok(known.clone());
         }
         // A read or write of an `Option` variable has its type, also where Mago knows that

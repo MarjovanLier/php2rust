@@ -1,0 +1,5 @@
+input.php:8:41: json_encode() converts only a list or a map of string keys of strings, ints, bools, null and such arrays (P2R-890)
+input.php:13:34: json_encode() converts only a list or a map of string keys of strings, ints, bools, null and such arrays (P2R-890)
+input.php:18:33: json_encode() converts only a list or a map of string keys of strings, ints, bools, null and such arrays (P2R-890)
+input.php:23:40: json_encode() converts only with JSON_UNESCAPED_SLASHES, JSON_PRETTY_PRINT and JSON_UNESCAPED_UNICODE as its flags (P2R-890)
+input.php:29:33: json_encode() converts only a list or a map of string keys of strings, ints, bools, null and such arrays (P2R-890)

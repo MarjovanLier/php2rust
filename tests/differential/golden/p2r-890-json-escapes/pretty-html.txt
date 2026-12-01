@@ -1,0 +1,7 @@
+string 88 {
+    "text": "a/b c<d>e&f'g",
+    "list": [
+        "a/b c<d>e&f'g",
+        []
+    ]
+}

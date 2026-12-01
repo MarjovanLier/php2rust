@@ -53,6 +53,7 @@ mod foreach;
 mod functions;
 mod helpers;
 mod interfaces;
+mod json;
 pub mod laravel_config;
 mod laravel_data;
 mod lists;

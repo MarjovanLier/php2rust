@@ -918,6 +918,26 @@ pub fn only_null(union: &TUnion) -> bool {
 
 /// True when `union` is a list of strings or `false`, as Mago types `preg_split()`, whose
 /// `false` the output never gives (P2R-580).
+/// True for `string|false` of any string refinement, which Mago gives `json_encode()`; the
+/// documents of P2R-890 always encode, so their value is the string (P2R-890).
+pub fn string_or_false(union: &TUnion) -> bool {
+    let is_false = |atomic: &TAtomic| {
+        matches!(
+            atomic,
+            TAtomic::Scalar(TScalar::Bool(TBool { value: Some(false) }))
+        )
+    };
+    union.types.iter().any(is_false)
+        && union
+            .types
+            .iter()
+            .any(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::String(_))))
+        && union
+            .types
+            .iter()
+            .all(|atomic| is_false(atomic) || matches!(atomic, TAtomic::Scalar(TScalar::String(_))))
+}
+
 pub fn strings_or_false(union: &TUnion) -> bool {
     let is_false = |atomic: &TAtomic| {
         matches!(

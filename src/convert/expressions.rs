@@ -86,6 +86,10 @@ impl Converter<'_> {
                 self.refuse_expression(expression, super::middleware::CONFIG);
                 None
             }
+            // A document of strings, ints, bools and null (P2R-890).
+            Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"json_encode") => {
+                self.json_encode(call, expression)
+            }
             // The current time in UTC, which Laravel sets from `app.timezone` (P2R-754).
             Expression::Call(Call::Function(call))
                 if self.site && self.calls_built_in(call, b"date") =>

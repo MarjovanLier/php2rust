@@ -960,6 +960,9 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
   binding of type `T`. The binding has the Rust name of `$v` and is a new
   variable, as a `foreach` value is (P2R-41).
   - `$v !== null` (or `null !== $v`), where `$v` is a variable or parameter,
+    `isset($v)` of a variable or parameter of an `Option` type, which is
+    always set there (`.is_some()` in any other condition, and P2R-242
+    keeps its stop for `isset` of any other variable),
     and `$v` alone where its type is `Option` of a class, which PHP reads as
     true whenever it holds an object (and `!$v` as `$v === null` below; in
     any other condition, of `!`, `&&`, `||`, `?:` or a loop, such a value
@@ -7069,11 +7072,21 @@ view's variables; a null model takes the view's `@else`.
   `string`, and the `return` calls the view's function with each key as a
   named argument. The rest of the body and the class convert as any code.
 - **P2R-782** A page view that a controller of P2R-781 names MUST take each
-  key of that call's data as a parameter after the request, typed by its
-  calls as P2R-762 types a prop. Every call of one view MUST pass the same
-  keys, and a closure route's `view('<name>')` passes none; otherwise the
-  second call MUST stop with `every call of the view <name> passes the
-  same keys (P2R-782)`.
+  key that any call of it passes as a parameter after the request, in the
+  order first passed, typed by its calls as P2R-762 types a prop. A call
+  that leaves a key unset MUST pass null for it. PHP reads an unset
+  variable as null only in `isset($<key>)` and before `??`, and throws on
+  any other read, so each read of such a key in the view MUST be inside
+  `isset($<key>)`, before `??`, or between `@if (isset($<key>))` or
+  `@isset($<key>)` and the next `@endif` or `@endisset`; otherwise the
+  first other read MUST stop with `the view <name> reads $<key>, which a
+  call leaves unset, outside isset($<key>) (P2R-782)`. Measured on the demo
+  site on PHP 8.3 to 8.6 on 1 Dec 2026: the `isset` block is left out
+  where the key is unset and written where it is passed. A closure
+  route's `view('<name>')` passes no data, so a view that a controller
+  passes data to and a closure route also shows MUST stop at the
+  controller's call with `every call of the view <name> passes the same
+  keys (P2R-782)`.
 
 ## Spec checklist
 

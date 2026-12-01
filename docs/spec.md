@@ -7073,7 +7073,8 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   matches, other than with JSON, with that view's text, status 404,
   `Cache-Control: no-cache, private`, `Content-Type: text/html;
   charset=utf-8` and no cookie, through the appended middleware (measured
-  on the demo site on PHP 8.3 and 8.6 on 1 Dec 2026). For 403, 429 and 503
+  on the demo site on PHP 8.3 and 8.6 on 1 Dec 2026). For 419 and 500 it
+  MUST lower and answer as P2R-788 states. For 403, 429 and 503
   it MUST lower and is never shown, because no converted form answers 403
   or 429 and the converted server does not serve the maintenance mode
   (P2R-60). Any other status MUST stop with `a site's own error view
@@ -7396,6 +7397,20 @@ view's variables; a null model takes the view's `@else`.
   2 read in that order both lazily and eagerly, a deleted tag is left
   out, and a page without tags gives none. Any other relation read stops
   by P2R-471.
+- **P2R-788** Inside the `web` group, a site MUST answer a request that
+  fails the request-forgery check (P2R-723) with status 419, and a page
+  of P2R-761 or P2R-781 that panics or throws anything other than
+  P2R-783's missing model with status 500, as Laravel's handler does
+  there: `{"message": "CSRF token mismatch."}` or `{"message": "Server
+  Error"}` for a request that wants JSON, otherwise the site's own
+  `errors/419` or `errors/500` view (P2R-760), rendered with the request
+  through the trusted proxies and with the session, or Laravel's page
+  where the site has no such view or the view itself fails. The session
+  cookie follows both, and the `XSRF-TOKEN` cookie the 500 only,
+  because Laravel sets it after the check. Measured on the demo site on
+  PHP 8.3 and 8.6 on 1 Dec 2026: a `POST` with a forged token answers
+  the own 419 view with `Set-Cookie: laravel_session=..` only, and a
+  page that throws answers the own 500 view with both cookies.
 - **P2R-785** In a site, `Storage::url(<path>)`, where `Storage` resolves
   to `Illuminate\Support\Facades\Storage` and `<path>` is one positional
   argument of type `string` or `?string` (null as the empty text, as

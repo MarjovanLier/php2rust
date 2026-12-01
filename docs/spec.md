@@ -6926,9 +6926,15 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   again, while a type changes, because a layout passes its own props on.
   A string, int, float or bool of any refinement gives that type; arrays
   give `array` with Mago's type in a docblock; one class gives that class;
-  `null` makes it nullable. Types of more than one kind, `mixed`, or a
-  class inside a generic type leave the prop without a type, which stops
-  by P2R-23. An attribute `:<name>="<PHP>"` gives the prop its PHP, copied
+  `null` makes it nullable. A default `[]` gives `array{}`, which P2R-21
+  widens with the calls' lists, list shapes (`list{..}`) included. A prop
+  whose every call gives `null` and whose default is `null` MUST take
+  `?C` when the view tests it with `instanceof` of one class `C` only,
+  read through the view's own `use` lines: a layout that passes on an
+  attribute its `@props` does not list passes `null` (measured on the
+  demo site on PHP 8.3 and 8.6 on 1 Dec 2026). Types of more than one
+  kind, `mixed`, or a class inside a generic type leave the prop without
+  a type, which stops by P2R-23. An attribute `:<name>="<PHP>"` gives the prop its PHP, copied
   from the view. `@props` defaults MAY also be `[]`, `null`, `true`,
   `false` or a decimal integer. An attribute that is no prop goes to
   Laravel's `$attributes`, whose variable Laravel unsets, so the call

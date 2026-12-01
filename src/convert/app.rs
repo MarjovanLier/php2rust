@@ -844,15 +844,22 @@ pub fn site_config(
                 };
                 problem::render_files(&[(shown(path).as_str(), &file)], vec![problem])
             })?;
+        // Laravel merges a package's config by top-level key: the site's entry, when it has
+        // one, replaces the package's whole entry (measured on PHP 8.4 to 8.6).
+        let site_top = std::fs::read(input.join(format!("config/{name}.php")))
+            .map(|source| {
+                let file = File::ephemeral(Cow::Borrowed(b"config.php"), Cow::Owned(source));
+                super::laravel_config::top_keys(&file)
+            })
+            .unwrap_or_default();
         for key in keys {
             let full = format!("{name}.{key}");
-            // Laravel merges a package's config by top-level key: the site's entry, when
-            // it has one, replaces the package's whole entry.
-            let top = format!("{name}.{}", key.split('.').next().unwrap_or_default());
-            let site_has = own
-                .iter()
-                .any(|(other, _)| *other == top || other.starts_with(&format!("{top}.")));
-            let from = if site_has { own } else { &stock };
+            let top = key.split('.').next().unwrap_or_default();
+            let from = if site_top.iter().any(|other| other == top) {
+                own
+            } else {
+                &stock
+            };
             let found = from.iter().find(|(other, _)| *other == full);
             let value = found.map_or_else(
                 || "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned(),

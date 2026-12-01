@@ -147,6 +147,40 @@ pub const PACKAGES: [(&str, &str, &[&str]); 1] = [(
     ],
 )];
 
+/// The top-level string keys of the array a config file returns, in order; empty when the
+/// file is not in that form.
+pub fn top_keys(file: &File) -> Vec<String> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    program
+        .statements
+        .iter()
+        .find_map(|statement| match statement {
+            Statement::Return(Return {
+                value: Some(value), ..
+            }) => match unparenthesized(value) {
+                Expression::Array(array) => Some(
+                    array
+                        .elements
+                        .iter()
+                        .filter_map(|element| match element {
+                            ArrayElement::KeyValue(pair) => match unparenthesized(pair.key) {
+                                Expression::Literal(Literal::String(key)) => key
+                                    .value
+                                    .map(|key| String::from_utf8_lossy(key).into_owned()),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// The value of the dotted key `key` in `array`, through nested arrays.
 fn entry<'a>(array: &'a Array<'a>, key: &str) -> Option<&'a Expression<'a>> {
     let (first, rest) = match key.split_once('.') {

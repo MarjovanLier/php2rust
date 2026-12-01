@@ -470,24 +470,10 @@ fn cache_key(
         return None;
     }
     let target = target.split('#').next().unwrap_or_default();
-    let query = target.split_once('?').map_or("", |(_, query)| query);
-    // `getQueryString()`, then, with ignored keys, `parse_str` of it without those keys:
-    // two queries share an entry when PHP's `http_build_query` gives both the same text,
-    // which is when `parse_str` gives both the same list.
-    let normalized = normalized_query(query.as_bytes());
-    let query = if config.ignored.is_empty() || normalized.is_empty() {
-        normalized
-    } else {
-        let kept: Vec<(String, http::Input)> = http::parse_str(normalized.as_bytes())
-            .into_iter()
-            .filter(|(name, _)| !config.ignored.contains(name))
-            .collect();
-        if kept.is_empty() {
-            String::new()
-        } else {
-            format!("{kept:?}")
-        }
-    };
+    let query = cache_query(
+        target.split_once('?').map_or("", |(_, query)| query),
+        &config.ignored,
+    );
     // The host, `getBaseUrl()` (the trusted forwarded prefix), `getPathInfo()`, the query
     // and the method.
     let key = format!(
@@ -503,6 +489,26 @@ fn cache_key(
             .map(|byte| format!("{byte:02x}"))
             .collect(),
     )
+}
+
+/// The query part of a cache key: `getQueryString()`, then, with ignored keys, `parse_str`
+/// of it without those keys. Two queries share an entry when PHP's `http_build_query`
+/// gives both the same text, which is when `parse_str` gives both the same list; the text
+/// is not PHP's, only its equality is (P2R-771).
+pub fn cache_query(query: &str, ignored: &[String]) -> String {
+    let normalized = normalized_query(query.as_bytes());
+    if ignored.is_empty() || normalized.is_empty() {
+        return normalized;
+    }
+    let kept: Vec<(String, http::Input)> = http::parse_str(normalized.as_bytes())
+        .into_iter()
+        .filter(|(name, _)| !ignored.contains(name))
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        format!("{kept:?}")
+    }
 }
 
 /// The file of a cache entry, in the server's working directory (P2R-771).
@@ -521,11 +527,20 @@ fn cache_read(key: &str, token: &str) -> Option<Response> {
     if now() >= expires {
         return None;
     }
+    // The stored headers, without the cookies, which the package removes on a hit. The
+    // replay is a new Laravel response, whose header bag gives `Cache-Control: no-cache,
+    // private` when the stored answer had none, as a stored redirect has none.
     let mut headers = Vec::new();
+    if !head
+        .lines()
+        .skip(2)
+        .any(|line| line.split('\t').next() == Some("Cache-Control"))
+    {
+        headers.push(("Cache-Control", b"no-cache, private".to_vec()));
+    }
     for line in lines {
         let (name, value) = line.split_once('\t')?;
-        let name = STORED_HEADERS.iter().find(|known| **known == name)?;
-        headers.push((*name, value.as_bytes().to_vec()));
+        headers.push((interned(name)?, unhex(value)));
     }
     // The package puts the session's token back only when it has one.
     let body = if token.is_empty() {
@@ -540,16 +555,57 @@ fn cache_read(key: &str, token: &str) -> Option<Response> {
     })
 }
 
-/// The headers a route's own answer carries, which an entry stores; the pipeline around
-/// the route adds the others again on a hit, as it does in PHP (P2R-771).
-const STORED_HEADERS: [&str; 3] = ["Cache-Control", "Content-Type", "Location"];
+/// A header name read back from the store as the `&'static str` an answer holds. Only this
+/// server writes the store, so the names are the few the site's code gives; each is kept
+/// once, and past 256 names an entry is read as a miss.
+fn interned(name: &str) -> Option<&'static str> {
+    static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut names = NAMES.lock().ok()?;
+    if let Some(known) = names.iter().find(|known| **known == name) {
+        return Some(known);
+    }
+    if names.len() >= 256 {
+        return None;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.push(leaked);
+    Some(leaked)
+}
 
-/// Stores an answer of status 2xx or 3xx with a text or JSON type, its token replaced by
-/// the mark, until the lifetime ends (P2R-771).
-fn cache_write(key: &str, answer: &Response, token: &str) {
-    let Some(config) = settings().cache.as_ref() else {
-        return;
-    };
+/// An entry that the route's answer qualifies for: its key, the session's token, and the
+/// status and media type that the final answer must keep (P2R-771).
+struct Pending {
+    key: String,
+    token: String,
+    status: u16,
+    media: String,
+}
+
+thread_local! {
+    /// The entry of the request this thread runs, written once the pipeline has its final
+    /// answer, as the package's `terminate()` does.
+    static PENDING_CACHE: std::cell::RefCell<Option<Pending>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The media type as the package compares it: before `;`, trimmed, in lower case.
+fn media_type(answer: &Response) -> String {
+    let content_type = answer
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+        .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default();
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Marks the route's answer for the store when its status is 2xx or 3xx and its type is
+/// text or JSON (`shouldCacheResponse`, P2R-771).
+fn cache_pending(key: String, answer: &Response, token: &str) {
     let content_type = answer
         .headers
         .iter()
@@ -562,28 +618,48 @@ fn cache_write(key: &str, answer: &Response, token: &str) {
     if !(200..400).contains(&answer.status) || !typed {
         return;
     }
+    let pending = Pending {
+        key,
+        token: token.to_owned(),
+        status: answer.status,
+        media: media_type(answer),
+    };
+    PENDING_CACHE.with(|slot| *slot.borrow_mut() = Some(pending));
+}
+
+/// Stores the final answer, with its headers but not its cookies and with its token
+/// replaced by the mark, until the lifetime ends; an answer whose status or media type
+/// the appended middleware changed is not stored (P2R-771).
+fn cache_write(pending: &Pending, answer: &Response) {
+    let Some(config) = settings().cache.as_ref() else {
+        return;
+    };
+    if answer.status != pending.status || media_type(answer) != pending.media {
+        return;
+    }
     let mut head = format!("{}\n{}\n", now() + config.lifetime, answer.status);
     for (name, value) in &answer.headers {
-        let value = String::from_utf8_lossy(value);
-        // An answer with a header outside the stored set, or one that cannot be kept on
-        // one line, stays uncached.
-        if !STORED_HEADERS.contains(name) || value.contains(['\n', '\r']) {
-            return;
+        if !name.eq_ignore_ascii_case("Set-Cookie") {
+            head.push_str(&format!("{name}\t{}\n", hex(value)));
         }
-        head.push_str(&format!("{name}\t{value}\n"));
     }
-    let body = if token.is_empty() {
+    let body = if pending.token.is_empty() {
         answer.body.clone()
     } else {
-        answer.body.replace(token, TOKEN_MARK)
+        answer.body.replace(&pending.token, TOKEN_MARK)
     };
-    let file = cache_file(key);
-    let text = format!("{head}\n{body}");
-    // A store that cannot be written leaves the answer uncached, as a lost cache does.
+    let file = cache_file(&pending.key);
+    // A store that cannot be written leaves the answer uncached, as a lost cache does. The
+    // entry is written beside its place and renamed, so a reader never sees half of it.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let partial = file.with_extension(format!("{}-{count}.partial", std::process::id()));
     if let Some(parent) = file.parent()
         && std::fs::create_dir_all(parent).is_ok()
+        && std::fs::write(&partial, format!("{head}\n{body}")).is_ok()
+        && std::fs::rename(&partial, &file).is_err()
     {
-        let _ = std::fs::write(&file, text);
+        let _ = std::fs::remove_file(&partial);
     }
 }
 
@@ -782,6 +858,8 @@ pub fn handle(
     // Laravel's global pipeline: the prepended middleware first, outermost (P2R-731). A
     // panic of the app's code is Laravel's 500 for an uncaught error, and the server goes
     // on to the next request.
+    // An entry that an earlier request left pending, after a panic, is no entry of this one.
+    PENDING_CACHE.with(|pending| pending.borrow_mut().take());
     let pipeline = || {
         routes::prepended(&request, &|request: &http::Request| {
             let origin = Origin::of(&header, peer, routes::TRUSTED);
@@ -813,7 +891,13 @@ pub fn handle(
                     },
                 ),
             };
-            http::with_cors(answer, method, &shown)
+            let answer = http::with_cors(answer, method, &shown);
+            // The package stores the final answer in `terminate()`, after the appended
+            // middleware, when its status and media type are still the route's (P2R-771).
+            if let Some(pending) = PENDING_CACHE.with(|pending| pending.borrow_mut().take()) {
+                cache_write(&pending, &answer);
+            }
+            answer
         })
     };
     let mut answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pipeline))
@@ -1258,8 +1342,8 @@ fn web(
         });
         // An XHR reads the cache but is never stored (`shouldCacheRequest`).
         let xhr = header("X-Requested-With") == Some(b"XMLHttpRequest".as_slice());
-        if let Some(key) = key.as_deref().filter(|_| !stored && !xhr) {
-            cache_write(key, &answer, &token);
+        if let Some(key) = key.filter(|_| !stored && !xhr) {
+            cache_pending(key, &answer, &token);
         }
         answer.headers.push((
             "Set-Cookie",

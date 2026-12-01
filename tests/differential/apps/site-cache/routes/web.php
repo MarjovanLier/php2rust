@@ -9,6 +9,7 @@ use Spatie\ResponseCache\Middlewares\CacheResponse;
 Route::middleware(CacheResponse::class)->group(function (): void {
     Route::get('/', static fn() => view('pages.home'))->name('home');
     Route::get('/feed', static fn() => response('', 410));
+    Route::permanentRedirect('/start', '/');
 });
 
 // A page that is never cached.

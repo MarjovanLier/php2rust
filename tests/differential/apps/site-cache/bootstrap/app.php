@@ -12,6 +12,8 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // Trust the proxy in front of the site.
         $middleware->trustProxies(at: '*');
+
+        $middleware->append(\App\Http\Middleware\CampaignHeaders::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

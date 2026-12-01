@@ -838,8 +838,23 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                     .replace('/', ".")
             })
             .collect();
+        let shown = file.shown.clone();
         match convert::app::web_table(file, app.site.health, &views) {
-            Ok(text) => routes_text = Some(text),
+            Ok(text) => {
+                // A cached route needs the package, whose config the server reads, or it
+                // would run uncached (P2R-772).
+                let installed = convert::laravel_config::PACKAGES
+                    .iter()
+                    .any(|(name, path, _)| {
+                        *name == "responsecache" && app.input.join(path).is_file()
+                    });
+                if text.contains("cached: true") && !installed {
+                    problems.push_str(&format!(
+                        "{shown}: a route group behind CacheResponse needs spatie/laravel-responsecache in vendor/, which the site does not hold (P2R-772)\n"
+                    ));
+                }
+                routes_text = Some(text);
+            }
             Err(lines) => problems.push_str(&lines),
         }
     }

@@ -90,6 +90,31 @@
       "response": {"status": 410, "headers": {"Content-Type": "text/html; charset=utf-8"}, "body": ""}
     },
     {
+      "name": "appended-middleware-header-is-stored",
+      "request": {"method": "GET", "path": "/?z=1&utm_source=a", "headers": {"Host": "localhost"}},
+      "response": {"status": 200, "headers": {"X-Campaign": "yes", "X-Frame-Options": "SAMEORIGIN"}, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "hit-replays-the-appended-header",
+      "request": {"method": "GET", "path": "/?z=1", "headers": {"Host": "localhost"}},
+      "response": {"status": 200, "headers": {"X-Campaign": "yes", "X-Frame-Options": "SAMEORIGIN"}, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "miss-without-the-campaign-key",
+      "request": {"method": "GET", "path": "/?y=1", "headers": {"Host": "localhost"}},
+      "response": {"status": 200, "headers": {"X-Campaign": null, "X-Frame-Options": "SAMEORIGIN"}, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "redirect-is-stored",
+      "request": {"method": "GET", "path": "/start?utm_source=a", "headers": {"Host": "localhost"}},
+      "response": {"status": 301, "headers": {"Location": "/", "Cache-Control": null, "X-Campaign": "yes"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
+    },
+    {
+      "name": "redirect-hit-gains-cache-control",
+      "request": {"method": "GET", "path": "/start", "headers": {"Host": "localhost"}},
+      "response": {"status": 301, "headers": {"Location": "/", "Cache-Control": "no-cache, private", "Content-Type": "text/html; charset=utf-8", "X-Campaign": "yes"}, "body": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='/'\" />\n\n        <title>Redirecting to /</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"/\">/</a>.\n    </body>\n</html>"}
+    },
+    {
       "name": "route-outside-the-group-is-not-cached",
       "request": {"method": "GET", "path": "/fresh", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https"}},
       "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost\">Home</a>\n    <form method=\"post\" action=\"https://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}

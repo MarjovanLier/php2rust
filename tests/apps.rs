@@ -344,6 +344,67 @@ fn a_route_group_of_other_middleware_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// The routes of a site whose public pages sit behind the response cache (P2R-770).
+const CACHED_WEB: &str = "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\nuse Spatie\\ResponseCache\\Middlewares\\CacheResponse;\n\nRoute::middleware(CacheResponse::class)->group(function (): void {\n    Route::permanentRedirect('/blog', '/posts');\n});\n";
+
+/// P2R-772: a cached route group without the package in `vendor/` would run uncached.
+#[test]
+fn a_cached_group_without_the_package_stops() {
+    let Some(dir) = site("cache-missing", |root| {
+        fs::write(root.join("routes/web.php"), CACHED_WEB).expect("write");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/routes/web.php: a route group behind CacheResponse needs spatie/laravel-responsecache in vendor/, which the site does not hold (P2R-772)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-772: a site that publishes the package's config unchanged converts, its
+/// `60 * 60 * 24 * 7` included.
+#[test]
+fn a_published_response_cache_config_converts() {
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/differential/apps/site-cache/vendor/spatie/laravel-responsecache/config/responsecache.php");
+    let Ok(config) = fs::read_to_string(&package) else {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"skipped a response cache test: run composer install in tests/differential/apps/site-cache (P2R-770)\n",
+        );
+        return;
+    };
+    let Some(dir) = site("cache-published", |root| {
+        fs::write(root.join("routes/web.php"), CACHED_WEB).expect("write");
+        for path in [
+            "config/responsecache.php",
+            "vendor/spatie/laravel-responsecache/config/responsecache.php",
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            fs::write(file, &config).expect("write");
+        }
+    }) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    let routes = fs::read_to_string(dir.join("out/php2rust/routes.rs")).expect("routes.rs");
+    assert!(routes.contains("cached: true"), "{routes}");
+    assert!(
+        routes.contains("\"responsecache.cache.lifetime_in_seconds\""),
+        "{routes}"
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-772: the response cache converts only with the package's own classes.
 #[test]
 fn a_response_cache_of_another_hasher_stops() {
@@ -2274,6 +2335,131 @@ fn the_query_string_normalises_as_symfony_does() {
     fs::write(dir.join("out/expected.txt"), &run.stdout).expect("write");
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/query.rs"), QUERY_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The crate test of `a_cache_key_groups_queries_as_the_package_does`: line `n` of
+/// `queries.txt` is a query string in hex, and line `n` of `expected.txt` the query part
+/// of the package's key for it, in hex. Two queries must share a Rust key exactly when
+/// they share PHP's.
+const CACHE_QUERY_TEST: &str = r#"
+#[test]
+fn every_query_shares_a_cache_entry_as_the_package_does() {
+    let unhex = |text: &str| {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+            .collect::<Vec<u8>>()
+    };
+    let ignored: Vec<String> = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid"]
+        .map(str::to_owned)
+        .to_vec();
+    let queries: Vec<String> = std::fs::read_to_string("queries.txt").expect("queries.txt").lines()
+        .map(|line| String::from_utf8(unhex(line)).expect("ASCII")).collect();
+    let php: Vec<String> = std::fs::read_to_string("expected.txt").expect("expected.txt").lines().map(str::to_owned).collect();
+    assert_eq!(queries.len(), php.len());
+    let rust: Vec<String> = queries.iter().map(|query| app::php2rust::web::cache_query(query, &ignored)).collect();
+    // The index of the first query with the same key, on each side.
+    let first = |keys: &[String]| -> Vec<usize> {
+        keys.iter().map(|key| keys.iter().position(|other| other == key).expect("found")).collect()
+    };
+    let (php_first, rust_first) = (first(&php), first(&rust));
+    let mut wrong = Vec::new();
+    for at in 0..queries.len() {
+        if php_first[at] != rust_first[at] {
+            wrong.push(format!("{:?}: PHP shares with {:?}, Rust with {:?}", queries[at], queries[php_first[at]], queries[rust_first[at]]));
+        }
+    }
+    let shared = (0..queries.len()).filter(|&at| php_first[at] != at).count();
+    assert!(shared > 100, "only {shared} queries share a key, too few to test");
+    assert!(wrong.is_empty(), "{} of {} differ:\n{}", wrong.len(), queries.len(), wrong[..wrong.len().min(20)].join("\n"));
+}
+"#;
+
+/// P2R-771: two queries share a response cache entry exactly when the package's
+/// `DefaultHasher`, with its default `ignored_query_parameters`, gives both one key,
+/// over seeded queries checked against PHP.
+#[test]
+fn a_cache_key_groups_queries_as_the_package_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    let Some(dir) = site("cache-query", |_| {}) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let keys = [
+        "a",
+        "b",
+        "0",
+        "1",
+        "a[]",
+        "a[b]",
+        "x.y",
+        "x_y",
+        "x y",
+        " x",
+        "c.d",
+        "c_d",
+        "utm_source",
+        "gclid",
+        "utm_term",
+        "fbclid",
+        "%75tm_source",
+        "UTM_SOURCE",
+        "utm_source[]",
+        "%C3%A9",
+    ];
+    let values = ["", "v", "%41", "A", "+", "%20", "1"];
+    // A linear congruential generator, so every run sends the same queries.
+    let mut state: u64 = 0x0cac_4e00_0771;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let mut queries = Vec::new();
+    for _ in 0..3000 {
+        let pairs: Vec<String> = (0..1 + next(3))
+            .map(|_| match next(4) {
+                0 => keys[next(keys.len())].to_owned(),
+                _ => format!("{}={}", keys[next(keys.len())], values[next(values.len())]),
+            })
+            .collect();
+        queries.push(pairs.join("&"));
+    }
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let lines: Vec<String> = queries.iter().map(|query| hex(query.as_bytes())).collect();
+    fs::write(dir.join("out/queries.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    // `DefaultHasher::getNormalizedQueryString` with the package's default ignored keys.
+    let script = "require $argv[1] . '/vendor/autoload.php'; $ignored = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid']; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $q = (string) Symfony\\Component\\HttpFoundation\\Request::normalizeQueryString(hex2bin($line)); if ($q !== '') { parse_str($q, $p); $p = array_diff_key($p, array_flip($ignored)); $q = $p === [] ? '' : http_build_query($p); } echo bin2hex($q), \"\\n\"; }";
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/queries.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/expected.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/cache_query.rs"), CACHE_QUERY_TEST).expect("write");
     cargo_test(&dir);
     fs::remove_dir_all(&dir).expect("clean up");
 }

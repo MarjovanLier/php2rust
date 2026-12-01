@@ -1,0 +1,408 @@
+//! A site's controller method that a web route names and that returns a view, lowered in
+//! its file the way a view is lowered (ADR 0018 decision 5, P2R-780 to P2R-782): the
+//! request becomes its parameter, the return type `string`, and the `return` calls the
+//! view's function with each data key as a named argument. Every piece kept from the file
+//! keeps its offset in a map, so a stop prints the controller's own line and column.
+
+use std::borrow::Cow;
+
+use mago_allocator::LocalArena;
+use mago_database::file::File;
+use mago_span::HasSpan;
+use mago_syntax::cst::*;
+use mago_syntax::parser::parse_file;
+
+use super::ViewMap;
+
+/// The message of a method outside the form of P2R-781.
+pub const FORM: &str = "a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]) (P2R-781)";
+
+/// A call of a view: its name, the keys it passes and the call's offset in the source.
+pub type ViewCall = (String, Vec<String>, usize);
+
+/// A lowered controller: its source, the map of the pieces it keeps, and its view calls.
+pub struct Lowered {
+    pub php: String,
+    pub map: ViewMap,
+    pub calls: Vec<ViewCall>,
+}
+
+/// One replacement of the source: the span it replaces and the text that takes its place,
+/// with the pieces of the text copied from the source (offset in the text, offset in the
+/// source, length).
+struct Piece {
+    start: usize,
+    end: usize,
+    text: String,
+    copied: Vec<(usize, usize, usize)>,
+}
+
+/// Lowers the methods that `routed` names, as (class, method) with the class's full name
+/// in lower case and the method as declared, of the classes in `source`; `None` when the file declares none of
+/// them. `views` names the site's own views. `Err` holds the offset of the method's name
+/// that P2R-781 stops at.
+pub fn lower(
+    source: &str,
+    routed: &[(String, String)],
+    views: &[String],
+) -> Result<Option<Lowered>, usize> {
+    let file = File::ephemeral(
+        Cow::Borrowed(b"controller.php"),
+        Cow::Owned(source.as_bytes().to_vec()),
+    );
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, &file);
+    if !program.errors.is_empty() {
+        return Ok(None);
+    }
+    let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
+    let mut imports: Vec<(String, String)> = Vec::new();
+    let mut methods: Vec<&Method<'_>> = Vec::new();
+    let mut space = String::new();
+    let mut at = 0;
+    while at < statements.len() {
+        match statements[at] {
+            Statement::Namespace(namespace) => {
+                space = namespace
+                    .name
+                    .as_ref()
+                    .map(|name| {
+                        format!(
+                            "{}\\",
+                            String::from_utf8_lossy(name.value()).to_ascii_lowercase()
+                        )
+                    })
+                    .unwrap_or_default();
+                statements.extend(namespace.statements().iter());
+            }
+            Statement::Use(using) => {
+                let span = using.span();
+                let text = &source[span.start.offset as usize..span.end.offset as usize];
+                if let Some(full) = text
+                    .strip_prefix("use ")
+                    .and_then(|rest| rest.strip_suffix(';'))
+                {
+                    let full = full.trim().trim_start_matches('\\').to_ascii_lowercase();
+                    let short = full.rsplit('\\').next().unwrap_or_default().to_owned();
+                    imports.push((short, full));
+                }
+            }
+            Statement::Class(class) => {
+                let full = format!(
+                    "{space}{}",
+                    String::from_utf8_lossy(class.name.value).to_ascii_lowercase()
+                );
+                for member in class.members.iter() {
+                    if let ClassLikeMember::Method(method) = member {
+                        // The route names the method as declared, which its Rust name
+                        // follows.
+                        let name = String::from_utf8_lossy(method.name.value);
+                        if routed
+                            .iter()
+                            .any(|(class, method)| *class == full && *method == name)
+                        {
+                            methods.push(method);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if methods.is_empty() {
+        return Ok(None);
+    }
+    let resolve = |written: &[u8]| -> String {
+        let written = String::from_utf8_lossy(written).to_ascii_lowercase();
+        match written.strip_prefix('\\') {
+            Some(full) => full.to_owned(),
+            None => imports
+                .iter()
+                .find(|(short, _)| *short == written)
+                .map_or(written.clone(), |(_, full)| full.clone()),
+        }
+    };
+    let mut pieces = Vec::new();
+    let mut calls = Vec::new();
+    for method in methods {
+        let name_at = method.name.span().start.offset as usize;
+        let (method_pieces, call) =
+            method_pieces(method, source, &resolve, views).ok_or(name_at)?;
+        pieces.extend(method_pieces);
+        calls.push(call);
+    }
+    pieces.sort_by_key(|piece| piece.start);
+    let mut php = String::new();
+    let mut map = Vec::new();
+    let mut copied_to = 0;
+    for piece in pieces {
+        map.push((php.len(), copied_to, piece.start - copied_to));
+        php.push_str(&source[copied_to..piece.start]);
+        for &(at, from, length) in &piece.copied {
+            map.push((php.len() + at, from, length));
+        }
+        php.push_str(&piece.text);
+        copied_to = piece.end;
+    }
+    map.push((php.len(), copied_to, source.len() - copied_to));
+    php.push_str(&source[copied_to..]);
+    Ok(Some(Lowered { php, map, calls }))
+}
+
+/// The replacements of one routed method and the view it calls with its keys, or `None`
+/// when the method is outside the form of P2R-781.
+fn method_pieces(
+    method: &Method<'_>,
+    source: &str,
+    resolve: &dyn Fn(&[u8]) -> String,
+    views: &[String],
+) -> Option<(Vec<Piece>, ViewCall)> {
+    let text =
+        |span: mago_span::Span| &source[span.start.offset as usize..span.end.offset as usize];
+    let public = matches!(
+        method.modifiers.iter().collect::<Vec<_>>().as_slice(),
+        [Modifier::Public(_)]
+    );
+    if !public || !method.attribute_lists.is_empty() || method.ampersand.is_some() {
+        return None;
+    }
+    let returns_view = method.return_type_hint.as_ref().is_some_and(|hint| {
+        matches!(&hint.hint, Hint::Identifier(name) if resolve(name.value()) == "illuminate\\contracts\\view\\view")
+    });
+    if !returns_view {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    // The request, which the view's helpers read.
+    match method
+        .parameter_list
+        .parameters
+        .iter()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => {
+            let span = method.parameter_list.span();
+            pieces.push(Piece {
+                start: span.start.offset as usize,
+                end: span.end.offset as usize,
+                text: "(\\Illuminate\\Http\\Request $request)".to_owned(),
+                copied: Vec::new(),
+            });
+        }
+        [parameter] => {
+            let request = matches!(&parameter.hint, Some(Hint::Identifier(name)) if resolve(name.value()) == "illuminate\\http\\request")
+                && parameter.variable.name == b"$request"
+                && parameter.default_value.is_none()
+                && parameter.ellipsis.is_none()
+                && parameter.ampersand.is_none()
+                && parameter.modifiers.is_empty()
+                && parameter.attribute_lists.is_empty();
+            if !request {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let hint = method.return_type_hint.as_ref()?.hint.span();
+    pieces.push(Piece {
+        start: hint.start.offset as usize,
+        end: hint.end.offset as usize,
+        text: "string".to_owned(),
+        copied: Vec::new(),
+    });
+    let MethodBody::Concrete(block) = &method.body else {
+        return None;
+    };
+    let (last, earlier) = block.statements.as_slice().split_last()?;
+    // One return, at the end: an earlier statement holds no `return` (also not in a
+    // closure, which the check stops too, to keep the form closed).
+    if earlier.iter().any(|statement| {
+        let words = text(statement.span());
+        words
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word.eq_ignore_ascii_case("return"))
+    }) {
+        return None;
+    }
+    let Statement::Return(Return {
+        value: Some(value), ..
+    }) = last
+    else {
+        return None;
+    };
+    let Expression::Call(Call::Function(call)) = value else {
+        return None;
+    };
+    let Expression::Identifier(function) = call.function else {
+        return None;
+    };
+    // A function name resolves through `use function` only, not the class imports.
+    let global = |written: &[u8], name: &[u8]| {
+        written.eq_ignore_ascii_case(name)
+            || written
+                .strip_prefix(b"\\")
+                .is_some_and(|rest| rest.eq_ignore_ascii_case(name))
+    };
+    if !global(function.value(), b"view") {
+        return None;
+    }
+    let arguments: Vec<&Expression<'_>> = call
+        .argument_list
+        .arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Positional(positional) if positional.ellipsis.is_none() => {
+                Some(positional.value)
+            }
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let [name, data] = arguments.as_slice() else {
+        return None;
+    };
+    let view = literal(name)?;
+    if !views.contains(&view) {
+        return None;
+    }
+    let mut keys = Vec::new();
+    let mut out = format!(
+        "\\BladeViews\\{}($request",
+        super::blade_lower::function_name(&view)
+    );
+    let mut copied = Vec::new();
+    match data {
+        Expression::Call(Call::Function(compact)) if matches!(compact.function, Expression::Identifier(name) if global(name.value(), b"compact")) => {
+            for argument in compact.argument_list.arguments.iter() {
+                let Argument::Positional(positional) = argument else {
+                    return None;
+                };
+                let key = literal(positional.value).filter(|key| plain(key))?;
+                out.push_str(&format!(", {key}: ${key}"));
+                keys.push(key);
+            }
+        }
+        Expression::Array(array) => {
+            for element in array.elements.iter() {
+                let ArrayElement::KeyValue(pair) = element else {
+                    return None;
+                };
+                let key = literal(pair.key).filter(|key| plain(key))?;
+                out.push_str(&format!(", {key}: "));
+                let span = pair.value.span();
+                copied.push((
+                    out.len(),
+                    span.start.offset as usize,
+                    (span.end.offset - span.start.offset) as usize,
+                ));
+                out.push_str(text(span));
+                keys.push(key);
+            }
+        }
+        _ => return None,
+    }
+    out.push(')');
+    let span = value.span();
+    pieces.push(Piece {
+        start: span.start.offset as usize,
+        end: span.end.offset as usize,
+        text: out,
+        copied,
+    });
+    Some((pieces, (view, keys, span.start.offset as usize)))
+}
+
+/// The text of a string literal without escapes beyond P2R-49's, or `None`.
+fn literal(expression: &Expression<'_>) -> Option<String> {
+    match expression {
+        Expression::Literal(Literal::String(text)) => text
+            .value
+            .and_then(|value| String::from_utf8(value.to_vec()).ok()),
+        _ => None,
+    }
+}
+
+/// A key that is a variable name PHP's `compact` and a named argument both take.
+fn plain(key: &str) -> bool {
+    key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(key, "request" | "slot" | "this")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTROLLER: &str = "<?php\n\nnamespace App\\Http\\Controllers;\n\nuse App\\Models\\Page;\nuse Illuminate\\Contracts\\View\\View;\n\nfinal class PageController extends Controller\n{\n    public function hours(): View\n    {\n        $page = Page::findBySlug('hours');\n\n        return view('pages.page', compact('page'));\n    }\n\n    public function prices(): View\n    {\n        return view('pages.page', ['page' => Page::findBySlug('prices')]);\n    }\n}\n";
+
+    #[test]
+    fn a_routed_method_lowers_with_its_keys() {
+        let views = ["pages.page".to_owned()];
+        let class = "app\\http\\controllers\\pagecontroller".to_owned();
+        let routed = [
+            (class.clone(), "hours".to_owned()),
+            (class, "prices".to_owned()),
+        ];
+        let lowered = lower(CONTROLLER, &routed, &views)
+            .expect("form")
+            .expect("lowered");
+        assert!(
+            lowered
+                .php
+                .contains("public function hours(\\Illuminate\\Http\\Request $request): string\n"),
+            "{}",
+            lowered.php
+        );
+        assert!(
+            lowered
+                .php
+                .contains("return \\BladeViews\\view_pages_page($request, page: $page);"),
+            "{}",
+            lowered.php
+        );
+        assert!(
+            lowered.php.contains(
+                "return \\BladeViews\\view_pages_page($request, page: Page::findBySlug('prices'));"
+            ),
+            "{}",
+            lowered.php
+        );
+        let views_called: Vec<(&str, &[String])> = lowered
+            .calls
+            .iter()
+            .map(|(view, keys, _)| (view.as_str(), keys.as_slice()))
+            .collect();
+        let page = ["page".to_owned()];
+        assert_eq!(
+            views_called,
+            [("pages.page", &page[..]), ("pages.page", &page[..])]
+        );
+        let first = CONTROLLER.find("view('pages.page', compact").expect("call");
+        assert_eq!(lowered.calls[0].2, first);
+        // Every kept piece keeps its text.
+        for &(php, view, length) in &lowered.map {
+            assert_eq!(
+                &lowered.php[php..php + length],
+                &CONTROLLER[view..view + length]
+            );
+        }
+    }
+
+    #[test]
+    fn a_method_outside_the_form_stops_at_its_name() {
+        let views = ["pages.page".to_owned()];
+        let class = "app\\http\\controllers\\pagecontroller".to_owned();
+        let hours = [(class.clone(), "hours".to_owned())];
+        let early = CONTROLLER.replace(
+            "$page = Page::findBySlug('hours');",
+            "if (true) { return view('pages.page', compact('page')); }",
+        );
+        let at = early.find("hours(").expect("name");
+        assert_eq!(lower(&early, &hours, &views).err(), Some(at));
+        let unknown = CONTROLLER.replace("'pages.page', compact", "'pages.gone', compact");
+        assert_eq!(lower(&unknown, &hours, &views).err(), Some(at));
+        let other = [(class, "other".to_owned())];
+        assert!(lower(CONTROLLER, &other, &views).expect("form").is_none());
+    }
+}

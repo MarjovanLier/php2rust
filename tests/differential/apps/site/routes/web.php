@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\PageController;
 use Illuminate\Support\Facades\Route;
 
 // Old addresses of the journal, which moved.
@@ -16,6 +17,10 @@ Route::permanentRedirect('/archive/', '/');
 // Pages of the site, each a view in the site's layout.
 Route::get('/', static fn() => view('pages.home'))->name('home');
 Route::get('/about', static fn() => view('pages.about'))->name('about');
+
+// Pages an editor writes, read through a controller.
+Route::get('/hours', [PageController::class, 'hours'])->name('hours');
+Route::get('/prices', [PageController::class, 'prices'])->name('prices');
 
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');

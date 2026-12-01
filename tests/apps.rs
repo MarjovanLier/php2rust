@@ -152,6 +152,16 @@ fn stops(dir: &Path, stderr: &str) {
     assert!(!dir.join("out").exists(), "a crate was written");
 }
 
+/// As `stops`, where the first line is the one under test and the lines after it follow
+/// from a test app's partial `vendor/`.
+fn stops_first(dir: &Path, first: &str) {
+    let out = php2rust(dir, &["app", "-o", "out"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with(first), "{stderr}");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!dir.join("out").exists(), "a crate was written");
+}
+
 #[test]
 fn an_app_in_the_closed_forms_converts() {
     let Some(vendor) = demo_vendor("app") else {
@@ -340,6 +350,74 @@ fn a_route_group_of_other_middleware_stops() {
     stops(
         &dir,
         "app/routes/web.php:5:19: this is outside the form of routes/web.php that the tool reads (P2R-721)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The files of a site with a page that a controller returns (P2R-780 to P2R-782): the
+/// route file, then the controller's body after its `use` lines.
+fn controller_site(test: &str, web: &'static str, class: &'static str) -> Option<PathBuf> {
+    site(test, move |root| {
+        let controller = format!(
+            "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Http\\Controllers;\n\nuse Illuminate\\Contracts\\View\\View;\n\n{class}"
+        );
+        for (path, text) in [
+            ("routes/web.php", web.to_owned()),
+            ("app/Http/Controllers/PageController.php", controller),
+            (
+                "resources/views/pages/page.blade.php",
+                "<p>{{ $title }}</p>\n".to_owned(),
+            ),
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            fs::write(file, text).expect("write");
+        }
+    })
+}
+
+/// P2R-781: a controller method outside the form stops at its name.
+#[test]
+fn a_controller_page_outside_the_form_stops() {
+    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/page', [PageController::class, 'show']);\n";
+    let class = "final class PageController\n{\n    public function show(): View\n    {\n        $title = 'a';\n        if ($title === 'b') {\n            return view('pages.page', compact('title'));\n        }\n\n        return view('pages.page', compact('title'));\n    }\n}\n";
+    let Some(dir) = controller_site("controller-form", web, class) else {
+        return;
+    };
+    // The site helper's vendor lacks Laravel's View, which Mago reports after this line.
+    stops_first(
+        &dir,
+        "app/app/Http/Controllers/PageController.php:11:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]) (P2R-781)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-782: every call of one view passes the same keys.
+#[test]
+fn two_calls_of_a_view_with_other_keys_stop() {
+    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/one', [PageController::class, 'one']);\nRoute::get('/two', [PageController::class, 'two']);\n";
+    let class = "final class PageController\n{\n    public function one(): View\n    {\n        return view('pages.page', ['title' => 'a']);\n    }\n\n    public function two(): View\n    {\n        return view('pages.page', ['title' => 'b', 'extra' => 'c']);\n    }\n}\n";
+    let Some(dir) = controller_site("controller-keys", web, class) else {
+        return;
+    };
+    stops_first(
+        &dir,
+        "app/app/Http/Controllers/PageController.php:18:16: every call of the view pages.page passes the same keys (P2R-782)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-780: a controller route takes no path parameter.
+#[test]
+fn a_controller_route_with_a_parameter_stops() {
+    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/page/{slug}', [PageController::class, 'show']);\n";
+    let class = "final class PageController\n{\n    public function show(): View\n    {\n        return view('pages.page', ['title' => 'a']);\n    }\n}\n";
+    let Some(dir) = controller_site("controller-parameter", web, class) else {
+        return;
+    };
+    stops_first(
+        &dir,
+        "app/routes/web.php:6:12: this is outside the form of routes/web.php that the tool reads (P2R-721)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }

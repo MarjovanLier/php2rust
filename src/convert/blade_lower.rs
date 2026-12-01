@@ -196,7 +196,7 @@ struct Writer<'s> {
 
 /// The variables of `source` that every use reads as `$<name> ??`, other than the view's
 /// parameters and the lowering's own: nothing sets them, so PHP reads null (P2R-764).
-fn unset_variables(source: &str, own: &[Prop]) -> Vec<String> {
+fn unset_variables(source: &str, own: &[Prop], data: &[String]) -> Vec<String> {
     let mut seen: Vec<(String, bool)> = Vec::new();
     for (at, _) in source.match_indices('$') {
         let name: String = source[at + 1..]
@@ -220,6 +220,7 @@ fn unset_variables(source: &str, own: &[Prop]) -> Vec<String> {
                 && !name.starts_with("__")
                 && !matches!(name.as_str(), "request" | "slot" | "this")
                 && own.iter().all(|prop| prop.name != *name)
+                && !data.contains(name)
         })
         .map(|(name, _)| name)
         .collect()
@@ -514,6 +515,7 @@ pub fn lower(
     name: &str,
     source: &str,
     own: &[Prop],
+    data: &[String],
     components: &dyn Fn(&str) -> Option<Vec<Prop>>,
     typed: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> Result<Lowered, usize> {
@@ -524,7 +526,7 @@ pub fn lower(
         target: Vec::new(),
         open: Vec::new(),
         slots: 0,
-        unset: unset_variables(source, own),
+        unset: unset_variables(source, own, data),
     };
     let mut parameters = vec!["\\Illuminate\\Http\\Request $request".to_owned()];
     if name.starts_with("components.") {
@@ -546,6 +548,16 @@ pub fn lower(
             }
             None if quoted => parameters.push(format!("string ${}{default}", prop.name)),
             None => parameters.push(format!("${}{default}", prop.name)),
+        }
+    }
+    // A page's data, which its controller passes by name (P2R-782).
+    for key in data {
+        match typed(key) {
+            Some((hint, doc)) => {
+                docs.push(format!(" * @param {doc} ${key}\n"));
+                parameters.push(format!("{hint} ${key}"));
+            }
+            None => parameters.push(format!("${key}")),
         }
     }
     let mut at = 0;
@@ -856,6 +868,7 @@ mod tests {
             "components.layouts.site",
             layout,
             &props_of_layout,
+            &[],
             &|_| None,
             &|_| None,
         )
@@ -881,6 +894,7 @@ mod tests {
             "pages.about",
             page,
             &[],
+            &[],
             &|name| (name == "components.layouts.site").then(|| props_of_layout.clone()),
             &|_| None,
         )
@@ -891,25 +905,30 @@ mod tests {
     #[test]
     fn a_known_directive_stops_and_an_unknown_word_is_text() {
         assert_eq!(
-            lower("pages.a", "a @media b", &[], &|_| None, &|_| None)
+            lower("pages.a", "a @media b", &[], &[], &|_| None, &|_| None)
                 .map(|l| l.php.contains("a @media b")),
             Ok(true)
         );
         assert_eq!(
-            lower("pages.a", "a\n@switch(true)", &[], &|_| None, &|_| None).err(),
+            lower("pages.a", "a\n@switch(true)", &[], &[], &|_| None, &|_| {
+                None
+            })
+            .err(),
             Some(2)
         );
         assert_eq!(
-            lower("pages.a", "a\n@if(true)", &[], &|_| None, &|_| None).err(),
+            lower("pages.a", "a\n@if(true)", &[], &[], &|_| None, &|_| None).err(),
             Some(11)
         );
         assert_eq!(
-            lower("pages.a", "a\n@endif", &[], &|_| None, &|_| None).err(),
+            lower("pages.a", "a\n@endif", &[], &[], &|_| None, &|_| None).err(),
             Some(2)
         );
         assert_eq!(
-            lower("pages.a", "a@if b @@if(x) @@", &[], &|_| None, &|_| None)
-                .map(|l| l.php.contains("'a@if b '") && l.php.contains("'@if(x) @@'")),
+            lower("pages.a", "a@if b @@if(x) @@", &[], &[], &|_| None, &|_| {
+                None
+            })
+            .map(|l| l.php.contains("'a@if b '") && l.php.contains("'@if(x) @@'")),
             Ok(true)
         );
     }
@@ -917,7 +936,7 @@ mod tests {
     #[test]
     fn blocks_and_php_lower_to_statements() {
         let view = "@php $n = 2; @endphp\n@if ($n > 1)\nmany\n@elseif($n === 1)\none\n@else\nnone\n@endif\n@forelse([1, 2] as $i)\n{{ $i }}\n@empty\nnothing\n@endforelse\n";
-        let lowered = lower("pages.a", view, &[], &|_| None, &|_| None).expect("lowered");
+        let lowered = lower("pages.a", view, &[], &[], &|_| None, &|_| None).expect("lowered");
         for line in [
             "     $n = 2; \n",
             "    if ($n > 1) {\n",
@@ -943,7 +962,9 @@ mod tests {
             name: "note".to_owned(),
             default: None,
         }];
-        assert_eq!(unset_variables(view, &own), vec!["label".to_owned()]);
+        assert_eq!(unset_variables(view, &own, &[]), vec!["label".to_owned()]);
+        // A page's data key is set by its controller (P2R-782).
+        assert!(unset_variables(view, &own, &["label".to_owned()]).is_empty());
         assert_eq!(
             blanked("$label ?? 'Note' . $labels", &["label".to_owned()]),
             "          'Note' . $labels"
@@ -960,6 +981,7 @@ mod tests {
         let lowered = lower(
             "pages.a",
             view,
+            &[],
             &[],
             &|name| (name == "components.note").then(|| component.to_vec()),
             &|_| None,

@@ -64,7 +64,13 @@ pub(super) fn argument_types(
 ) -> String {
     let mut found = Found::new();
     for ((program, names), analysed) in programs.iter().zip(resolved).zip(analysed) {
-        if !analysed.source.name.ends_with(b".blade.php") {
+        // A view, or a controller lowered to call one (P2R-782).
+        let calls_views = analysed
+            .source
+            .contents
+            .windows(b"\\BladeViews\\view_".len())
+            .any(|window| window == b"\\BladeViews\\view_");
+        if !analysed.source.name.ends_with(b".blade.php") && !calls_views {
             continue;
         }
         let mut context = Context {

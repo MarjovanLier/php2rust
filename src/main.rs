@@ -622,11 +622,12 @@ fn component_types(
     ),
     below: &dyn Fn(&str) -> String,
     inputs: &[convert::Input],
+    data: &[(String, Vec<String>)],
 ) -> PropTypes {
     let ((input, views, read), (targets, included, migrations)) = (app, analysis);
     let mut types = PropTypes::new();
     for _ in 0..4 {
-        let (lowered, _) = lower_views(input, below, views, &types);
+        let (lowered, _) = lower_views(input, below, views, &types, data);
         if lowered.is_empty() {
             break;
         }
@@ -671,6 +672,7 @@ fn lower_views(
     below: &dyn Fn(&str) -> String,
     views: &[PathBuf],
     types: &PropTypes,
+    data: &[(String, Vec<String>)],
 ) -> (Vec<convert::Input>, String) {
     let mut sources = Vec::new();
     for path in views {
@@ -746,7 +748,13 @@ fn lower_views(
                 .get(&(format!("bladeviews\\{function}"), prop.to_owned()))
                 .and_then(|parts| prop_hint(parts, default))
         };
-        match convert::blade_lower::lower(view, source, &own, &component, &typed) {
+        // The keys its controllers pass, all the same by P2R-782.
+        let keys = data
+            .iter()
+            .find(|(other, _)| other == view)
+            .map(|(_, keys)| keys.clone())
+            .unwrap_or_default();
+        match convert::blade_lower::lower(view, source, &own, &keys, &component, &typed) {
             Ok(done) => {
                 let header = "<?php\n\ndeclare(strict_types=1);\n\nnamespace BladeViews;\n\n";
                 let map = done
@@ -786,6 +794,11 @@ fn php_texts(directory: &Path) -> Vec<String> {
 
 /// The problem line of a view at the byte offset `at`, which the lowering does not read.
 fn view_problem(shown: String, source: &str, at: usize) -> String {
+    problem_at(shown, source, at, convert::blade_lower::FORM)
+}
+
+/// The line of a problem with `message` at the byte offset `at` of `source` (P2R-03).
+fn problem_at(shown: String, source: &str, at: usize, message: &str) -> String {
     let before = &source[..at.min(source.len())];
     let line = before.matches('\n').count() + 1;
     let column = before
@@ -795,7 +808,57 @@ fn view_problem(shown: String, source: &str, at: usize) -> String {
         .chars()
         .count()
         + 1;
-    format!("{shown}:{line}:{column}: {}\n", convert::blade_lower::FORM)
+    format!("{shown}:{line}:{column}: {message}\n")
+}
+
+/// Lowers each controller method that a web route names, in its file, as a view is lowered
+/// (P2R-781), and gives each view the keys its calls pass, which every call of one view
+/// passes alike and a closure route's `view('<name>')` passes none of (P2R-782).
+fn lower_controllers(
+    inputs: &mut [convert::Input],
+    controllers: &[(String, String)],
+    views: &[String],
+    routes: &str,
+) -> (Vec<(String, Vec<String>)>, String) {
+    let mut data: Vec<(String, Vec<String>)> = Vec::new();
+    let mut problems = String::new();
+    if controllers.is_empty() {
+        return (data, problems);
+    }
+    for input in inputs.iter_mut() {
+        let source = String::from_utf8_lossy(&input.source).into_owned();
+        match convert::controller_lower::lower(&source, controllers, views) {
+            Ok(None) => {}
+            Err(at) => problems.push_str(&problem_at(
+                input.shown.clone(),
+                &source,
+                at,
+                convert::controller_lower::FORM,
+            )),
+            Ok(Some(lowered)) => {
+                for (view, keys, at) in lowered.calls {
+                    // A closure route's view takes no data.
+                    let closure = routes.contains(&format!(
+                        "Action::View(crate::blade_views::{})",
+                        convert::blade_lower::function_name(&view)
+                    ));
+                    let earlier = data.iter().find(|(other, _)| *other == view);
+                    if earlier.is_some_and(|(_, other)| *other != keys)
+                        || (closure && !keys.is_empty())
+                    {
+                        let message =
+                            format!("every call of the view {view} passes the same keys (P2R-782)");
+                        problems.push_str(&problem_at(input.shown.clone(), &source, at, &message));
+                    } else if earlier.is_none() {
+                        data.push((view, keys));
+                    }
+                }
+                input.view = Some((input.source.clone(), lowered.map));
+                input.source = lowered.php.into_bytes();
+            }
+        }
+    }
+    (data, problems)
 }
 
 /// Converts a site app whole (P2R-720 to P2R-727): its read files, `routes/web.php`, the
@@ -819,6 +882,10 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     };
     let mut routes_text = None;
     let mut web_seen = false;
+    // The controller routes, as class and method in lower case, and the site's own views
+    // (P2R-780).
+    let mut controllers: Vec<(String, String)> = Vec::new();
+    let mut site_views: Vec<String> = Vec::new();
     for file in app.site_files {
         let file = convert::app::ReadFile {
             shown: file.shown,
@@ -842,8 +909,10 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             })
             .collect();
         let shown = file.shown.clone();
+        site_views.clone_from(&views);
         match convert::app::web_table(file, app.site.health, &views) {
-            Ok(text) => {
+            Ok((text, routed)) => {
+                controllers = routed;
                 // A cached route needs the package, whose config the server reads, or it
                 // would run uncached (P2R-772).
                 let installed = convert::laravel_config::PACKAGES
@@ -954,13 +1023,19 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     };
     // An empty service provider changes nothing, so it is read, not converted (P2R-766).
     inputs.retain(|input| !convert::app::empty_provider(&input.source));
+    // A controller route's method lowers as a view does, before the views' types are
+    // read from its calls (P2R-781, P2R-782).
+    let routes_seen = routes_text.as_deref().unwrap_or_default();
+    let (data, lines) = lower_controllers(&mut inputs, &controllers, &site_views, routes_seen);
+    problems.push_str(&lines);
     let types = component_types(
         (app.input, app.views, app.read),
         (app.targets, &app.included, &app.migrations),
         &below,
         &inputs,
+        &data,
     );
-    let (lowered, lines) = lower_views(app.input, &below, app.views, &types);
+    let (lowered, lines) = lower_views(app.input, &below, app.views, &types, &data);
     inputs.extend(lowered);
     problems.push_str(&lines);
     let converted = if inputs.is_empty() {
@@ -1013,11 +1088,60 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             let at_root = !files
                 .iter()
                 .any(|(name, _)| name == "blade_views.rs" || name.starts_with("blade_views/"));
-            let routes = if at_root {
+            let mut routes = if at_root {
                 routes.replace("crate::blade_views::", "crate::")
             } else {
                 routes
             };
+            // Each controller route calls its converted method on a new controller: the
+            // one module that declares the class's struct (P2R-780).
+            for (n, (class, method)) in controllers.iter().enumerate() {
+                let short = class.rsplit('\\').next().unwrap_or_default();
+                let found: Vec<&String> = files
+                    .iter()
+                    .filter(|(_, text)| {
+                        text.lines().any(|line| {
+                            line.strip_prefix("pub struct ")
+                                .and_then(|rest| rest.split([' ', '{', '<']).next())
+                                .is_some_and(|name| name.eq_ignore_ascii_case(short))
+                        })
+                    })
+                    .map(|(name, _)| name)
+                    .collect();
+                let (Some(rust_method), [file]) = (names::rust_name(method), found.as_slice())
+                else {
+                    eprintln!(
+                        "{}:1:1: the class {class} of a route converts to no one struct (P2R-780)",
+                        below("routes/web.php")
+                    );
+                    return ExitCode::from(1);
+                };
+                let module = file.trim_end_matches(".rs").trim_end_matches("/mod");
+                let module = if module == "lib" {
+                    "crate".to_owned()
+                } else {
+                    format!("crate::{}", module.replace('/', "::"))
+                };
+                let struct_name = files
+                    .iter()
+                    .find(|(name, _)| name == *file)
+                    .and_then(|(_, text)| {
+                        text.lines().find_map(|line| {
+                            line.strip_prefix("pub struct ")
+                                .and_then(|rest| rest.split([' ', '{', '<']).next())
+                                .filter(|name| name.eq_ignore_ascii_case(short))
+                                .map(str::to_owned)
+                        })
+                    })
+                    .unwrap_or_default();
+                routes = routes.replace(
+                    &convert::app::controller_mark(n),
+                    &convert::app::controller_action(
+                        &format!("{module}::{struct_name}"),
+                        &rust_method,
+                    ),
+                );
+            }
             let routes = format!(
                 "{routes}{}{settings}",
                 convert::app::pipeline(&paths, app.site.trusted)

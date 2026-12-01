@@ -417,8 +417,13 @@ fn routes(cursor: &mut Cursor<'_>) -> Result<Vec<(String, String, String, String
 }
 
 /// The module `routes` of a site app from `routes/web.php` in the form of P2R-721, with the
-/// health route first when `health` is set (P2R-726); or its problem line.
-pub fn web_table(file: ReadFile, health: bool, views: &[String]) -> Result<String, String> {
+/// health route first when `health` is set (P2R-726), and each controller route's class
+/// and method in lower case, whose marks the module holds (P2R-780); or its problem line.
+pub fn web_table(
+    file: ReadFile,
+    health: bool,
+    views: &[String],
+) -> Result<(String, Vec<(String, String)>), String> {
     let parsed = File::ephemeral(Cow::Owned(file.name.into_bytes()), Cow::Owned(file.source));
     let tokens = tokens(&parsed);
     let mut cursor = Cursor {
@@ -440,7 +445,8 @@ pub fn web_table(file: ReadFile, health: bool, views: &[String]) -> Result<Strin
         ));
     }
     let mut names = Vec::new();
-    match web_routes(&mut cursor, health, views, &mut names) {
+    let mut controllers = Vec::new();
+    match web_routes(&mut cursor, health, views, &mut names, &mut controllers) {
         Ok(routes) => {
             for (methods, pattern, action, cached) in routes {
                 entries.push(web_entry(methods, &pattern, action, cached));
@@ -451,12 +457,15 @@ pub fn web_table(file: ReadFile, health: bool, views: &[String]) -> Result<Strin
                     format!("    ({}, {}),", printer::quote(name), printer::quote(path))
                 })
                 .collect();
-            Ok(format!(
-                "//! The routes of routes/web.php in their order, after the health route of\n//! bootstrap/app.php (P2R-721, P2R-726).\n\nuse crate::php2rust::web::{{Action, Route}};\n\n/// Each route's methods, the pattern Laravel compiles from its path, and its answer.\npub const ROUTES: [Route; {}] = [\n{}\n];\n\n/// Each named route and its path, which `route()` writes after the request's root\n/// (P2R-761).\npub const NAMES: [(&str, &str); {}] = [\n{}\n];\n",
-                entries.len(),
-                entries.join("\n"),
-                names.len(),
-                names.join("\n")
+            Ok((
+                format!(
+                    "//! The routes of routes/web.php in their order, after the health route of\n//! bootstrap/app.php (P2R-721, P2R-726).\n\nuse crate::php2rust::web::{{Action, Route}};\n\n/// Each route's methods, the pattern Laravel compiles from its path, and its answer.\npub const ROUTES: [Route; {}] = [\n{}\n];\n\n/// Each named route and its path, which `route()` writes after the request's root\n/// (P2R-761).\npub const NAMES: [(&str, &str); {}] = [\n{}\n];\n",
+                    entries.len(),
+                    entries.join("\n"),
+                    names.len(),
+                    names.join("\n")
+                ),
+                controllers,
             ))
         }
         Err(at) => {
@@ -497,12 +506,25 @@ fn web_entry(methods: &[&str], pattern: &str, action: String, cached: bool) -> S
 /// (P2R-770).
 type WebRoute = (&'static [&'static str], String, String, bool);
 
+/// The placeholder of the `n`th controller route's action in the route table, which
+/// `controller_action` fills in once the app converts (P2R-780).
+pub fn controller_mark(n: usize) -> String {
+    format!("__php2rust_controller_{n}__")
+}
+
+/// The action of a controller route: the converted method on a new controller, called
+/// with the request (P2R-780, P2R-781).
+pub fn controller_action(path: &str, method: &str) -> String {
+    format!("|request| {path}::new().{method}(request)")
+}
+
 /// The statements of `routes/web.php`.
 fn web_routes(
     cursor: &mut Cursor<'_>,
     health: bool,
     views: &[String],
     names: &mut Vec<(String, String)>,
+    controllers: &mut Vec<(String, String)>,
 ) -> Result<Vec<WebRoute>, usize> {
     const ANY: [&str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
     const GET: [&str; 2] = ["GET", "HEAD"];
@@ -581,6 +603,19 @@ fn web_routes(
                 return Err(to_at);
             }
             format!("Action::Redirect({})", printer::quote(&to))
+        } else if cursor.peek() == Some("[") {
+            // `[<class>::class, '<method>']`, a controller that returns a view (P2R-780);
+            // its Rust path is known once the app converts.
+            cursor.expect("[")?;
+            let class = cursor.class(&uses)?;
+            cursor.expect_all(":: class ,")?;
+            let method = single_quoted(cursor)?;
+            cursor.expect("]")?;
+            if segments.iter().any(|segment| parameter(segment).is_some()) {
+                return Err(path_at);
+            }
+            controllers.push((class, method));
+            format!("Action::View({})", controller_mark(controllers.len() - 1))
         } else {
             cursor.eat("static");
             let arrow = cursor.eat("fn");

@@ -698,6 +698,10 @@ requirement IDs.
     the stored headers under their lower-case names, the first answer's
     `date` among them, so the page shows the time it was cached; the
     converted site sends the time of its answer and its own header names.
+  - A `route()` of P2R-769 that throws while a site's own error view
+    renders (an empty value, or braces in it): Laravel answers its
+    fallback page with the error view's status (404 for the own 404
+    view, measured on PHP 8.3 and 8.6), the converted site its 500.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -6829,8 +6833,10 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   itself where that arm may be null); the null arm is `None` and the
   other arm is wrapped as P2R-102 wraps a value. A `?:` of strings that
   may be null MUST convert to an owned `Option<String>`: an arm that
-  reads a variable, property or element copies it with `.clone()`, and
-  any other string inside `Some(..)` goes through `String::from(..)`.
+  reads a variable, property or element copies it with
+  `.as_deref().map(ToOwned::to_owned)`, or with `.to_owned()` inside
+  `Some(..)`, whether the place holds the string or lends it, and any
+  other string inside `Some(..)` goes through `String::from(..)`.
   The seo component of a measured site writes `$time = $seo instanceof
   SeoData ? $seo->publishedTime : null;`.
 - **P2R-748** A read `$o-><p>` of a property of type `?T`, where `T` is

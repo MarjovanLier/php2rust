@@ -764,6 +764,12 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   `catch (Throwable $e)` does not catch them.
 - An uncaught exception writes a shorter message than PHP's (no file, line or stack
   trace); the exit code is 255, as in PHP.
+- A site's component slot or view output that starts or ends with a form feed under
+  PHP 8.6: Laravel trims it there, the converted site keeps it as 8.3 to 8.5 do.
+- An answer from a site's response cache: PHP replays the stored headers in lower case,
+  the first answer's `date` among them; the converted site sends its own.
+- A `route()` that throws while a site's own error view renders: Laravel answers its
+  fallback page with the view's status, the converted site its 500.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

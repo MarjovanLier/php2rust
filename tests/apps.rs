@@ -3020,6 +3020,10 @@ fn a_site_view_stops_at_its_own_line() {
                 fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
                 fs::write(file, text).expect("write");
             }
+            // A route names the page, so it is rendered and lowered (P2R-760).
+            let routes =
+                format!("{SITE_WEB}Route::get('/start', static fn() => view('pages.start'));\n");
+            fs::write(root.join("routes/web.php"), routes).expect("write");
         }
     };
     let Some(dir) = site("view-directive", views(page)) else {

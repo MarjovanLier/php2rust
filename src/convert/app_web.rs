@@ -315,7 +315,7 @@ pub fn vite(request: &http::Request, entries: &[&str]) -> String {
             .any(|extension| path.ends_with(extension))
     };
     let (mut preloads, mut tags): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    let mut add = |list: &mut Vec<String>, item: String| {
+    let add = |list: &mut Vec<String>, item: String| {
         if !list.contains(&item) {
             list.push(item);
         }

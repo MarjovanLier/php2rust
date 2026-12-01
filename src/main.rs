@@ -1405,12 +1405,24 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                         })
                     })
                     .unwrap_or_default();
+                // A method that throws returns `Result<String, PhpException>` (P2R-783).
+                let signature = format!("pub fn {rust_method}(");
+                let throws = files
+                    .iter()
+                    .find(|(name, _)| name == *file)
+                    .and_then(|(_, text)| {
+                        let at = text.find(&signature)?;
+                        let rest = &text[at..];
+                        rest.find('{').map(|end| rest[..end].contains("-> Result<"))
+                    })
+                    .unwrap_or(false);
                 routes = routes.replace(
                     &convert::app::controller_mark(n),
                     &convert::app::controller_action(
                         &format!("{module}::{struct_name}"),
                         &rust_method,
                         parameters.len(),
+                        throws,
                     ),
                 );
             }

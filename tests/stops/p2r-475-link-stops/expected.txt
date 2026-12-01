@@ -1,0 +1,4 @@
+input.php:24:12: whereNull and whereNotNull convert only of a string literal that names a nullable field of the struct (P2R-475)
+input.php:29:12: where with an operator converts only as where('<column>', '<op>', now()) of a date field, with <, <=, > or >= (P2R-475)
+input.php:34:12: where with an operator converts only as where('<column>', '<op>', now()) of a date field, with <, <=, > or >= (P2R-475)
+input.php:44:12: where with an operator converts only as where('<column>', '<op>', now()) of a date field, with <, <=, > or >= (P2R-475)

@@ -30,5 +30,13 @@ final class PageSeeder extends Seeder
             'created_at' => '2025-3-4',
             'updated_at' => null,
         ]);
+        // A page written for a date that has not come yet.
+        DB::table('pages')->insert([
+            'slug' => 'next-season',
+            'title' => 'Next season',
+            'content' => 'Open all year.',
+            'created_at' => '2999-01-01 00:00:00',
+            'updated_at' => '2999-01-01 00:00:00',
+        ]);
     }
 }

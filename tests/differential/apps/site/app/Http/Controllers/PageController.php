@@ -34,6 +34,17 @@ final class PageController extends Controller
         return view('pages.page', compact('page'));
     }
 
+    public function written(string $slug): View
+    {
+        // @mago-expect analysis:non-documented-method,mixed-assignment,mixed-method-access,mixed-method-access -- written() is an Eloquent local scope, reached through Builder::__call
+        $page = Page::query()
+            ->written()
+            ->where('slug', $slug)
+            ->firstOrFail();
+
+        return view('pages.page', compact('page'));
+    }
+
     public function prices(): View
     {
         $page = Page::findBySlug('prices');

@@ -247,6 +247,9 @@ pub enum Action {
     View(fn(&http::Request) -> String),
     /// A controller's page whose path has parameters, which it gets decoded (P2R-780).
     Page(fn(&http::Request, &[String]) -> String),
+    /// A controller's page that may throw, with the class and message of what it threw
+    /// (P2R-783).
+    Thrown(fn(&http::Request, &[String]) -> Result<String, (&'static str, String)>),
 }
 
 /// `e($value)` of a string: `htmlspecialchars` with `ENT_QUOTES` and `ENT_SUBSTITUTE`, which
@@ -577,6 +580,27 @@ pub fn current_url(request: &http::Request) -> String {
     format!("{}{}{path}", origin.scheme_and_host(), origin.prefix)
         .trim_end_matches('/')
         .to_owned()
+}
+
+/// The class of Eloquent's exception for a missing model (P2R-783).
+const MODEL_NOT_FOUND: &str = "Illuminate\\Database\\Eloquent\\ModelNotFoundException";
+
+/// Laravel's answer to a missing model: the exception's message as JSON, the site's own
+/// 404 view, or Laravel's 404 page (P2R-783).
+fn missing_model(message: &str, json: bool, request: &http::Request) -> Response {
+    if let Some((_, view)) = routes::OWN_ERRORS.iter().find(|(status, _)| *status == 404)
+        && !json
+    {
+        return Response {
+            status: 404,
+            headers: vec![
+                ("Cache-Control", b"no-cache, private".to_vec()),
+                ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+            ],
+            body: view(request),
+        };
+    }
+    error(404, message, json)
 }
 
 /// A route: the methods it serves, the pattern Laravel compiles from its path, and what it
@@ -1547,22 +1571,30 @@ fn web(
             Action::Redirect(to) => redirect(to),
             // A view's page, which reads the request through the trusted proxies (P2R-761).
             // A controller's page gets the path's parameters too (P2R-780).
-            Action::View(_) | Action::Page(_) => {
+            Action::View(_) | Action::Page(_) | Action::Thrown(_) => {
                 let mut request = request.clone().with_headers(headers, routes::TRUSTED);
                 request.token.clone_from(&token);
                 session.lend_to(&mut request);
-                let body = match route.action {
-                    Action::View(view) => view(&request),
-                    Action::Page(page) => page(&request, values),
-                    _ => String::new(),
+                let page = match route.action {
+                    Action::View(view) => Ok(view(&request)),
+                    Action::Page(page) => Ok(page(&request, values)),
+                    Action::Thrown(page) => page(&request, values),
+                    _ => Ok(String::new()),
                 };
-                Response {
-                    status: 200,
-                    headers: vec![
-                        ("Cache-Control", b"no-cache, private".to_vec()),
-                        ("Content-Type", b"text/html; charset=utf-8".to_vec()),
-                    ],
-                    body,
+                match page {
+                    Ok(body) => Response {
+                        status: 200,
+                        headers: vec![
+                            ("Cache-Control", b"no-cache, private".to_vec()),
+                            ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                        ],
+                        body,
+                    },
+                    // Laravel turns a missing model into its 404 inside the web group, so
+                    // the session's cookies follow (P2R-783).
+                    Err((MODEL_NOT_FOUND, message)) => missing_model(&message, json, &request),
+                    // Any other exception is Laravel's 500, as a panic answers.
+                    Err((class, message)) => panic!("{class}: {message}"),
                 }
             }
             _ => Response {

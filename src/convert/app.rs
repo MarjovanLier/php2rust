@@ -527,16 +527,26 @@ pub type ControllerRoute = (String, String, Vec<String>);
 pub type RouteName = (String, usize);
 
 /// The action of a controller route: the converted method on a new controller, called
-/// with the request and the path's `parameters` decoded values (P2R-780, P2R-781).
-pub fn controller_action(path: &str, method: &str, parameters: usize) -> String {
-    if parameters == 0 {
-        return format!("|request| {path}::new().{method}(request)");
-    }
+/// with the request and the path's `parameters` decoded values (P2R-780, P2R-781). A
+/// method that `throws` gives the exception's class and message to the server (P2R-783).
+pub fn controller_action(path: &str, method: &str, parameters: usize, throws: bool) -> String {
     let values: Vec<String> = (0..parameters).map(|at| format!("&values[{at}]")).collect();
-    format!(
-        "|request, values| {path}::new().{method}(request, {})",
-        values.join(", ")
-    )
+    let arguments = ["request".to_owned()]
+        .into_iter()
+        .chain(values)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let call = format!("{path}::new().{method}({arguments})");
+    match (throws, parameters) {
+        (true, 0) => format!(
+            "Action::Thrown(|request, _| {call}.map_err(|error| (error.class, error.message)))"
+        ),
+        (true, _) => format!(
+            "Action::Thrown(|request, values| {call}.map_err(|error| (error.class, error.message)))"
+        ),
+        (false, 0) => format!("Action::View(|request| {call})"),
+        (false, _) => format!("Action::Page(|request, values| {call})"),
+    }
 }
 
 /// The statements of `routes/web.php`.
@@ -644,16 +654,8 @@ fn web_routes(
                 }
             }
             controller = true;
-            let action = if parameters.is_empty() {
-                "View"
-            } else {
-                "Page"
-            };
             controllers.push((class, method, parameters));
-            format!(
-                "Action::{action}({})",
-                controller_mark(controllers.len() - 1)
-            )
+            controller_mark(controllers.len() - 1)
         } else {
             cursor.eat("static");
             let arrow = cursor.eat("fn");

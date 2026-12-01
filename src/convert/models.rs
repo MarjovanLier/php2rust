@@ -395,6 +395,15 @@ impl Converter<'_> {
                         wheres.push(Link::When(&inner.argument_list));
                         object = inner.object;
                     }
+                    // P2R-475.
+                    Expression::Call(Call::Method(inner))
+                        if named(&inner.method, b"whereNull")
+                            || named(&inner.method, b"whereNotNull") =>
+                    {
+                        let set = named(&inner.method, b"whereNotNull");
+                        wheres.push(Link::Null(&inner.argument_list, set));
+                        object = inner.object;
+                    }
                     // `store_order` reads it (P2R-719).
                     Expression::Call(Call::Method(inner)) if named(&inner.method, b"orderBy") => {
                         object = inner.object;
@@ -749,8 +758,16 @@ impl Converter<'_> {
         let name = self.classes[index].rust_name.clone();
         let fields = self.classes[index].fields.clone();
         let mut tests: Vec<Condition> = Vec::new();
+        let mut reads_now = false;
         for link in wheres {
             tests.push(match link {
+                Link::Null(list, set) => {
+                    Condition::Test(self.null_link(node, list, *set, &fields)?)
+                }
+                Link::Where(list) if list.arguments.len() == 3 => {
+                    reads_now = true;
+                    Condition::Test(self.now_link(node, list, index)?)
+                }
                 Link::Where(list) => {
                     let (field, value) = self.where_field(node, list, &fields, store)?;
                     Condition::Test(self.store_compared(value, &field)?)
@@ -786,10 +803,11 @@ impl Converter<'_> {
         };
         let row = fresh("row", &[]);
         let text = fresh("text", &[row.as_str()]);
+        let now = fresh("now", &[row.as_str(), text.as_str()]);
         let condition = tests
             .into_iter()
             .map(|test| match test {
-                Condition::Test(test) => test.rendered(&row, &text, None),
+                Condition::Test(test) => test.rendered((&row, &text, &now), None),
                 Condition::When(when) => {
                     let binding = fresh(&when.base, &[row.as_str(), text.as_str()]);
                     when.rendered(&row, &text, &binding)
@@ -797,13 +815,118 @@ impl Converter<'_> {
             })
             .reduce(|earlier, test| RExpr::Binary(Box::new(earlier), BinOp::And, Box::new(test)))?;
         self.store_uses.entry(index).or_default().insert(op);
-        Some(op.call(
+        let (call, ty) = op.call(
             &name,
             vec![RExpr::Closure(
                 vec![format!("{row}: &{name}")],
                 Box::new(condition),
             )],
-        ))
+        );
+        if !reads_now {
+            return Some((call, ty));
+        }
+        // Laravel binds `now()` once per query, written in the grammar's date format.
+        let time = self.current_time(RExpr::Str("Y-m-d H:i:s".to_owned()));
+        let block = format!(
+            "{{ let {now} = {}; {} }}",
+            printer::expr(&time, false),
+            printer::expr(&call, false)
+        );
+        Some((RExpr::Raw(block), ty))
+    }
+
+    /// The test of `whereNull('<c>')` (`set` false) or `whereNotNull('<c>')` (`set` true) on a
+    /// nullable field (P2R-475).
+    fn null_link(
+        &mut self,
+        node: &Expression<'_>,
+        list: &ArgumentList<'_>,
+        set: bool,
+        fields: &[ParameterSignature],
+    ) -> Option<StoreTest> {
+        let field = match list.arguments.as_slice() {
+            [Argument::Positional(column)] if column.ellipsis.is_none() => {
+                string_literal(column.value).and_then(|column| {
+                    fields
+                        .iter()
+                        .find(|field| {
+                            field.php_name == column.as_bytes()
+                                && matches!(field.ty, RustType::Option(_))
+                        })
+                        .cloned()
+                })
+            }
+            _ => None,
+        };
+        let Some(field) = field else {
+            self.refuse(
+                node,
+                "whereNull and whereNotNull convert only of a string literal that names a nullable field of the struct (P2R-475)",
+            );
+            return None;
+        };
+        Some(StoreTest {
+            field: field.rust_name,
+            kind: if set {
+                TestKind::IsSome
+            } else {
+                TestKind::IsNone
+            },
+            value: TestValue::Expr(RExpr::None),
+        })
+    }
+
+    /// The test of `where('<c>', '<op>', now())` on a date field of P2R-405 (P2R-475).
+    fn now_link(
+        &mut self,
+        node: &Expression<'_>,
+        list: &ArgumentList<'_>,
+        index: usize,
+    ) -> Option<StoreTest> {
+        const FORM: &str = "where with an operator converts only as where('<column>', '<op>', now()) of a date field, with <, <=, > or >= (P2R-475)";
+        let [
+            Argument::Positional(column),
+            Argument::Positional(operator),
+            Argument::Positional(value),
+        ] = list.arguments.as_slice()
+        else {
+            self.refuse(node, FORM);
+            return None;
+        };
+        let op = match string_literal(operator.value).as_deref() {
+            Some("<") => Some(BinOp::Lt),
+            Some("<=") => Some(BinOp::Le),
+            Some(">") => Some(BinOp::Gt),
+            Some(">=") => Some(BinOp::Ge),
+            _ => None,
+        };
+        let now = matches!(value.value, Expression::Call(Call::Function(call))
+            if call.argument_list.arguments.is_empty() && self.calls_built_in(call, b"now"));
+        let key = self.classes[index].key.clone();
+        let dated = string_literal(column.value).and_then(|column| {
+            self.models
+                .iter()
+                .find(|model| model.key == key)
+                .and_then(|model| model.fields.as_ref().ok())
+                .and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|field| field.kind == Kind::Date && field.column == column)
+                })
+                .map(|field| (field.rust_name.clone(), field.nullable))
+        });
+        let unpacked = [column, operator, value]
+            .iter()
+            .any(|argument| argument.ellipsis.is_some());
+        let (Some((field, nullable)), Some(op), true, false) = (dated, op, now, unpacked) else {
+            self.refuse(node, FORM);
+            return None;
+        };
+        Some(StoreTest {
+            field,
+            kind: TestKind::Compared(op, nullable),
+            value: TestValue::Now,
+        })
     }
 
     /// The field and the value of one `where('<c>', $v)`, with a problem recorded when it
@@ -958,12 +1081,16 @@ pub(super) struct StoreTest {
 pub(super) enum TestValue {
     Expr(RExpr),
     Bound(Option<String>),
+    /// The current time that the query reads once (P2R-475).
+    Now,
 }
 
 /// One `where` or `when` link of a store chain, in source order (P2R-413, P2R-451).
 pub(super) enum Link<'n, 'a> {
     Where(&'n ArgumentList<'a>),
     When(&'n ArgumentList<'a>),
+    /// `whereNull` (false) or `whereNotNull` (true) of P2R-475.
+    Null(&'n ArgumentList<'a>, bool),
 }
 
 /// One condition of the store closure (P2R-413, P2R-452).
@@ -985,6 +1112,11 @@ impl Condition {
 enum TestKind {
     /// `where('c', null)` on a nullable field.
     IsNone,
+    /// `whereNotNull('c')` on a nullable field (P2R-475).
+    IsSome,
+    /// The stored text of a date against the current time, with the field's nullability
+    /// (P2R-475).
+    Compared(BinOp, bool),
     Eq,
     /// A value for a nullable field that is not text.
     SomeEq,
@@ -1002,16 +1134,21 @@ impl StoreTest {
     pub(super) fn words(&self) -> Vec<String> {
         match &self.value {
             TestValue::Expr(expr) => variables_read(expr),
-            TestValue::Bound(_) => Vec::new(),
+            TestValue::Bound(_) | TestValue::Now => Vec::new(),
         }
     }
 
     /// The test in Rust, where `bound` is what a `when` link's value is named inside its
     /// condition.
-    pub(super) fn rendered(self, row: &str, text: &str, bound: Option<&RExpr>) -> RExpr {
+    pub(super) fn rendered(
+        self,
+        (row, text, now): (&str, &str, &str),
+        bound: Option<&RExpr>,
+    ) -> RExpr {
         let read = RExpr::Field(Box::new(RExpr::Var(row.to_owned())), self.field);
         let value = Box::new(match (self.value, bound) {
             (TestValue::Expr(expr), _) => expr,
+            (TestValue::Now, _) => RExpr::Raw(format!("{now}.as_str()")),
             (TestValue::Bound(None), Some(bound)) => bound.clone(),
             (TestValue::Bound(Some(field)), Some(bound)) => {
                 RExpr::Field(Box::new(bound.clone()), field)
@@ -1021,6 +1158,21 @@ impl StoreTest {
         });
         match self.kind {
             TestKind::IsNone => RExpr::MethodCall(Box::new(read), "is_none".to_owned(), Vec::new()),
+            TestKind::IsSome => RExpr::MethodCall(Box::new(read), "is_some".to_owned(), Vec::new()),
+            // SQL's comparison with NULL is not true, so a null date passes no test.
+            TestKind::Compared(op, true) => {
+                let read = RExpr::MethodCall(Box::new(read), "as_deref".to_owned(), Vec::new());
+                let test = RExpr::Binary(Box::new(RExpr::Var(text.to_owned())), op, value);
+                RExpr::MethodCall(
+                    Box::new(read),
+                    "is_some_and".to_owned(),
+                    vec![RExpr::Closure(vec![text.to_owned()], Box::new(test))],
+                )
+            }
+            TestKind::Compared(op, false) => {
+                let read = RExpr::MethodCall(Box::new(read), "as_str".to_owned(), Vec::new());
+                RExpr::Binary(Box::new(read), op, value)
+            }
             TestKind::Eq => RExpr::Binary(Box::new(read), BinOp::Eq, value),
             TestKind::SomeEq => {
                 RExpr::Binary(Box::new(read), BinOp::Eq, Box::new(RExpr::Some(value)))

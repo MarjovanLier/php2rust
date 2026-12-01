@@ -236,17 +236,20 @@ impl Converter<'_> {
             return None;
         }
         let (text, _) = self.expression(format)?;
+        let text = self.borrowed(text, &RustType::String);
+        Some((self.current_time(text), RustType::String))
+    }
+
+    /// The current time in UTC written in `format`: `createFromFormat()` gives it for an
+    /// empty format and an empty text (P2R-754, P2R-475).
+    pub(super) fn current_time(&mut self, format: RExpr) -> RExpr {
         let empty = || RExpr::Raw("\"\"".to_owned());
         let now = self.helper_call(Helper::PhpDateCreateFromFormat, vec![empty(), empty()]);
         let now = RExpr::Raw(format!(
             "{}.expect(\"an empty format gives the current time\")",
             printer::expr(&now, false)
         ));
-        let text = self.borrowed(text, &RustType::String);
-        Some((
-            self.helper_call(Helper::PhpDateFormat, vec![now, text]),
-            RustType::String,
-        ))
+        self.helper_call(Helper::PhpDateFormat, vec![now, format])
     }
 
     /// False, with a problem recorded, for a literal format that holds a byte the helper

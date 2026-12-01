@@ -40,7 +40,7 @@ input.php:353:5: isEmpty(), isNotEmpty() and first() of a collection do not conv
 input.php:362:5: isEmpty(), isNotEmpty() and first() of a collection do not convert as a statement (P2R-443)
 input.php:372:12: calls to \Illuminate\Support\collect are not supported (P2R-48)
 input.php:380:12: a static call needs a static method of a class or enum of this file (P2R-153)
-input.php:390:12: where converts only with a column and a value (P2R-413)
+input.php:390:12: where with an operator converts only as where('<column>', '<op>', now()) of a date field, with <, <=, > or >= (P2R-475)
 input.php:405:12: a migration writes rows into the table seeds, which the store, empty when it starts, does not hold (P2R-410)
 input.php:413:12: a migration writes rows into the table seeds, which the store, empty when it starts, does not hold (P2R-410)
 input.php:422:12: new converts only for a class of this file (P2R-133)

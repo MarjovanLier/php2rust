@@ -27,6 +27,7 @@ Route::get('/hours', [PageController::class, 'hours'])->name('hours');
 Route::get('/prices', [PageController::class, 'prices'])->name('prices');
 Route::get('/noted', [PageController::class, 'noted'])->name('noted');
 Route::get('/pages/{slug}', [PageController::class, 'show'])->name('pages.show');
+Route::get('/written/{slug}', [PageController::class, 'written'])->name('pages.written');
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');
 Route::get('/feed', static fn() => response('', 410));

@@ -6818,6 +6818,17 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   any other string inside `Some(..)` goes through `String::from(..)`.
   The seo component of a measured site writes `$time = $seo instanceof
   SeoData ? $seo->publishedTime : null;`.
+- **P2R-748** A read `$o-><p>` of a property of type `?T`, where `T` is
+  `string`, `int`, `float` or `bool`, `$o` is `$this` in a class, or a
+  variable or other value of a class, with no property that can change
+  (a readonly class, P2R-141), and Mago types the read as `T` because a
+  check earlier narrowed it, MUST convert to the value:
+  `<o>.<p>.clone().expect("a property that cannot change keeps the value
+  its check found")` for a string and the same without `.clone()` for
+  the others. Nothing can change such a property after the constructor,
+  so the check still holds and the `expect` never fails. A site's data
+  class reads `if ($this->image === null) { return ..; }` and then
+  `str_starts_with($this->image, 'http')`.
 
 ## 75. Laravel's own config files in a site (ADR 0018, decision 11)
 

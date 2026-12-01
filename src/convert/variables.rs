@@ -880,6 +880,10 @@ impl Converter<'_> {
                 return None;
             }
         };
+        // An append to a list document or a key's write in a map document (P2R-890).
+        if let Some(converted) = self.json_write(expression, target, operator, value) {
+            return converted;
+        }
         if let (Expression::ArrayAppend(append), Some("="), Some(value)) = (target, operator, value)
             && let Expression::Variable(Variable::Direct(list)) = append.array
         {
@@ -934,7 +938,12 @@ impl Converter<'_> {
         }
         // `[]` has no element type of its own: it has the variable's list type, which
         // `write` finds now or a later read or write gives (P2R-21).
-        if operator == Some("=") && value.is_some_and(lists::is_empty_literal) {
+        // A document's `[]` is an empty list or map of its own (P2R-890).
+        let document = value.is_some_and(|value| {
+            matches!(unparenthesized(value), Expression::Array(array)
+                if self.json.literal(array.span().start.offset).is_some())
+        });
+        if operator == Some("=") && value.is_some_and(lists::is_empty_literal) && !document {
             let (var, declares) = self.write(variable, expression, None)?;
             if !declares {
                 self.variables.pending.push(Pending::Empty { var });
@@ -1370,7 +1379,9 @@ impl Converter<'_> {
         node: &impl HasSpan,
         assigned: Option<&RustType>,
     ) -> Option<(Var, bool)> {
-        let empty = self.empty_list(node);
+        // A document's `[]` is a list or map of its own, not a list that waits for a type
+        // (P2R-890).
+        let empty = self.empty_list(node) && assigned != Some(&RustType::Json);
         let found = match (self.site_type(node), assigned) {
             // A union value gives a new variable its union type where Mago types the write
             // as one or more of its members (P2R-232).
@@ -1397,6 +1408,8 @@ impl Converter<'_> {
             (Err(_), Some(value @ RustType::Shape(name))) if name == dates::DATE_PARTS => {
                 Ok(value.clone())
             }
+            // A document keeps its type whatever shape Mago gives the array (P2R-890).
+            (_, Some(RustType::Json)) => Ok(RustType::Json),
             // Mago types `json_encode()` as `string|false`, and a document of P2R-890 always
             // encodes (P2R-890).
             (Err(_), Some(RustType::String))
@@ -1937,6 +1950,10 @@ impl Converter<'_> {
         node: &impl HasSpan,
         read: bool,
     ) -> Result<RustType, String> {
+        // A document's type is the converter's, not the shape Mago gives it (P2R-890).
+        if *known == RustType::Json {
+            return Ok(known.clone());
+        }
         // `[]` has the variable's list or map type (P2R-21, P2R-241).
         if matches!(known, RustType::Vec(_) | RustType::Map(..)) && self.empty_list(node) {
             return Ok(known.clone());

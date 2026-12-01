@@ -486,7 +486,7 @@ fn php_type(member: &RustType) -> &'static str {
         RustType::F64 => "double",
         RustType::Bool => "boolean",
         RustType::String => "string",
-        RustType::Vec(_) | RustType::Shape(_) | RustType::Map(..) => "array",
+        RustType::Vec(_) | RustType::Shape(_) | RustType::Map(..) | RustType::Json => "array",
         RustType::Enum(_)
         | RustType::Class(_)
         | RustType::Union(_)

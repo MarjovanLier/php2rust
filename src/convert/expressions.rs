@@ -86,6 +86,12 @@ impl Converter<'_> {
                 self.refuse_expression(expression, super::middleware::CONFIG);
                 None
             }
+            // The literal a document variable takes (P2R-890).
+            Expression::Array(array)
+                if let Some(map) = self.json.literal(array.span().start.offset) =>
+            {
+                self.json_literal(expression, map)
+            }
             // A document of strings, ints, bools and null (P2R-890).
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"json_encode") => {
                 self.json_encode(call, expression)
@@ -435,6 +441,10 @@ impl Converter<'_> {
             }
             // Converted above.
             RustType::Union(_) => return None,
+            RustType::Json => {
+                self.refuse(arguments[0], super::json::DOCUMENT);
+                return None;
+            }
         };
         if scalar {
             let is = matches!(name, "integer" | "double" | "boolean" | "string");

@@ -164,6 +164,8 @@ pub enum RustType {
     /// The `$next` of a site's middleware: the rest of the pipeline, which takes the request
     /// and gives the answer (P2R-733).
     Next,
+    /// An array built only for `json_encode()`, as the helper's `PhpJson` (P2R-890).
+    Json,
 }
 
 impl RustType {
@@ -187,6 +189,7 @@ impl RustType {
             Self::Next => {
                 "&dyn Fn(&crate::php2rust::http::Request) -> crate::php2rust::http::Response".into()
             }
+            Self::Json => "PhpJson".into(),
         }
     }
 
@@ -249,7 +252,7 @@ impl RustType {
             }
             Self::String | Self::Vec(_) | Self::Class(_) | Self::Shape(_) | Self::Union(_) => false,
             Self::Map(..) | Self::Optional(_) | Self::Collection(_) => false,
-            Self::Response | Self::Request | Self::FormRequest(_) => false,
+            Self::Response | Self::Request | Self::FormRequest(_) | Self::Json => false,
             Self::Option(inner) => inner.is_copy(),
         }
     }
@@ -277,6 +280,9 @@ pub fn built(ty: &RustType) -> bool {
         RustType::Enum(_) | RustType::Class(_) | RustType::Shape(_) | RustType::Union(_) => true,
         RustType::DateTime | RustType::Response | RustType::Request => true,
         RustType::FormRequest(_) | RustType::Next => true,
+        // Only a variable's write gives a document its type; no declared type names one, so
+        // a document stays in the function that builds it (P2R-890).
+        RustType::Json => true,
         RustType::Optional(inner) => built(inner),
         // A list or map of `PhpOptional` waits for a later slice (P2R-360).
         RustType::Vec(element) | RustType::Map(_, element) | RustType::Collection(element) => {
@@ -537,6 +543,8 @@ pub fn variant(ty: &RustType) -> String {
         RustType::Request | RustType::FormRequest(_) => "Request".to_owned(),
         // No union holds the rest of a pipeline (P2R-733).
         RustType::Next => "Next".to_owned(),
+        // No union holds a document (P2R-890).
+        RustType::Json => "Json".to_owned(),
     }
 }
 

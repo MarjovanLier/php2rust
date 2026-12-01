@@ -1099,6 +1099,10 @@ struct Converter<'c> {
     view_config: Vec<String>,
     /// A site's named routes, each with the number of its parameters (P2R-769).
     route_names: Vec<app::RouteName>,
+    /// The documents of the body that converts (P2R-890).
+    json: json::Documents,
+    /// The item of `array_map()` over a document, by its PHP name and Rust name (P2R-890).
+    json_item: Option<(Vec<u8>, String)>,
     /// Each route's controller class, resolved and lowercase, and method (P2R-719).
     route_methods: Vec<(Vec<u8>, Vec<u8>)>,
     /// The span of the `new` that a method's one `return` gives (P2R-719).
@@ -1198,6 +1202,8 @@ impl<'c> Converter<'c> {
             config_keys: Vec::new(),
             view_config: Vec::new(),
             route_names: Vec::new(),
+            json: json::Documents::default(),
+            json_item: None,
             route_methods: Vec::new(),
             sole_return: None,
             class_modules: HashMap::new(),

@@ -240,6 +240,7 @@ pub(super) fn refusal(
         RustType::Map(..) => Some("a comparison of maps is not supported (P2R-242)"),
         RustType::DateTime => Some("a DateTime cannot be compared (P2R-330)"),
         RustType::Response => Some("an answer cannot be compared (P2R-710)"),
+        RustType::Json => Some(super::json::DOCUMENT),
     }
 }
 

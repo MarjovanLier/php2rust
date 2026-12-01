@@ -533,6 +533,8 @@ impl Converter<'_> {
             &mut self.variables,
             Variables::with_parameters(of.parameters, &copied),
         );
+        // The arrays the body builds only for `json_encode()` (P2R-890).
+        let outer_json = std::mem::replace(&mut self.json, super::json::documents(statements));
         self.open_body_facts(statements, signature.returns.as_ref(), &checks);
         // P2R-293 holds in a function or method body, not in `fn main()`.
         self.variables.top_level = statements.iter().map(|s| s.span()).collect();
@@ -573,6 +575,7 @@ impl Converter<'_> {
         let parameters = self.finish_variables(&mut body);
         body.splice(0..0, copy_lines(&signature.parameters, &copied, of.depth));
         self.variables = outer;
+        self.json = outer_json;
         self.self_calls = outer_calls;
         (body, parameters)
     }

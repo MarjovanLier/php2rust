@@ -280,6 +280,12 @@ impl Converter<'_> {
         expected: Option<&RustType>,
     ) -> Option<(RExpr, RustType)> {
         match (unparenthesized(expression), expected) {
+            // The literal a document variable takes (P2R-890).
+            (Expression::Array(array), _)
+                if let Some(map) = self.json.literal(array.span().start.offset) =>
+            {
+                self.json_literal(expression, map)
+            }
             (Expression::Array(array), Some(ty)) if matches!(ty.inner(), RustType::Union(_)) => {
                 self.refuse(
                     array,

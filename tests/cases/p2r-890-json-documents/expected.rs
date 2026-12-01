@@ -5,13 +5,13 @@ pub fn document(name: &str, count: i64, maybe: Option<&str>, flag: bool) -> Stri
         &PhpJson::Map(vec![
             (
                 "@context".to_owned(),
-                PhpJson::Text(("https://schema.org").to_string()),
+                PhpJson::Text("https://schema.org".to_string()),
             ),
-            ("name".to_owned(), PhpJson::Text((name).to_string())),
+            ("name".to_owned(), PhpJson::Text(name.to_string())),
             ("count".to_owned(), PhpJson::Int(count)),
             (
                 "maybe".to_owned(),
-                (maybe)
+                maybe
                     .as_ref()
                     .map_or(PhpJson::Null, |text| PhpJson::Text(text.to_string())),
             ),
@@ -28,13 +28,13 @@ pub fn document(name: &str, count: i64, maybe: Option<&str>, flag: bool) -> Stri
                 PhpJson::Map(vec![
                     (
                         "a".to_owned(),
-                        PhpJson::Map(vec![("b".to_owned(), PhpJson::Text(("c").to_string()))]),
+                        PhpJson::Map(vec![("b".to_owned(), PhpJson::Text("c".to_string()))]),
                     ),
                     (
                         "list".to_owned(),
                         PhpJson::List(vec![
-                            PhpJson::Text(("x").to_string()),
-                            PhpJson::Text(("y").to_string()),
+                            PhpJson::Text("x".to_string()),
+                            PhpJson::Text("y".to_string()),
                         ]),
                     ),
                 ]),
@@ -42,7 +42,7 @@ pub fn document(name: &str, count: i64, maybe: Option<&str>, flag: bool) -> Stri
             ("empty".to_owned(), PhpJson::List(vec![])),
             (
                 "01".to_owned(),
-                PhpJson::Text(("a key PHP keeps as a string").to_string()),
+                PhpJson::Text("a key PHP keeps as a string".to_string()),
             ),
         ]),
         3,
@@ -51,17 +51,17 @@ pub fn document(name: &str, count: i64, maybe: Option<&str>, flag: bool) -> Stri
 }
 
 pub fn plain(text: &str) -> String {
-    return php_json_encode(&PhpJson::List(vec![PhpJson::Text((text).to_string())]), 0);
+    return php_json_encode(&PhpJson::List(vec![PhpJson::Text(text.to_string())]), 0);
 }
 
 pub fn unicode(text: &str) -> String {
-    return php_json_encode(&PhpJson::List(vec![PhpJson::Text((text).to_string())]), 4);
+    return php_json_encode(&PhpJson::List(vec![PhpJson::Text(text.to_string())]), 4);
 }
 
 pub fn zero(text: &str) -> String {
     return php_json_encode(
         &PhpJson::Map(vec![
-            ("text".to_owned(), PhpJson::Text((text).to_string())),
+            ("text".to_owned(), PhpJson::Text(text.to_string())),
             ("none".to_owned(), PhpJson::List(vec![])),
         ]),
         0,

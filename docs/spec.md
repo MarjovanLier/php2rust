@@ -7419,7 +7419,11 @@ league/commonmark 2.10.7 and 2.10.10 found closed in php2rust's own code.
   to `Illuminate\Support\Str` and `<value>` is one positional argument of
   type `string` or `?string`, MUST convert to
   `crate::php2rust::markdown::markdown(<text>)`, of type `String`, with
-  null as the empty text, as Laravel's `(string)` cast reads it. The
+  null as the empty text, as Laravel's `(string)` cast reads it (the
+  demo's page without content writes `<div></div>` on PHP 8.3 and 8.6).
+  Mago's `possibly-null-argument` inside such a call of a `?string` is
+  not reported (P2R-11): the parameter's `string` is a docblock's, which
+  PHP does not check. The
   module, which the site crate holds only when a converted file calls
   it, MUST give league's HTML: comrak's CommonMark with the GFM
   strikethrough, table and autolink extensions and raw HTML kept; a

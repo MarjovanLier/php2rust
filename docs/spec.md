@@ -5278,8 +5278,11 @@ own tests check them (P2R-609).
   in that directory, as P2R-606 does. Then the harness MUST run the Rust
   side the same way: php2rust converts the app's directory for the
   fixture's targets, cargo builds the binary `app` of its crate (P2R-712)
-  in the target directory `target/differential-apps`, which no other test
-  shares, and the binary serves a new SQLite file that `artisan migrate
+  in the target directory `target/differential-apps/<app>`, which no other
+  test shares, one fixture's build at a time, and the harness copies the
+  binary into the fixture's own work directory, because every app's
+  binary is named `app` and cargo leaves a fresh crate's binary as it is;
+  that copy serves a new SQLite file that `artisan migrate
   --force` made, with `DB_DATABASE` naming it, on a free port of
   `127.0.0.1`, where the cases are sent in order and compared as for PHP.
   An app that does not convert or a crate that does not build fails the

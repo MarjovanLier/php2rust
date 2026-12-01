@@ -11,6 +11,7 @@
     <meta name="flag">
     @endif
     <meta name="year" content="{{ date('Y') }}" data-hour="{{ date('Y-m-d H') }}">
+    <meta name="logging" content="{{ config('logging.channels.extra.driver') }} {{ config('logging.channels.stack.driver') }} {{ config('logging.default') }} {{ config('logging.channels.none.driver') }}">
 </head>
 <body>
     {{ $slot }}

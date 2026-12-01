@@ -886,15 +886,21 @@ pub fn site_config(
         };
         let site = read(format!("config/{name}.php"));
         let stock = read(format!("vendor/laravel/framework/config/{name}.php"));
-        let top = key.split('.').next().unwrap_or_default();
-        let from = site
-            .as_ref()
-            .filter(|file| {
-                super::laravel_config::top_keys(file)
-                    .iter()
-                    .any(|other| other == top)
-            })
-            .or(stock.as_ref());
+        // Laravel merges the site's file over its own by top-level key, and one level
+        // deeper under the options of `LoadConfiguration::mergeableOptions`.
+        let mut parts = key.split('.');
+        let top = parts.next().unwrap_or_default();
+        let deeper = parts
+            .next()
+            .filter(|_| super::laravel_config::mergeable(name).contains(&top))
+            .map(|second| format!("{top}.{second}"));
+        let holds = |file: &File| match &deeper {
+            Some(prefix) => super::laravel_config::has_key(file, prefix),
+            None => super::laravel_config::top_keys(file)
+                .iter()
+                .any(|other| other == top),
+        };
+        let from = site.as_ref().filter(|file| holds(file)).or(stock.as_ref());
         let value = match from.map(|file| super::laravel_config::scalar_key(file, key)) {
             None | Some(Ok(None)) => {
                 "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned()

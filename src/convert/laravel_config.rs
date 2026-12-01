@@ -183,6 +183,35 @@ pub fn top_keys(file: &File) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The options of a config file that Laravel merges one level deeper than its top-level
+/// keys, as Laravel 13.44.1's `LoadConfiguration::mergeableOptions` lists them (P2R-753).
+pub fn mergeable(name: &str) -> &'static [&'static str] {
+    match name {
+        "auth" => &["guards", "providers", "passwords"],
+        "broadcasting" | "database" | "queue" => &["connections"],
+        "cache" => &["stores"],
+        "filesystems" => &["disks"],
+        "logging" => &["channels"],
+        "mail" => &["mailers"],
+        _ => &[],
+    }
+}
+
+/// True when the config file's array holds the dotted `key`, at any value (P2R-753).
+pub fn has_key(file: &File, key: &str) -> bool {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    program.statements.iter().any(|statement| match statement {
+        Statement::Return(Return {
+            value: Some(value), ..
+        }) => match unparenthesized(value) {
+            Expression::Array(array) => entry(array, key).is_some(),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
 /// The value of the dotted `key` of a config file as Rust that evaluates it: `Ok(None)` when
 /// the file lacks it, `Err(())` for an array or a value outside the forms the site
 /// evaluates (P2R-753).

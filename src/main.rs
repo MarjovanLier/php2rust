@@ -1073,7 +1073,24 @@ fn included_files(paths: &[PathBuf]) -> Result<Vec<convert::Included>, String> {
                 .as_encoded_bytes()
                 .cmp(b.as_os_str().as_encoded_bytes())
         });
+        // In Composer's vendor directory PHP loads a file named `.<x>` only through the
+        // class map or the files list, because no PSR-4 class name starts with `.`; an IDE
+        // stub there may declare a framework class again (P2R-700).
+        let lists: String = ["autoload_classmap.php", "autoload_files.php"]
+            .iter()
+            .filter_map(|list| fs::read_to_string(root.join("composer").join(list)).ok())
+            .collect();
+        let composer = root.join("composer/autoload_classmap.php").is_file();
         for path in relative {
+            let hidden = path
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."));
+            if composer
+                && hidden
+                && !lists.contains(&format!("/{}'", path.to_string_lossy().replace('\\', "/")))
+            {
+                continue;
+            }
             // Mago knows the file by a name no input can have, the same on every machine:
             // the option's position and the path below it. A path that is not UTF-8 is
             // skipped, because a lossy name could equal another file's.
@@ -1360,6 +1377,38 @@ mod tests {
 
     fn parts(list: &[&str]) -> std::collections::BTreeSet<String> {
         list.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    /// P2R-700: in Composer's vendor directory a file named `.<x>` is read only when the
+    /// class map or the files list names it.
+    #[test]
+    fn a_hidden_vendor_file_is_read_only_through_composer() {
+        let root = std::env::temp_dir().join(format!("php2rust-vendor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            (
+                "composer/autoload_classmap.php",
+                "<?php\n\nreturn array(\n    'Loaded' => $vendorDir . '/acme/.loaded.php',\n);\n",
+            ),
+            ("acme/.stubs.php", "<?php\n"),
+            ("acme/.loaded.php", "<?php\n"),
+            ("acme/Plain.php", "<?php\n"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            std::fs::write(file, text).expect("write");
+        }
+        let names: Vec<String> = super::included_files(std::slice::from_ref(&root))
+            .expect("read")
+            .into_iter()
+            .map(|file| file.name)
+            .filter(|name| name.contains("/acme/"))
+            .collect();
+        std::fs::remove_dir_all(&root).expect("clean up");
+        assert_eq!(
+            names,
+            ["\0include 0/acme/.loaded.php", "\0include 0/acme/Plain.php"]
+        );
     }
 
     #[test]

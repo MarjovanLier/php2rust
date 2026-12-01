@@ -962,7 +962,9 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
   - `$v !== null` (or `null !== $v`), where `$v` is a variable or parameter,
     `isset($v)` of a variable or parameter of an `Option` type, which is
     always set there (`.is_some()` in any other condition, and P2R-242
-    keeps its stop for `isset` of any other variable),
+    keeps its stop for `isset` of any other variable), `$v instanceof C`
+    where `$v` has the type `Option` of the class `C` itself
+    (`.is_some()` in any other condition),
     and `$v` alone where its type is `Option` of a class, which PHP reads as
     true whenever it holds an object (and `!$v` as `$v === null` below; in
     any other condition, of `!`, `&&`, `||`, `?:` or a loop, such a value
@@ -6881,7 +6883,11 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   with `this Blade form is outside the forms the tool lowers (P2R-760)` at
   the form's line and column in the view. A problem of the converter in
   an expression copied from a view MUST print at that expression's line
-  and column in the view. A view `resources/views/errors/<status>.blade.php`
+  and column in the view. A `use` statement at the start of an `@php`
+  block MUST move to the head of the lowered file, after its namespace,
+  because Laravel's compiled view is a file that PHP includes, where a
+  `use` imports for the whole file; a stop in it prints its line and column
+  in the view. A view `resources/views/errors/<status>.blade.php`
   replaces Laravel's own error page of that status. For 404 it MUST lower
   as any view and the converted site MUST answer a path that no route
   matches, other than with JSON, with that view's text, status 404,

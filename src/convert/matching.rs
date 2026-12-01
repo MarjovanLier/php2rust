@@ -460,6 +460,7 @@ impl Converter<'_> {
         let expected = expected.or(nullable.as_ref());
         // The arms convert even when the condition does not, so their problems are reported.
         let mut binding = None;
+        let mut chained: Vec<super::flow::Var> = Vec::new();
         let condition = match checked {
             Some(((variable, outer, inner), ..)) => {
                 self.variables.read(outer, variable.span);
@@ -476,7 +477,16 @@ impl Converter<'_> {
                     Some(RExpr::Let(pattern))
                 }
             }
-            None => self.condition(node.condition),
+            // A check against null in the top-level `&&` chain binds the value for the rest of
+            // the chain and the first arm, as in an `if` (P2R-749).
+            None => match self.chain_condition(node.condition, then) {
+                Some(Some((expr, bindings))) => {
+                    chained = bindings;
+                    Some(expr)
+                }
+                Some(None) => None,
+                None => self.condition(node.condition),
+            },
         };
         let start = self.variables.flow.current();
         let join = self.variables.flow.block();
@@ -503,9 +513,11 @@ impl Converter<'_> {
                     Some((expr, RustType::String))
                 }
                 // A call gives its string owned or lent; `String::from` takes either and
-                // makes the `?:` owned (P2R-746).
+                // makes the `?:` owned (P2R-746), as does a checked property's value
+                // (P2R-748).
                 Some((expr, RustType::String))
-                    if matches!(unparenthesized(arm), Expression::Call(_))
+                    if (matches!(unparenthesized(arm), Expression::Call(_))
+                        || matches!(&expr, RExpr::MethodCall(_, method, _) if method == "expect"))
                         && !self.outlives_arm(&expr) =>
                 {
                     Some((
@@ -520,6 +532,9 @@ impl Converter<'_> {
             };
             arms.push(converted);
             self.variables.close_bindings(bound.as_slice());
+            // The chain's bindings hold for the first arm only.
+            let chain_bound = std::mem::take(&mut chained);
+            self.variables.close_bindings(&chain_bound);
             let end = self.variables.flow.current();
             self.variables.flow.edge(end, join);
         }
@@ -580,6 +595,54 @@ impl Converter<'_> {
             Box::new(else_expr),
         );
         Some((expr, ty))
+    }
+
+    /// The condition of a `?:` whose top-level `&&` chain holds a check against null of
+    /// P2R-104: a let chain that binds the value where a later operand or the first arm
+    /// mentions it, and tests `.is_some()` otherwise, with the bindings it made (P2R-749).
+    /// `None` for any other condition, `Some(None)` after a stop.
+    fn chain_condition(
+        &mut self,
+        condition: &Expression<'_>,
+        then: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Vec<super::flow::Var>)>> {
+        let operands = nulls::and_operands(condition);
+        if operands.len() < 2
+            || !operands
+                .iter()
+                .any(|operand| self.null_checked(operand, true).is_some())
+        {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let mut bindings = Vec::new();
+        for (at, operand) in operands.iter().enumerate() {
+            if let Some((variable, outer, inner)) = self.null_checked(operand, true) {
+                self.variables.read(outer, variable.span);
+                let read_later = operands[at + 1..]
+                    .iter()
+                    .any(|later| variables::mentions(later, variable.name))
+                    || variables::mentions(then, variable.name);
+                if read_later {
+                    parts.push(self.pattern(outer, &inner));
+                    bindings.push(self.bind_null(variable, inner));
+                } else {
+                    parts.push(format!("{}.is_some()", self.variables.name_of(outer)));
+                }
+                continue;
+            }
+            let Some(expr) = self.condition(operand) else {
+                self.variables.close_bindings(&bindings);
+                return Some(None);
+            };
+            let text = printer::expr(&expr, false);
+            parts.push(if matches!(expr, RExpr::Binary(_, printer::BinOp::Or, _)) {
+                format!("({text})")
+            } else {
+                text
+            });
+        }
+        Some(Some((RExpr::Let(parts.join(" && ")), bindings)))
     }
 
     /// An arm of `?:` as a value of `expected` where it converts to it: P2R-25 and P2R-102

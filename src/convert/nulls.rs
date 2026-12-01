@@ -139,7 +139,7 @@ fn simple(expr: &RExpr) -> bool {
 }
 
 /// The operands of the top-level `&&` chain of a condition, left to right.
-fn and_operands<'e, 'a>(condition: &'e Expression<'a>) -> Vec<&'e Expression<'a>> {
+pub(super) fn and_operands<'e, 'a>(condition: &'e Expression<'a>) -> Vec<&'e Expression<'a>> {
     match condition {
         Expression::Binary(binary) if matches!(binary.operator, BinaryOperator::And(_)) => {
             let mut operands = and_operands(binary.lhs);

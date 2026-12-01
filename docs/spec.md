@@ -6890,6 +6890,27 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   Any other argument MUST stop with `@vite converts only with a string
   literal or a list of them (P2R-765)`.
 
+## 77. The files of a site that change no answer (ADR 0018, decision 11)
+
+A Laravel 13 site keeps an abstract base controller with no members, a
+service provider whose methods are empty, `bootstrap/providers.php` and
+often an opcache preload script. None of them changes an answer.
+
+- **P2R-766** An abstract class with no members, parent, interfaces or
+  traits MUST convert as an empty class, and a class that extends it MUST
+  convert as if it had no parent. Any use of it as a type MUST stop with
+  `an empty abstract class converts only as the parent of a class
+  (P2R-766)`, and `instanceof` of it stops by P2R-333. In a site, a class
+  that imports and extends `Illuminate\Support\ServiceProvider` and has
+  only `register(): void {}` and `boot(): void {}` with empty bodies MUST
+  be read and not converted; `bootstrap/providers.php` MUST be `return
+  [<Class>::class, ..];`, and each class it names converts by the other
+  rules or stops there (P2R-130, P2R-728); a `preload.php` at the root
+  that declares no class, interface, trait, enum or namespace MUST be
+  read and not converted, because opcache preloading compiles code ahead
+  and changes no answer. Either file outside its form MUST stop with
+  `this is outside the form of <path> that the tool reads (P2R-766)`.
+
 ## Spec checklist
 
 - [x] No `[NEEDS CLARIFICATION]` markers left. Decided in review: problems

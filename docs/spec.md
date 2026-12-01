@@ -6973,7 +6973,18 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   `url()->current()` keeps `%C3%A9`, and both follow a trusted
   `X-Forwarded-Proto` and `X-Forwarded-Prefix`. Any other `url()` MUST
   stop with `url() converts only as url('<path>') of a literal path or
-  url()->current() (P2R-767)`.
+  url()->current() (P2R-767)`. Outside a view, Laravel's global `url()`
+  reads the request from its container, so the same forms MUST convert
+  there too, reading the request the server answers: the request as sent
+  before the appended middleware's `TrustProxies` and through the trusted
+  proxies from there on (measured in a controller on PHP 8.3 and 8.6).
+- **P2R-768** `asset('<path>')` of a string literal in the form of P2R-767,
+  in a view or outside one as P2R-767 reads the request, MUST convert to
+  the request's root as `route()` writes it, `/` and the path trimmed of
+  `/`, so `asset('')` keeps the `/` (measured on the demo site on PHP 8.3
+  and 8.6 on 1 Dec 2026); a set `app.asset_url` ends the server at start
+  (P2R-752). Any other `asset()` MUST stop with `asset() converts only as
+  asset('<path>') of a literal path (P2R-768)`.
 
 ## 77. The files of a site that change no answer (ADR 0018, decision 11)
 

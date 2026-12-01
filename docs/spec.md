@@ -7361,6 +7361,33 @@ view's variables; a null model takes the view's `@else`.
   namespace `BladeViews`. Measured on the demo site on PHP 8.3 and 8.6
   on 1 Dec 2026: the page view writes `Str::markdown(..)` and
   `Storage::url(..)` without a `use` and answers 200.
+- **P2R-786** In an app with the SQLite store, a read `$m-><relation>` of
+  a relation method that P2R-470 admits with the body `return
+  $this->belongsToMany(<C>::class);` or `return
+  $this->belongsToMany(<C>::class)->withTimestamps();`, where `<C>` is a
+  model with a struct, MUST give a collection of `<C>` (P2R-440): the
+  rows that Laravel's lazy read gives, from the SQL it issues, `select
+  "<related>".*, "<pivot>"."<parent>_id" as "pivot_<parent>_id",
+  "<pivot>"."<child>_id" as "pivot_<child>_id"` (with `withTimestamps`,
+  also `"<pivot>"."created_at" as "pivot_created_at",
+  "<pivot>"."updated_at" as "pivot_updated_at"`) `from "<related>" inner
+  join "<pivot>" on "<related>"."id" = "<pivot>"."<child>_id" where
+  "<pivot>"."<parent>_id" = ?` (with `and "<related>"."deleted_at" is
+  null` where `<C>` uses `SoftDeletes`), bound to `$m`'s `id`, where
+  `<parent>` and `<child>` are the snake case of the short class names
+  of `$m`'s model and `<C>`, `<pivot>` the two joined with `_` in
+  sorted order, and `<related>` `<C>`'s table. SQLite gives the row
+  order. The tool tells Mago that the model has the property
+  `<relation>` of type `Illuminate\Database\Eloquent\Collection<int,
+  <C>>`, as P2R-403 does for a field. A chain of P2R-413, P2R-421 or
+  P2R-441 MAY hold a link `with('<relation>')` of such a relation, which
+  adds no condition: Laravel's eager read issues the same SQL with `in
+  (<id>)` in place of `= ?`, which SQLite plans as `=`. Measured on the
+  demo site on PHP 8.3 and 8.6 with SQLite 3.54.1, which rusqlite
+  bundles too, on 1 Dec 2026: a page's tags attached in the order 3, 1,
+  2 read in that order both lazily and eagerly, a deleted tag is left
+  out, and a page without tags gives none. Any other relation read stops
+  by P2R-471.
 - **P2R-785** In a site, `Storage::url(<path>)`, where `Storage` resolves
   to `Illuminate\Support\Facades\Storage` and `<path>` is one positional
   argument of type `string` or `?string` (null as the empty text, as

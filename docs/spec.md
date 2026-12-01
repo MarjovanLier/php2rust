@@ -6955,7 +6955,7 @@ cookies of the later request are written over the stored ones.
   in the server's working directory, so it outlives a restart, as
   Laravel's file store does.
 - **P2R-772** A site with a route of P2R-770 MUST stop with
-  `<routes/web.php>: a route group behind CacheResponse needs
+  `<routes/web.php>:1:1: a route group behind CacheResponse needs
   spatie/laravel-responsecache in vendor/, which the site does not hold
   (P2R-772)` when `vendor/spatie/laravel-responsecache/config/responsecache.php`
   is missing. The server MUST read the package's copy by P2R-751, with

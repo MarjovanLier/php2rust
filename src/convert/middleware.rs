@@ -367,30 +367,56 @@ impl Converter<'_> {
         // (P2R-767), and `asset('<path>')` (P2R-768); in a view with the view's request,
         // elsewhere with the request the server answers.
         if matches!(helper, "url" | "asset" | "url_now" | "asset_now") {
-            let path = match positional(&call.argument_list).unwrap_or_default()[..] {
-                [argument] => match unparenthesized(argument) {
+            let asset = helper.starts_with("asset");
+            fn literal<'a>(expression: &Expression<'a>) -> Option<&'a str> {
+                match unparenthesized(expression) {
                     Expression::Literal(Literal::String(text)) => {
                         text.value.and_then(|text| std::str::from_utf8(text).ok())
                     }
                     _ => None,
-                },
+                }
+            }
+            let path_like = |path: &str| !path.starts_with('#') && !path.starts_with("//");
+            let argument = match positional(&call.argument_list).unwrap_or_default()[..] {
+                [argument] => Some(argument),
                 _ => None,
             };
-            let asset = helper.starts_with("asset");
-            let Some(path) = path.filter(|path| {
-                !path.contains(':') && !path.starts_with('#') && !path.starts_with("//")
-            }) else {
+            // A literal path, or a concatenation whose first literal holds a `/` before any
+            // `:`, which PHP's URL parse never reads as a scheme, so Laravel treats it as a
+            // path too. A first literal of `/` alone could still begin `//host`.
+            let path = argument.and_then(|argument| match literal(argument) {
+                Some(path) if !path.contains(':') && path_like(path) => Some(printer::quote(path)),
+                Some(_) => None,
+                None => {
+                    let mut first = unparenthesized(argument);
+                    while let Expression::Binary(binary) = first
+                        && matches!(binary.operator, BinaryOperator::StringConcat(_))
+                    {
+                        first = unparenthesized(binary.lhs);
+                    }
+                    let prefix = literal(first).filter(|prefix| {
+                        path_like(prefix)
+                            && *prefix != "/"
+                            && prefix.find('/').is_some_and(|slash| {
+                                prefix.find(':').is_none_or(|colon| slash < colon)
+                            })
+                    });
+                    prefix.and_then(|_| {
+                        let (value, ty) = self.expression(argument)?;
+                        (ty == RustType::String)
+                            .then(|| printer::expr(&self.borrowed(value, &ty), false))
+                    })
+                }
+            });
+            let Some(path) = path else {
                 self.refuse_expression(node, if asset { ASSET } else { URL });
                 return Some(None);
             };
             let text = if helper.ends_with("_now") {
-                format!("crate::php2rust::web::{helper}({})", printer::quote(path))
+                format!("crate::php2rust::web::{helper}({path})")
             } else {
                 self.read_named(b"request", node.span());
-                format!(
-                    "crate::php2rust::web::{helper}(request, {})",
-                    printer::quote(path)
-                )
+                format!("crate::php2rust::web::{helper}(request, {path})")
             };
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }

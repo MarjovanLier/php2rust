@@ -587,10 +587,25 @@ fn listed(versions: &[PHPVersion]) -> String {
 fn screen(program: &Program<'_>, version: PHPVersion) -> Vec<Problem> {
     let mut found: Vec<(Span, &str)> = Vec::new();
     Unparsed { version }.walk_program(program, &mut found);
+    // A pragma that names only linter rules (`lint:<rule>`) hides nothing the analyser
+    // reports, so only a pragma of another category stops (P2R-501).
     let pragma = |text: &[u8]| {
-        [&b"@mago-expect"[..], b"@mago-ignore"]
-            .iter()
-            .any(|word| text.windows(word.len()).any(|window| window == *word))
+        [&b"@mago-expect"[..], b"@mago-ignore"].iter().any(|word| {
+            text.windows(word.len())
+                .enumerate()
+                .filter(|(_, window)| window == word)
+                .any(|(at, _)| {
+                    let rest = &text[at + word.len()..];
+                    let codes = rest
+                        .iter()
+                        .skip_while(|byte| byte.is_ascii_whitespace())
+                        .take_while(|byte| !byte.is_ascii_whitespace())
+                        .copied()
+                        .collect::<Vec<u8>>();
+                    !rest.first().is_some_and(u8::is_ascii_whitespace)
+                        || !codes.starts_with(b"lint:")
+                })
+        })
     };
     let unparsed = found
         .into_iter()

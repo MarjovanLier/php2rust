@@ -6935,12 +6935,18 @@ cookies of the later request are written over the stored ones.
   `bypass.header_name` with the value of `bypass.header_value` (when that
   value is not empty or `0`), MUST answer from the cache when an entry for
   its key is younger than `cache.lifetime_in_seconds`: the stored status,
-  the route's own headers and the body, with the session's CSRF token in
-  place of the token stored; an XHR reads the cache too. Otherwise the
-  route answers, and when the request is no XHR (`X-Requested-With:
-  XMLHttpRequest`), an answer of status 2xx or 3xx whose `Content-Type`
-  starts with `text/` or holds `/json` or `+json` MUST be stored, with its
-  token replaced by a mark. Two requests share an entry when they share
+  headers and body, with `Cache-Control: no-cache, private` when the
+  stored headers have none, and with the session's CSRF token in place of
+  the token stored; the appended middleware and the web group then run
+  on it again, with fresh cookies. An XHR reads the cache too. Otherwise
+  the route answers, and when the request is no XHR (`X-Requested-With:
+  XMLHttpRequest`) and the route's answer has status 2xx or 3xx and a
+  `Content-Type` that starts with `text/` or holds `/json` or `+json`,
+  the final answer, after the appended middleware, MUST be stored without
+  its `Set-Cookie` headers and with its token replaced by a mark, unless
+  the middleware changed its status or media type. A stored redirect
+  therefore keeps its `Location` and an appended middleware's headers.
+  Two requests share an entry when they share
   the host (P2R-740), the trusted forwarded prefix, the path, and the
   query: the query string as `normalizeQueryString` writes it (P2R-723)
   and, when `ignored_query_parameters` names keys, the list that
@@ -6948,14 +6954,23 @@ cookies of the later request are written over the stored ones.
   one. The cache lives under `storage/framework/cache/php2rust-responsecache`
   in the server's working directory, so it outlives a restart, as
   Laravel's file store does.
-- **P2R-772** The server MUST read `config/responsecache.php`, or the
-  package's own copy in `vendor/` when the site has none, by P2R-751, and
+- **P2R-772** A site with a route of P2R-770 MUST stop with
+  `<routes/web.php>: a route group behind CacheResponse needs
+  spatie/laravel-responsecache in vendor/, which the site does not hold
+  (P2R-772)` when `vendor/spatie/laravel-responsecache/config/responsecache.php`
+  is missing. The server MUST read the package's copy by P2R-751, with
+  each top-level key of `config/responsecache.php` in place of the
+  package's whole entry of that key, as Laravel's `mergeConfigFrom` does
+  (so a site's `cache` without `lifetime_in_seconds` gives null). It MUST
   end at start with the line of P2R-752 unless `enabled` is true or false,
-  `minimum_requests.count` is at most 1, `debug.enabled` is false,
-  `cache_profile` is `CacheAllSuccessfulGetRequests`, `hasher` is
-  `DefaultHasher`, `serializer` is `JsonSerializer` and `replacers` is
-  `[CsrfTokenReplacer]`. With `enabled` false, the routes answer without
-  the cache.
+  `cache.lifetime_in_seconds` is a positive integer,
+  `minimum_requests.count` is at most 1 and `debug.enabled` is false. A
+  `cache_profile` other than `CacheAllSuccessfulGetRequests`, a `hasher`
+  other than `DefaultHasher`, a `serializer` other than `JsonSerializer`
+  or `replacers` other than `[CsrfTokenReplacer]` MUST stop at the value
+  with `the response cache converts only with the package's own profile,
+  hasher, serializer and token replacer (P2R-772)`. With `enabled` false,
+  the routes answer without the cache.
 
 ## Spec checklist
 

@@ -22,11 +22,24 @@ pub const FORM: &str = "a page of a controller converts only as one return of vi
 /// A call of a view: its name, the keys it passes and the call's offset in the source.
 pub type ViewCall = (String, Vec<String>, usize);
 
-/// A lowered controller: its source, the map of the pieces it keeps, and its view calls.
+/// A lowered controller: its source, the map of the pieces it keeps, its view calls, and
+/// its text answers.
 pub struct Lowered {
     pub php: String,
     pub map: ViewMap,
     pub calls: Vec<ViewCall>,
+    pub answers: Vec<TextAnswer>,
+}
+
+/// A routed method that returns `response(<text>, status: <n>, headers: [..])`: its
+/// class's full name and its name in lower case, the status, and each header with its
+/// value (P2R-792).
+pub type TextAnswer = (String, String, u16, Vec<(String, String)>);
+
+/// What a routed method returns (P2R-781, P2R-792).
+enum Returned {
+    View(ViewCall),
+    Text(u16, Vec<(String, String)>),
 }
 
 /// One replacement of the source: the span it replaces and the text that takes its place,
@@ -200,7 +213,7 @@ pub fn lower(
     }
     let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
     let mut imports: Vec<(String, String)> = Vec::new();
-    let mut methods: Vec<(&Method<'_>, &[String])> = Vec::new();
+    let mut methods: Vec<(&Method<'_>, &[String], String)> = Vec::new();
     let mut space = String::new();
     let mut at = 0;
     while at < statements.len() {
@@ -244,7 +257,7 @@ pub fn lower(
                             .iter()
                             .find(|(class, method, _)| *class == full && *method == name)
                         {
-                            methods.push((method, parameters.as_slice()));
+                            methods.push((method, parameters.as_slice(), full.clone()));
                         }
                     }
                 }
@@ -272,12 +285,21 @@ pub fn lower(
     let resolve = |written: &[u8]| resolve_class(&imports, written);
     let mut pieces = Vec::new();
     let mut calls = Vec::new();
-    for (method, parameters) in methods {
+    let mut answers = Vec::new();
+    for (method, parameters, class) in methods {
         let name_at = method.name.span().start.offset as usize;
-        let (method_pieces, call) =
+        let (method_pieces, returned) =
             method_pieces(method, parameters, source, &resolve, views, every_key).ok_or(name_at)?;
         pieces.extend(method_pieces);
-        calls.push(call);
+        match returned {
+            Returned::View(call) => calls.push(call),
+            Returned::Text(status, headers) => answers.push((
+                class,
+                String::from_utf8_lossy(method.name.value).to_ascii_lowercase(),
+                status,
+                headers,
+            )),
+        }
         // A call of a model's local scope becomes the scope's links (P2R-474).
         let mut found = Vec::new();
         ScopeCalls {
@@ -323,7 +345,12 @@ pub fn lower(
     }
     map.push((php.len(), copied_to, source.len() - copied_to));
     php.push_str(&source[copied_to..]);
-    Ok(Some(Lowered { php, map, calls }))
+    Ok(Some(Lowered {
+        php,
+        map,
+        calls,
+        answers,
+    }))
 }
 
 /// Finds each call `-><name>()` on a chain from `<M>::query()` where `<M>` is a model with
@@ -396,7 +423,7 @@ fn method_pieces(
     resolve: &dyn Fn(&[u8]) -> String,
     views: &[String],
     every_key: &dyn Fn(&str) -> Vec<String>,
-) -> Option<(Vec<Piece>, ViewCall)> {
+) -> Option<(Vec<Piece>, Returned)> {
     let text =
         |span: mago_span::Span| &source[span.start.offset as usize..span.end.offset as usize];
     let public = matches!(
@@ -406,10 +433,15 @@ fn method_pieces(
     if !public || !method.attribute_lists.is_empty() || method.ampersand.is_some() {
         return None;
     }
-    let returns_view = method.return_type_hint.as_ref().is_some_and(|hint| {
-        matches!(&hint.hint, Hint::Identifier(name) if resolve(name.value()) == "illuminate\\contracts\\view\\view")
-    });
-    if !returns_view {
+    let returns = |class: &str| {
+        method.return_type_hint.as_ref().is_some_and(
+            |hint| matches!(&hint.hint, Hint::Identifier(name) if resolve(name.value()) == class),
+        )
+    };
+    let returns_view = returns("illuminate\\contracts\\view\\view");
+    // A text with a literal status and headers (P2R-792).
+    let returns_text = returns("illuminate\\http\\response");
+    if !returns_view && !returns_text {
         return None;
     }
     let mut pieces = Vec::new();
@@ -506,6 +538,24 @@ fn method_pieces(
                 .strip_prefix(b"\\")
                 .is_some_and(|rest| rest.eq_ignore_ascii_case(name))
     };
+    if returns_text {
+        if !global(function.value(), b"response") {
+            return None;
+        }
+        let (status, headers, body) = text_answer(&call.argument_list)?;
+        let span = body.span();
+        pieces.push(Piece {
+            start: value.span().start.offset as usize,
+            end: value.span().end.offset as usize,
+            text: text(span).to_owned(),
+            copied: vec![(
+                0,
+                span.start.offset as usize,
+                (span.end.offset - span.start.offset) as usize,
+            )],
+        });
+        return Some((pieces, Returned::Text(status, headers)));
+    }
     if !global(function.value(), b"view") {
         return None;
     }
@@ -578,7 +628,74 @@ fn method_pieces(
         text: out,
         copied,
     });
-    Some((pieces, (view, keys, span.start.offset as usize)))
+    Some((
+        pieces,
+        Returned::View((view, keys, span.start.offset as usize)),
+    ))
+}
+
+/// The status, headers and text of `response(<text>, <status>, [<headers>])`, the status
+/// and headers positional or named `status` and `headers`: a status of 100 to 599 and a
+/// literal array of string keys and string values that names `Content-Type` (P2R-792).
+#[allow(clippy::type_complexity)]
+fn text_answer<'l, 'a>(
+    list: &'l ArgumentList<'a>,
+) -> Option<(u16, Vec<(String, String)>, &'l Expression<'a>)> {
+    let mut body = None;
+    let mut status = None;
+    let mut headers = None;
+    for (at, argument) in list.arguments.iter().enumerate() {
+        let (name, value) = match argument {
+            Argument::Positional(positional) if positional.ellipsis.is_none() => (
+                match at {
+                    0 => "content",
+                    1 => "status",
+                    2 => "headers",
+                    _ => return None,
+                },
+                positional.value,
+            ),
+            Argument::Named(named) => (
+                match named.name.value {
+                    b"content" => "content",
+                    b"status" => "status",
+                    b"headers" => "headers",
+                    _ => return None,
+                },
+                named.value,
+            ),
+            Argument::Positional(_) => return None,
+        };
+        let slot = match name {
+            "content" => &mut body,
+            "status" => &mut status,
+            _ => &mut headers,
+        };
+        if slot.replace(value).is_some() {
+            return None;
+        }
+    }
+    let status = match status? {
+        Expression::Literal(Literal::Integer(integer)) => integer
+            .value
+            .and_then(|value| u16::try_from(value).ok())
+            .filter(|value| (100..600).contains(value))?,
+        _ => return None,
+    };
+    let Expression::Array(array) = headers? else {
+        return None;
+    };
+    let mut pairs = Vec::new();
+    for element in array.elements.iter() {
+        let ArrayElement::KeyValue(pair) = element else {
+            return None;
+        };
+        pairs.push((literal(pair.key)?, literal(pair.value)?));
+    }
+    let typed = pairs
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+    typed.then_some((status, pairs, body?))
 }
 
 /// The text of a string literal without escapes beyond P2R-49's, or `None`.

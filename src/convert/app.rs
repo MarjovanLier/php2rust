@@ -556,10 +556,18 @@ pub type ControllerRoute = (String, String, Vec<String>);
 /// A named route of `routes/web.php` and the number of its path's parameters (P2R-769).
 pub type RouteName = (String, usize);
 
+/// The literal status and headers of a controller route that answers a text (P2R-792).
+pub type TextRoute<'a> = (u16, &'a [(String, String)]);
+
 /// The action of a controller route: the converted method on a new controller, called
 /// with the request and the path's `parameters` decoded values (P2R-780, P2R-781). A
 /// method that `throws` gives the exception's class and message to the server (P2R-783).
-pub fn controller_action(path: &str, method: &str, parameters: usize, throws: bool) -> String {
+pub fn controller_action(
+    path: &str,
+    method: &str,
+    parameters: usize,
+    (throws, answer): (bool, Option<TextRoute<'_>>),
+) -> String {
     let values: Vec<String> = (0..parameters).map(|at| format!("&values[{at}]")).collect();
     let arguments = ["request".to_owned()]
         .into_iter()
@@ -567,6 +575,23 @@ pub fn controller_action(path: &str, method: &str, parameters: usize, throws: bo
         .collect::<Vec<_>>()
         .join(", ");
     let call = format!("{path}::new().{method}({arguments})");
+    // A text with its literal status and headers (P2R-792).
+    if let Some((status, headers)) = answer {
+        let result = if throws {
+            format!("{call}.map_err(|error| (error.class, error.message))")
+        } else {
+            format!("Ok({call})")
+        };
+        let headers: Vec<String> = headers
+            .iter()
+            .map(|(name, value)| format!("({}, {})", printer::quote(name), printer::quote(value)))
+            .collect();
+        let values = if parameters == 0 { "_" } else { "values" };
+        return format!(
+            "Action::Text(|request, {values}| {result}, {status}, &[{}])",
+            headers.join(", ")
+        );
+    }
     match (throws, parameters) {
         (true, 0) => format!(
             "Action::Thrown(|request, _| {call}.map_err(|error| (error.class, error.message)))"

@@ -52,7 +52,7 @@ impl WhenTest {
             .tests
             .into_iter()
             // A `when` callback holds no test of the current time (P2R-475).
-            .map(|test| test.rendered((row, text, ""), Some(&bound)))
+            .map(|test| test.rendered((row, text, "", &[]), Some(&bound)))
             .reduce(|earlier, test| RExpr::Binary(Box::new(earlier), BinOp::And, Box::new(test)))
             .unwrap_or(RExpr::Bool(true));
         let body = match falsy(&self.inner, &bound) {

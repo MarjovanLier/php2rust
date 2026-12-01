@@ -2079,7 +2079,7 @@ fn a_resource_outside_its_form_stops() {
     let path = "demo/app/Http/Controllers/ProjectController.php";
     let controller = fs::read_to_string(dir.join(path))
         .expect("the controller")
-        .replace("orderBy('id')", "orderBy('name')")
+        .replace("orderBy('id')", "orderBy('missing')")
         .replace(
             "return (new ProjectResource($project))->response()->setStatusCode(201);",
             "return new ProjectResource($project);",
@@ -2094,7 +2094,7 @@ fn a_resource_outside_its_form_stops() {
     assert_eq!(run.status.code(), Some(1), "{stderr}");
     let expected = [
         format!(
-            "{path}:{}: orderBy converts only of the column id (P2R-719)",
+            "{path}:{}: orderBy and orderByDesc convert only of a field of the struct, before get() (P2R-719, P2R-793)",
             at(&controller, "Project::query()->orderBy")
         ),
         format!(

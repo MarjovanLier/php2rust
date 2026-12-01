@@ -1003,6 +1003,14 @@ fn problem_at(shown: String, source: &str, at: usize, message: &str) -> String {
 /// Lowers each controller method that a web route names, in its file, as a view is lowered
 /// (P2R-781), and gives each view every key its calls pass. A call that leaves a key unset
 /// passes null, which the view may read only under `isset`; a closure route's
+/// What `lower_controllers` gives: each view's keys, the problems, and the routed methods
+/// that answer a text (P2R-782, P2R-792).
+type Lowerings = (
+    Vec<(String, Vec<String>)>,
+    String,
+    Vec<convert::controller_lower::TextAnswer>,
+);
+
 /// `view('<name>')` passes no data, so its view takes none (P2R-782). `view_source` gives a
 /// view's shown path and source by its name.
 fn lower_controllers(
@@ -1012,11 +1020,12 @@ fn lower_controllers(
     routes: &str,
     view_source: &dyn Fn(&str) -> Option<(String, String)>,
     builder: &[String],
-) -> (Vec<(String, Vec<String>)>, String) {
+) -> Lowerings {
     let mut data: Vec<(String, Vec<String>)> = Vec::new();
     let mut problems = String::new();
+    let mut answers = Vec::new();
     if controllers.is_empty() {
-        return (data, problems);
+        return (data, problems, answers);
     }
     // The first pass reads each call's keys; a view's keys are all its calls pass, in the
     // order first passed.
@@ -1106,6 +1115,7 @@ fn lower_controllers(
         {
             input.view = Some((input.source.clone(), lowered.map));
             input.source = lowered.php.into_bytes();
+            answers.extend(lowered.answers);
         }
     }
     problems = problems
@@ -1119,7 +1129,7 @@ fn lower_controllers(
         .iter()
         .map(|line| format!("{line}\n"))
         .collect();
-    (data, problems)
+    (data, problems, answers)
 }
 
 /// The offset of the first read of `$key` in a view's source that is not inside
@@ -1360,7 +1370,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         let source = fs::read_to_string(app.input.join(&path)).ok()?;
         Some((below(&path), source))
     };
-    let (data, lines) = lower_controllers(
+    let (data, lines, answers) = lower_controllers(
         &mut inputs,
         &controllers,
         &site_views,
@@ -1488,13 +1498,18 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                         rest.find('{').map(|end| rest[..end].contains("-> Result<"))
                     })
                     .unwrap_or(false);
+                // A method that answers a text with a literal status and headers (P2R-792).
+                let answer = answers
+                    .iter()
+                    .find(|(other, name, _, _)| other == class && name.eq_ignore_ascii_case(method))
+                    .map(|(_, _, status, headers)| (*status, headers.as_slice()));
                 routes = routes.replace(
                     &convert::app::controller_mark(n),
                     &convert::app::controller_action(
                         &format!("{module}::{struct_name}"),
                         &rust_method,
                         parameters.len(),
-                        throws,
+                        (throws, answer),
                     ),
                 );
             }

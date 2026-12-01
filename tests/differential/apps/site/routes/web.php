@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\PageController;
+use App\Http\Controllers\SitemapController;
 use Illuminate\Support\Facades\Route;
 
 // Old addresses of the journal, which moved.
@@ -28,6 +29,7 @@ Route::get('/prices', [PageController::class, 'prices'])->name('prices');
 Route::get('/noted', [PageController::class, 'noted'])->name('noted');
 Route::get('/pages/{slug}', [PageController::class, 'show'])->name('pages.show');
 Route::get('/written/{slug}', [PageController::class, 'written'])->name('pages.written');
+Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap');
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');
 Route::get('/feed', static fn() => response('', 410));

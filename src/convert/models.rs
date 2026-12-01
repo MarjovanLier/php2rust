@@ -180,13 +180,19 @@ impl Converter<'_> {
         let sqlite = model.and_then(|model| {
             let fields = model.fields.as_ref().ok()?;
             let rules = model.store.as_ref().ok()?;
-            Some((rules.table.as_str(), fields.as_slice()))
+            Some((rules.table.as_str(), fields.as_slice(), rules.soft_deletes))
         });
         match (sqlite, uses) {
             // Every model of an app can be bound by a route (P2R-714).
-            (Some((table, fields)), uses) if self.app => {
+            (Some((table, fields, soft_deletes)), uses) if self.app => {
                 let uses = uses.cloned().unwrap_or_default();
-                lines.extend(app_store_lines(name, php_name, table, fields, &uses));
+                lines.extend(app_store_lines(
+                    name,
+                    php_name,
+                    (table, soft_deletes),
+                    fields,
+                    &uses,
+                ));
             }
             (_, Some(uses)) => lines.extend(store_lines(name, php_name, uses)),
             (_, None) => {}
@@ -242,19 +248,34 @@ impl Converter<'_> {
         };
         let (index, op, arguments, wheres) = self.store_form(call)?;
         // `orderBy('id')` before `get()` sorts the rows by their unique id (P2R-719).
+        // and `orderBy('<c>', ..)` or `orderByDesc('<c>')` by a field, stably, as SQLite
+        // keeps ties in creation order (P2R-793).
+        const ORDER: &str = "orderBy and orderByDesc convert only of a field of the struct, before get() (P2R-719, P2R-793)";
         let order = match self.store_order(call) {
             Ok(order) => order,
             Err(at) => {
-                self.refuse(&at, "orderBy converts only of the column id (P2R-719)");
+                self.refuse(&at, ORDER);
                 self.record_refused(node);
                 return Some(None);
             }
         };
-        if order.is_some() && op != StoreOp::Get {
-            self.refuse(node, "orderBy converts only of the column id (P2R-719)");
-            self.record_refused(node);
-            return Some(None);
-        }
+        let field = order.as_ref().map(|(column, descending)| {
+            let field = self.classes[index]
+                .fields
+                .iter()
+                .find(|field| field.php_name == column.as_bytes())
+                .map(|field| field.rust_name.clone());
+            (field, *descending)
+        });
+        let order = match field {
+            None => None,
+            Some((Some(field), descending)) if op == StoreOp::Get => Some((field, descending)),
+            Some(_) => {
+                self.refuse(node, ORDER);
+                self.record_refused(node);
+                return Some(None);
+            }
+        };
         let key = &self.classes[index].key;
         let model = self.models.iter().find(|model| &model.key == key)?;
         let store = model.store.clone();
@@ -329,14 +350,14 @@ impl Converter<'_> {
             },
         };
         let converted = match (converted, order) {
-            (Some((rows, ty)), Some(descending)) => {
-                let key = if descending {
-                    "|row| ::std::cmp::Reverse(row.id)"
+            (Some((rows, ty)), Some((field, descending))) => {
+                let compare = if descending {
+                    format!("|a, b| b.{field}.cmp(&a.{field})")
                 } else {
-                    "|row| row.id"
+                    format!("|a, b| a.{field}.cmp(&b.{field})")
                 };
                 let rows = printer::expr(&rows, false);
-                let sorted = format!("{{ let mut rows = {rows}; rows.sort_by_key({key}); rows }}");
+                let sorted = format!("{{ let mut rows = {rows}; rows.sort_by({compare}); rows }}");
                 Some((RExpr::Raw(sorted), ty))
             }
             (converted, _) => converted,
@@ -359,16 +380,23 @@ impl Converter<'_> {
     /// The `orderBy` of a store chain: `Some(true)` for `desc`; `Err` at an `orderBy` of
     /// another form than `orderBy('id')` or `orderBy('id', 'asc'|'desc')`, or a second one
     /// (P2R-719).
-    fn store_order<'n>(&self, call: &'n Call<'_>) -> Result<Option<bool>, &'n MethodCall<'n>> {
+    fn store_order<'n>(
+        &self,
+        call: &'n Call<'_>,
+    ) -> Result<Option<(String, bool)>, &'n MethodCall<'n>> {
         let Call::Method(call) = call else {
             return Ok(None);
         };
         let mut object = call.object;
         let mut order = None;
         while let Expression::Call(Call::Method(inner)) = object {
-            let is_order = matches!(&inner.method, ClassLikeMemberSelector::Identifier(method)
-                if method.value.eq_ignore_ascii_case(b"orderBy"));
-            if is_order {
+            let named = |name: &[u8]| {
+                matches!(&inner.method, ClassLikeMemberSelector::Identifier(method)
+                    if method.value.eq_ignore_ascii_case(name))
+            };
+            // `orderByDesc('<c>')` is `orderBy('<c>', 'desc')` (P2R-793).
+            let (is_order, desc) = (named(b"orderBy"), named(b"orderByDesc"));
+            if is_order || desc {
                 let arguments: Vec<Option<String>> = inner
                     .argument_list
                     .arguments
@@ -378,12 +406,12 @@ impl Converter<'_> {
                         _ => None,
                     })
                     .collect();
-                let descending = match arguments.as_slice() {
-                    [Some(column)] if column == "id" => false,
-                    [Some(column), Some(direction)] if column == "id" => {
+                let found = match arguments.as_slice() {
+                    [Some(column)] => (column.clone(), desc),
+                    [Some(column), Some(direction)] if is_order => {
                         match direction.to_ascii_lowercase().as_str() {
-                            "asc" => false,
-                            "desc" => true,
+                            "asc" => (column.clone(), false),
+                            "desc" => (column.clone(), true),
                             _ => return Err(inner),
                         }
                     }
@@ -392,7 +420,7 @@ impl Converter<'_> {
                 if order.is_some() {
                     return Err(inner);
                 }
-                order = Some(descending);
+                order = Some(found);
             }
             object = inner.object;
         }
@@ -449,6 +477,11 @@ impl Converter<'_> {
                         });
                         object = inner.object;
                     }
+                    // P2R-795.
+                    Expression::Call(Call::Method(inner)) if named(&inner.method, b"whereHas") => {
+                        wheres.push(Link::Has(&inner.argument_list));
+                        object = inner.object;
+                    }
                     // P2R-475.
                     Expression::Call(Call::Method(inner))
                         if named(&inner.method, b"whereNull")
@@ -458,8 +491,11 @@ impl Converter<'_> {
                         wheres.push(Link::Null(&inner.argument_list, set));
                         object = inner.object;
                     }
-                    // `store_order` reads it (P2R-719).
-                    Expression::Call(Call::Method(inner)) if named(&inner.method, b"orderBy") => {
+                    // `store_order` reads it (P2R-719, P2R-793).
+                    Expression::Call(Call::Method(inner))
+                        if named(&inner.method, b"orderBy")
+                            || named(&inner.method, b"orderByDesc") =>
+                    {
                         object = inner.object;
                     }
                     Expression::Call(Call::StaticMethod(inner))
@@ -926,10 +962,20 @@ impl Converter<'_> {
         let fields = self.classes[index].fields.clone();
         let mut tests: Vec<Condition> = Vec::new();
         let mut reads_now = false;
+        // The SQL of each `whereHas` link's ids, read before the closure (P2R-795).
+        let mut has: Vec<String> = Vec::new();
         for link in wheres {
             tests.push(match link {
                 Link::Null(list, set) => {
                     Condition::Test(self.null_link(node, list, *set, &fields)?)
+                }
+                Link::Has(list) => {
+                    has.push(self.has_link(node, list, index)?);
+                    Condition::Test(StoreTest {
+                        field: "id".to_owned(),
+                        kind: TestKind::Within(has.len() - 1),
+                        value: TestValue::Expr(RExpr::None),
+                    })
                 }
                 Link::Where(list) if list.arguments.len() == 3 => {
                     reads_now = true;
@@ -971,10 +1017,17 @@ impl Converter<'_> {
         let row = fresh("row", &[]);
         let text = fresh("text", &[row.as_str()]);
         let now = fresh("now", &[row.as_str(), text.as_str()]);
+        let mut sets: Vec<String> = Vec::new();
+        for _ in &has {
+            let mut taken = vec![row.as_str(), text.as_str(), now.as_str()];
+            taken.extend(sets.iter().map(String::as_str));
+            let set = fresh("ids", &taken);
+            sets.push(set);
+        }
         let condition = tests
             .into_iter()
             .map(|test| match test {
-                Condition::Test(test) => test.rendered((&row, &text, &now), None),
+                Condition::Test(test) => test.rendered((&row, &text, &now, &sets), None),
                 Condition::When(when) => {
                     let binding = fresh(&when.base, &[row.as_str(), text.as_str()]);
                     when.rendered(&row, &text, &binding)
@@ -989,17 +1042,86 @@ impl Converter<'_> {
                 Box::new(condition),
             )],
         );
-        if !reads_now {
+        if !reads_now && has.is_empty() {
             return Some((call, ty));
         }
+        let mut bindings = Vec::new();
         // Laravel binds `now()` once per query, written in the grammar's date format.
-        let time = self.current_time(RExpr::Str("Y-m-d H:i:s".to_owned()));
+        if reads_now {
+            let time = self.current_time(RExpr::Str("Y-m-d H:i:s".to_owned()));
+            bindings.push(format!("let {now} = {};", printer::expr(&time, false)));
+        }
+        // Each `whereHas` link's ids, from the rows its `exists` matches (P2R-795).
+        for (set, sql) in sets.iter().zip(&has) {
+            bindings.push(format!(
+                "let {set}: Vec<i64> = crate::php2rust::database::rows_with({}, [], |row| row.get(0));",
+                printer::quote(sql)
+            ));
+        }
         let block = format!(
-            "{{ let {now} = {}; {} }}",
-            printer::expr(&time, false),
+            "{{ {} {} }}",
+            bindings.join(" "),
             printer::expr(&call, false)
         );
         Some((RExpr::Raw(block), ty))
+    }
+
+    /// The SQL of the ids that `whereHas('<relation>')` of a relation of P2R-786 matches:
+    /// each id of the model's table that the pivot pairs with a row of the related table
+    /// that Laravel's query reads (P2R-795).
+    fn has_link(
+        &mut self,
+        node: &Expression<'_>,
+        list: &ArgumentList<'_>,
+        index: usize,
+    ) -> Option<String> {
+        const FORM: &str = "whereHas converts only of a string literal that names a belongsToMany relation of P2R-786, in an app (P2R-795)";
+        let relation = match list.arguments.as_slice() {
+            [Argument::Positional(argument)] if argument.ellipsis.is_none() => {
+                string_literal(argument.value)
+            }
+            _ => None,
+        };
+        let key = self.classes[index].key.clone();
+        let found = relation.and_then(|relation| {
+            let model = self.models.iter().find(|model| model.key == key)?;
+            let lower = relation.to_ascii_lowercase().into_bytes();
+            let attached = model.belongs_to_many.get(&lower)?;
+            if !self.app || !matches!(model.relations.get(&lower), Some(Ok(()))) {
+                return None;
+            }
+            let related = self
+                .models
+                .iter()
+                .find(|other| other.key == attached.related && other.fields.is_ok())?;
+            let store = related.store.as_ref().ok()?;
+            Some((
+                foreign_key(&model.name),
+                foreign_key(&related.name),
+                store.table.clone(),
+                store.soft_deletes,
+            ))
+        });
+        let Some((parent_key, child_key, table, soft_deletes)) = found else {
+            self.refuse(node, FORM);
+            return None;
+        };
+        let mut segments = [
+            parent_key.trim_end_matches("_id").to_owned(),
+            child_key.trim_end_matches("_id").to_owned(),
+        ];
+        segments.sort();
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let (table, pivot) = (quoted(&table), quoted(&segments.join("_")));
+        let mut sql = format!(
+            "select {pivot}.{} from {table} inner join {pivot} on {table}.\"id\" = {pivot}.{}",
+            quoted(&parent_key),
+            quoted(&child_key)
+        );
+        if soft_deletes {
+            sql.push_str(&format!(" where {table}.\"deleted_at\" is null"));
+        }
+        Some(sql)
     }
 
     /// The test of `whereNull('<c>')` (`set` false) or `whereNotNull('<c>')` (`set` true) on a
@@ -1258,6 +1380,8 @@ pub(super) enum Link<'n, 'a> {
     When(&'n ArgumentList<'a>),
     /// `whereNull` (false) or `whereNotNull` (true) of P2R-475.
     Null(&'n ArgumentList<'a>, bool),
+    /// `whereHas('<relation>')` of P2R-795.
+    Has(&'n ArgumentList<'a>),
 }
 
 /// One condition of the store closure (P2R-413, P2R-452).
@@ -1284,6 +1408,9 @@ enum TestKind {
     /// The stored text of a date against the current time, with the field's nullability
     /// (P2R-475).
     Compared(BinOp, bool),
+    /// The row's id among the ids that the query read before the closure, by its number
+    /// (P2R-795).
+    Within(usize),
     Eq,
     /// A value for a nullable field that is not text.
     SomeEq,
@@ -1309,7 +1436,7 @@ impl StoreTest {
     /// condition.
     pub(super) fn rendered(
         self,
-        (row, text, now): (&str, &str, &str),
+        (row, text, now, sets): (&str, &str, &str, &[String]),
         bound: Option<&RExpr>,
     ) -> RExpr {
         let read = RExpr::Field(Box::new(RExpr::Var(row.to_owned())), self.field);
@@ -1326,6 +1453,11 @@ impl StoreTest {
         match self.kind {
             TestKind::IsNone => RExpr::MethodCall(Box::new(read), "is_none".to_owned(), Vec::new()),
             TestKind::IsSome => RExpr::MethodCall(Box::new(read), "is_some".to_owned(), Vec::new()),
+            TestKind::Within(at) => RExpr::MethodCall(
+                Box::new(RExpr::Var(sets[at].clone())),
+                "contains".to_owned(),
+                vec![RExpr::Ref(Box::new(read))],
+            ),
             // SQL's comparison with NULL is not true, so a null date passes no test.
             TestKind::Compared(op, true) => {
                 let read = RExpr::MethodCall(Box::new(read), "as_deref".to_owned(), Vec::new());
@@ -1631,7 +1763,7 @@ fn store_lines(name: &str, php_name: &str, uses: &BTreeSet<StoreOp>) -> Vec<Stri
 fn app_store_lines(
     name: &str,
     php_name: &str,
-    table: &str,
+    (table, soft_deletes): (&str, bool),
     fields: &[Field],
     uses: &BTreeSet<StoreOp>,
 ) -> Vec<String> {
@@ -1703,7 +1835,17 @@ fn app_store_lines(
             format!("    fn store_rows() -> crate::php2rust::database::Rows<{name}> {{"),
             format!(
                 "        crate::php2rust::database::rows({}, |row| Ok({name} {{ {} }}))",
-                printer::quote(&format!("select * from {}", quoted(table))),
+                // Laravel's queries of a SoftDeletes model skip a row whose deleted_at is
+                // set, which another process, such as the admin, writes (P2R-794).
+                printer::quote(&if soft_deletes {
+                    format!(
+                        "select * from {} where {}.\"deleted_at\" is null",
+                        quoted(table),
+                        quoted(table)
+                    )
+                } else {
+                    format!("select * from {}", quoted(table))
+                }),
                 reads.join(", ")
             ),
             "    }".to_owned(),

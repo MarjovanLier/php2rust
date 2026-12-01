@@ -260,6 +260,12 @@ pub enum Action {
     /// A controller's page that may throw, with the class and message of what it threw
     /// (P2R-783).
     Thrown(fn(&http::Request, &[String]) -> Result<String, (&'static str, String)>),
+    /// A controller's text with its literal status and headers (P2R-792).
+    Text(
+        fn(&http::Request, &[String]) -> Result<String, (&'static str, String)>,
+        u16,
+        &'static [(&'static str, &'static str)],
+    ),
 }
 
 /// `e($value)` of a string: `htmlspecialchars` with `ENT_QUOTES` and `ENT_SUBSTITUTE`, which
@@ -1618,7 +1624,7 @@ fn web(
             Action::Redirect(to) => redirect(to),
             // A view's page, which reads the request through the trusted proxies (P2R-761).
             // A controller's page gets the path's parameters too (P2R-780).
-            Action::View(_) | Action::Page(_) | Action::Thrown(_) => {
+            Action::View(_) | Action::Page(_) | Action::Thrown(_) | Action::Text(..) => {
                 let mut request = request.clone().with_headers(headers, routes::TRUSTED);
                 request.token.clone_from(&token);
                 session.lend_to(&mut request);
@@ -1626,18 +1632,34 @@ fn web(
                     match route.action {
                         Action::View(view) => Ok(view(&request)),
                         Action::Page(page) => Ok(page(&request, values)),
-                        Action::Thrown(page) => page(&request, values),
+                        Action::Thrown(page) | Action::Text(page, ..) => page(&request, values),
                         _ => Ok(String::new()),
                     }
                 }));
                 match page {
-                    Ok(Ok(body)) => Response {
-                        status: 200,
-                        headers: vec![
-                            ("Cache-Control", b"no-cache, private".to_vec()),
-                            ("Content-Type", b"text/html; charset=utf-8".to_vec()),
-                        ],
-                        body,
+                    Ok(Ok(body)) => match route.action {
+                        // The text's own status and headers, then Laravel's `Cache-Control`
+                        // (P2R-792).
+                        Action::Text(_, status, given) => {
+                            let mut headers: Vec<(&'static str, Vec<u8>)> = given
+                                .iter()
+                                .map(|(name, value)| (*name, value.as_bytes().to_vec()))
+                                .collect();
+                            headers.push(("Cache-Control", b"no-cache, private".to_vec()));
+                            Response {
+                                status,
+                                headers,
+                                body,
+                            }
+                        }
+                        _ => Response {
+                            status: 200,
+                            headers: vec![
+                                ("Cache-Control", b"no-cache, private".to_vec()),
+                                ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                            ],
+                            body,
+                        },
                     },
                     // Laravel turns a missing model into its 404 inside the web group, so
                     // the session's cookies follow (P2R-783).

@@ -6996,11 +6996,12 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   named route MUST convert to the request's root as Laravel's
   `UrlGenerator` writes it, the scheme and host through the trusted
   proxies of P2R-732 (without the default port) and the forwarded prefix,
-  followed by the route's path (nothing for `/`); `e(<string>)` MUST
+  followed by the route's path (nothing for `/`), the whole URL encoded
+  as P2R-769 encodes it; `e(<string>)` MUST
   convert to `htmlspecialchars` with `ENT_QUOTES`, which encodes `&` again.
-  `e()` of another type and `route()` of anything but a string literal
-  MUST stop with `a view converts e() only of a string and route() only
-  of a route's name (P2R-761)`.
+  `e()` of another type MUST stop with `a view converts e() only of a
+  string and route() only of a route's name (P2R-761)`; `route()` stops
+  by P2R-769.
 - **P2R-762** A component's prop MUST take the type that Mago gives its
   arguments at every call in the site's views, joined with its default's
   type: the conversion lowers the views once to learn those types, and
@@ -7077,6 +7078,27 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   as a path (measured on PHP 8.3 and 8.6: `asset('images/' . $file)` and
   `url('pages/' . $file . '/')`). Any other `asset()` MUST stop with
   `asset() converts only as asset('<path>') of a literal path (P2R-768)`.
+- **P2R-769** `route('<name>')` MUST name a named route without
+  parameters, and `route('<name>', <value>)`, with one positional string
+  value, a named route with one parameter; in a view or outside one as
+  P2R-767 reads the request. Any other name, count or value MUST stop
+  with `route() converts only as route('<name>') of a route without
+  parameters or route('<name>', <string>) of a route with one (P2R-769)`,
+  because Laravel throws `RouteNotFoundException` for a name it does not
+  know. The URL is Laravel's `RouteUrlGenerator::to()`, read from
+  Laravel 13.44.1: the value with `%`, `?` and `#` written as `%25`,
+  `%3F` and `%23` takes the parameter's place, the path is trimmed of
+  `/`, the root, `/` and the path are joined and trimmed of `/`, and the
+  whole URL is `rawurlencode`d with `/ @ : ; , = + ! * | ? & # %` written
+  back. Measured on the demo site on PHP 8.3 and 8.6 on 1 Dec 2026:
+  `a b/c?d#e%f+g&h@i:j;k,l=m!n*o|p~q` gives
+  `a%20b/c%3Fd%23e%25f+g&h@i:j;k,l=m!n*o|p~q`, `a/` gives `a`, `/a`
+  gives `/a` after the path's `/`, and an empty value throws
+  `UrlGenerationException`, which the converted server answers as any
+  uncaught error (P2R-722). Laravel then looks for a parameter left
+  unfilled with `/{(.*?)}/` in the joined URL, so a value that puts a
+  `{` and a later `}` on one line throws the same way. A test compares
+  300 seeded values against Laravel's `route()`.
 
 ## 77. The files of a site that change no answer (ADR 0018, decision 11)
 
@@ -7182,8 +7204,8 @@ view's variables; a null model takes the view's `@else`.
   of the decoded path as P2R-722 matches, whose decoded text the method
   gets (measured on the demo site on PHP 8.3 and 8.6: `%2D` gives `-`,
   and `%2F` makes the path match no route, so it answers 404). A named
-  route with a parameter is left out of the names that `route()` reads
-  (P2R-761), so `route()` of its name stops. Any other array stops by
+  route with a parameter is read by `route()` with one value (P2R-769).
+  Any other array stops by
   P2R-721. Once the app converts,
   a class whose struct not exactly one module declares MUST stop with
   `<routes/web.php>:1:1: the class <class> of a route converts to no one

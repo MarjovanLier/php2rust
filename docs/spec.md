@@ -7566,6 +7566,15 @@ list of entries, writes them as XML text and answers it with
   on the Unix systems that php2rust's output runs on (measured on PHP
   8.3 to 8.6 on 1 Dec 2026). A file of the input that declares a
   constant `PHP_EOL` in its namespace stops by P2R-07.
+- **P2R-791** In a site, `now()` without arguments, Laravel's helper,
+  MUST convert to the current time in UTC as a `PhpDateTime` (P2R-330),
+  which `createFromFormat()` gives for an empty format and an empty
+  text, as `date()` reads it in P2R-754, because the site serves
+  `app.timezone` `UTC` only (P2R-752); the date's methods are those of
+  P2R-405. `now()` with an argument (a time zone) stops with `now()
+  converts only without arguments in a site (P2R-791)`. Measured through
+  the demo site's bootstrap on PHP 8.3 and 8.6 on 1 Dec 2026:
+  `now()->toW3cString()` writes the current UTC time with `+00:00`.
 
 ## Spec checklist
 

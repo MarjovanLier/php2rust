@@ -7050,13 +7050,22 @@ view's variables; a null model takes the view's `@else`.
   [<class>::class, '<method>'])`, also with `->name('<name>')` and inside
   the group of P2R-770, where `<class>` resolves through the `use`
   statements to a class of `app/`, MUST read as a route of P2R-721 whose
-  action is that method, run through the `web` group; such a path holds
-  no parameter. Any other array stops by P2R-721. Once the app converts,
+  action is that method, run through the `web` group. Its path may hold
+  parameters `{<name>}`, none of them optional, each matching one segment
+  of the decoded path as P2R-722 matches, whose decoded text the method
+  gets (measured on the demo site on PHP 8.3 and 8.6: `%2D` gives `-`,
+  and `%2F` makes the path match no route, so it answers 404). A named
+  route with a parameter is left out of the names that `route()` reads
+  (P2R-761), so `route()` of its name stops. Any other array stops by
+  P2R-721. Once the app converts,
   a class whose struct not exactly one module declares MUST stop with
   `<routes/web.php>:1:1: the class <class> of a route converts to no one
   struct (P2R-780)`.
 - **P2R-781** Such a method MUST be public, not static, without
-  attributes, `&` or parameters other than one `Request $request`, with
+  attributes or `&`, with an optional first parameter `Request $request`
+  and then one parameter `string $<name>` for each path parameter, in the
+  path's order and with its name, none of them with a default, `&`, `...`
+  or attributes, with
   the return type `Illuminate\Contracts\View\View`, and its body's last
   statement MUST be its only `return`: `return view('<name>', <data>);`,
   where `<name>` is a literal of a site's own view and `<data>` is

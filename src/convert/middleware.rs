@@ -19,6 +19,8 @@ pub(super) const NEXT: &str = "$next converts only as $next($request) (P2R-733)"
 const VIEW: &str =
     "a view converts e() only of a string and route() only of a route's name (P2R-761)";
 const VITE: &str = "@vite converts only with a string literal or a list of them (P2R-765)";
+const URL: &str =
+    "url() converts only as url('<path>') of a literal path or url()->current() (P2R-767)";
 const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
 
@@ -281,6 +283,37 @@ impl Converter<'_> {
         Some(Some((RExpr::Raw(text), Some(RustType::Response))))
     }
 
+    /// `url()->current()` in a lowered Blade view: the request's URL without its query
+    /// (P2R-767); `None` for another call.
+    pub(super) fn current_url(
+        &mut self,
+        call: &MethodCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        let Expression::Call(Call::Function(inner)) = unparenthesized(call.object) else {
+            return None;
+        };
+        let Expression::Identifier(name) = unparenthesized(inner.function) else {
+            return None;
+        };
+        let current = matches!(&call.method, ClassLikeMemberSelector::Identifier(method)
+            if method.value.eq_ignore_ascii_case(b"current"));
+        if !self.site
+            || self.identifier_key(name) != b"bladeviews\\url"
+            || !inner.argument_list.arguments.is_empty()
+            || !call.argument_list.arguments.is_empty()
+        {
+            return None;
+        }
+        if !current {
+            self.refuse_expression(node, URL);
+            return Some(None);
+        }
+        self.read_named(b"request", node.span());
+        let text = "crate::php2rust::web::current_url(request)".to_owned();
+        Some(Some((RExpr::Raw(text), Some(RustType::String))))
+    }
+
     /// `e(<string>)` and `route('<name>')` in a lowered Blade view, the functions of the
     /// namespace `BladeViews` (P2R-761); `None` for a call of another function.
     pub(super) fn view_call(
@@ -301,6 +334,7 @@ impl Converter<'_> {
             b"bladeviews\\error_has" => "error_has",
             b"bladeviews\\error_first" => "error_first",
             b"bladeviews\\vite" => "vite",
+            b"bladeviews\\url" => "url",
             _ => return None,
         };
         if !self.site || self.functions.contains_key(&key) {
@@ -314,6 +348,31 @@ impl Converter<'_> {
             }
             self.read_named(b"request", node.span());
             let text = "crate::php2rust::web::csrf_token(request)".to_owned();
+            return Some(Some((RExpr::Raw(text), Some(RustType::String))));
+        }
+        // `url('<path>')` of a path, not a URL of its own, which Laravel returns as it is
+        // (P2R-767).
+        if helper == "url" {
+            let path = match positional(&call.argument_list).unwrap_or_default()[..] {
+                [argument] => match unparenthesized(argument) {
+                    Expression::Literal(Literal::String(text)) => {
+                        text.value.and_then(|text| std::str::from_utf8(text).ok())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(path) = path.filter(|path| {
+                !path.contains(':') && !path.starts_with('#') && !path.starts_with("//")
+            }) else {
+                self.refuse_expression(node, URL);
+                return Some(None);
+            };
+            self.read_named(b"request", node.span());
+            let text = format!(
+                "crate::php2rust::web::url(request, {})",
+                printer::quote(path)
+            );
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
         let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {

@@ -377,6 +377,38 @@ fn controller_site(test: &str, web: &'static str, class: &'static str) -> Option
     })
 }
 
+/// P2R-767: `url()` converts only of a literal path or as `url()->current()`.
+#[test]
+fn a_url_outside_its_forms_stops() {
+    let view = "<p>{{ url('https://example.test') }}</p>\n<p>{{ url()->previous() }}</p>\n";
+    let Some(dir) = site("url-forms", |root| {
+        // Laravel's own helpers type `url()`, so the demo site's whole vendor/ is read.
+        let demo =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+        fs::remove_dir_all(root.join("vendor")).expect("remove");
+        std::os::unix::fs::symlink(demo, root.join("vendor")).expect("link");
+        let file = root.join("resources/views/pages/links.blade.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, view).expect("write");
+        fs::write(
+            root.join("routes/web.php"),
+            "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/links', static fn() => view('pages.links'));\n",
+        )
+        .expect("write");
+    }) else {
+        return;
+    };
+    let message =
+        "url() converts only as url('<path>') of a literal path or url()->current() (P2R-767)";
+    stops_first(
+        &dir,
+        &format!(
+            "app/resources/views/pages/links.blade.php:1:7: {message}\napp/resources/views/pages/links.blade.php:2:7: {message}\n"
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-781: a controller method outside the form stops at its name.
 #[test]
 fn a_controller_page_outside_the_form_stops() {

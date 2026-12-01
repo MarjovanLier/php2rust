@@ -409,6 +409,31 @@ pub fn route(request: &http::Request, name: &str) -> String {
     format!("{}{}{path}", origin.scheme_and_host(), origin.prefix)
 }
 
+/// `url('<path>')`: the request's root through the trusted proxies, with the path trimmed of
+/// `/` after one `/`, or the root alone for an empty path; nothing is encoded (P2R-767).
+pub fn url(request: &http::Request, path: &str) -> String {
+    let lookup = |key: &str| header_of(request, key);
+    let origin = Origin::of(&lookup, "", request.trusted);
+    let trimmed = path.trim_matches('/');
+    let tail = if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("/{trimmed}")
+    };
+    format!("{}{}{tail}", origin.scheme_and_host(), origin.prefix)
+}
+
+/// `url()->current()`: Laravel's `Request::url()`, the request's root and its path as sent,
+/// without the query and without trailing `/` (P2R-767).
+pub fn current_url(request: &http::Request) -> String {
+    let lookup = |key: &str| header_of(request, key);
+    let origin = Origin::of(&lookup, "", request.trusted);
+    let path = http::path_info(&request.target);
+    format!("{}{}{path}", origin.scheme_and_host(), origin.prefix)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
 /// A route: the methods it serves, the pattern Laravel compiles from its path, and what it
 /// answers.
 pub struct Route {

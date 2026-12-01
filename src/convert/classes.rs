@@ -2731,6 +2731,9 @@ impl Converter<'_> {
         if let Some(converted) = self.caught_call(call, node) {
             return converted;
         }
+        if let Some(converted) = self.current_url(call, node) {
+            return converted;
+        }
         if let Some(converted) = self.store_call(node) {
             return converted.map(|(call, ty)| (call, Some(ty)));
         }

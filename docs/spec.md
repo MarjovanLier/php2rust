@@ -2826,6 +2826,12 @@ key order, which Mago does not keep (P2R-200).
   inside `?:`) converts by P2R-251 only. A reference assignment
   (`$r = &$v`), which would change `$v` through another name, stops the
   conversion (P2R-07).
+- **P2R-255** `empty(<value>)` of a value of type `list<T>` MUST convert
+  to `<value>.is_empty()`, which is PHP's `empty()` of an array: true for
+  `[]` only. `empty()` of any other type stops with `empty() converts
+  only of a list (P2R-255)`, because `empty()` of a string, an int or
+  null reads PHP's truthiness. A site's seo component tests `!empty($breadcrumbs)` of a
+  list prop.
 
 ## 27. Regular expressions without the u flag (milestone 2, slice 17)
 

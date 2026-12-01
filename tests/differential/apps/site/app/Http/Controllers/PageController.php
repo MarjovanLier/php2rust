@@ -19,6 +19,14 @@ final class PageController extends Controller
         return view('pages.page', compact('page'));
     }
 
+    public function noted(): View
+    {
+        $page = Page::findBySlug('opening-hours');
+        $note = 'Closed on public holidays.';
+
+        return view('pages.page', compact('page', 'note'));
+    }
+
     public function prices(): View
     {
         $page = Page::findBySlug('prices');

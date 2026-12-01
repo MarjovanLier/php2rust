@@ -21,6 +21,7 @@ Route::get('/about', static fn() => view('pages.about'))->name('about');
 // Pages an editor writes, read through a controller.
 Route::get('/hours', [PageController::class, 'hours'])->name('hours');
 Route::get('/prices', [PageController::class, 'prices'])->name('prices');
+Route::get('/noted', [PageController::class, 'noted'])->name('noted');
 
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');

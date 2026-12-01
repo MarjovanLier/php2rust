@@ -38,6 +38,17 @@ function either(?Note $a, ?Note $b): string
     return ($a || !$b) ? 'some' : 'none';
 }
 
+// isset() of a variable that is always set, maybe to null, is a null check.
+function noted(?string $text): string
+{
+    if (isset($text)) {
+        return $text;
+    }
+
+    return isset($text) ? 'set' : 'none';
+}
+
 echo show(new Note('a', 'x')), ' ', show(new Note(null, 'y')), ' ', show(null), "\n";
+echo noted('a'), ' ', noted(null), "\n";
 echo either(null, null), ' ', either(null, new Note('c', 'd')), ' ', either(new Note('e', 'f'), null), "\n";
 echo first(null), ' ', first(new Note('b', 'z')), ' ', first(new Note(null, 'z')), "\n";

@@ -270,6 +270,20 @@ impl Converter<'_> {
         isset: &IssetConstruct<'_>,
         node: &Expression<'_>,
     ) -> Option<(RExpr, RustType)> {
+        // `isset($v)` of a variable that is set, maybe to null, is `$v !== null` (P2R-104).
+        if let [value] = isset.values.iter().collect::<Vec<_>>()[..]
+            && let Expression::Variable(Variable::Direct(_)) = unparenthesized(value)
+        {
+            let (expr, ty) = self.expression(value)?;
+            if !matches!(ty, RustType::Option(_)) {
+                self.refuse_expression(node, "isset converts only on one map element or a variable that may be null (P2R-242)");
+                return None;
+            }
+            return Some((
+                RExpr::MethodCall(Box::new(expr), "is_some".to_owned(), Vec::new()),
+                RustType::Bool,
+            ));
+        }
         let access = match isset.values.iter().collect::<Vec<_>>()[..] {
             [value] => match unparenthesized(value) {
                 Expression::ArrayAccess(access) => Some(access),

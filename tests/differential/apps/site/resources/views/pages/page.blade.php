@@ -5,4 +5,7 @@
     @else
         <p>This page is not written yet.</p>
     @endif
+    @if (isset($note))
+        <aside>{{ $note }}</aside>
+    @endif
 </x-layouts.site>

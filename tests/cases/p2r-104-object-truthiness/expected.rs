@@ -38,12 +38,23 @@ pub fn either(a: Option<&Note>, b: Option<&Note>) -> String {
     .to_string();
 }
 
+pub fn noted(text: Option<&str>) -> String {
+    if let Some(text) = text {
+        return text.to_string();
+    }
+    return (if text.is_some() { "set" } else { "none" }).to_string();
+}
+
 fn main() {
     print!("{}", show(Some(&Note::new(Some("a"), "x"))));
     print!(" ");
     print!("{}", show(Some(&Note::new(None, "y"))));
     print!(" ");
     print!("{}", show(None));
+    print!("\n");
+    print!("{}", noted(Some("a")));
+    print!(" ");
+    print!("{}", noted(None));
     print!("\n");
     print!("{}", either(None, None));
     print!(" ");

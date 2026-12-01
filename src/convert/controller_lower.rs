@@ -45,6 +45,7 @@ pub fn lower(
     source: &str,
     routed: &[(String, String)],
     views: &[String],
+    every_key: &dyn Fn(&str) -> Vec<String>,
 ) -> Result<Option<Lowered>, usize> {
     let file = File::ephemeral(
         Cow::Borrowed(b"controller.php"),
@@ -141,7 +142,7 @@ pub fn lower(
     for method in methods {
         let name_at = method.name.span().start.offset as usize;
         let (method_pieces, call) =
-            method_pieces(method, source, &resolve, views).ok_or(name_at)?;
+            method_pieces(method, source, &resolve, views, every_key).ok_or(name_at)?;
         pieces.extend(method_pieces);
         calls.push(call);
     }
@@ -170,6 +171,7 @@ fn method_pieces(
     source: &str,
     resolve: &dyn Fn(&[u8]) -> String,
     views: &[String],
+    every_key: &dyn Fn(&str) -> Vec<String>,
 ) -> Option<(Vec<Piece>, ViewCall)> {
     let text =
         |span: mago_span::Span| &source[span.start.offset as usize..span.end.offset as usize];
@@ -315,6 +317,13 @@ fn method_pieces(
         }
         _ => return None,
     }
+    // A key that another call of the view passes and this one leaves unset is null here,
+    // which every read under `isset` takes as unset (P2R-782).
+    for key in every_key(&view) {
+        if !keys.contains(&key) {
+            out.push_str(&format!(", {key}: null"));
+        }
+    }
     out.push(')');
     let span = value.span();
     pieces.push(Piece {
@@ -357,7 +366,7 @@ mod tests {
             (class.clone(), "hours".to_owned()),
             (class, "prices".to_owned()),
         ];
-        let lowered = lower(CONTROLLER, &routed, &views)
+        let lowered = lower(CONTROLLER, &routed, &views, &|_| Vec::new())
             .expect("form")
             .expect("lowered");
         assert!(
@@ -393,6 +402,18 @@ mod tests {
         );
         let first = CONTROLLER.find("view('pages.page', compact").expect("call");
         assert_eq!(lowered.calls[0].2, first);
+        // A key that another call passes is null where this one leaves it unset (P2R-782).
+        let every = |_: &str| vec!["page".to_owned(), "note".to_owned()];
+        let noted = lower(CONTROLLER, &routed, &views, &every)
+            .expect("form")
+            .expect("lowered");
+        assert!(
+            noted.php.contains(
+                "return \\BladeViews\\view_pages_page($request, page: $page, note: null);"
+            ),
+            "{}",
+            noted.php
+        );
         // Every kept piece keeps its text.
         for &(php, view, length) in &lowered.map {
             assert_eq!(
@@ -412,17 +433,30 @@ mod tests {
             "if (true) { return view('pages.page', compact('page')); }",
         );
         let at = early.find("hours(").expect("name");
-        assert_eq!(lower(&early, &hours, &views).err(), Some(at));
+        assert_eq!(
+            lower(&early, &hours, &views, &|_| Vec::new()).err(),
+            Some(at)
+        );
         let unknown = CONTROLLER.replace("'pages.page', compact", "'pages.gone', compact");
-        assert_eq!(lower(&unknown, &hours, &views).err(), Some(at));
+        assert_eq!(
+            lower(&unknown, &hours, &views, &|_| Vec::new()).err(),
+            Some(at)
+        );
         let other = [(class.clone(), "other".to_owned())];
-        assert!(lower(CONTROLLER, &other, &views).expect("form").is_none());
+        assert!(
+            lower(CONTROLLER, &other, &views, &|_| Vec::new())
+                .expect("form")
+                .is_none()
+        );
         // The route builds the class with no arguments (P2R-781).
         let built = CONTROLLER.replace(
             "{\n    public function hours",
             "{\n    public function __construct(private int $n) {}\n\n    public function hours",
         );
         let class_at = built.find("PageController").expect("class");
-        assert_eq!(lower(&built, &hours, &views).err(), Some(class_at));
+        assert_eq!(
+            lower(&built, &hours, &views, &|_| Vec::new()).err(),
+            Some(class_at)
+        );
     }
 }

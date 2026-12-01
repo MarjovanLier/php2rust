@@ -366,7 +366,8 @@ fn controller_site(test: &str, web: &'static str, class: &'static str) -> Option
             ("app/Http/Controllers/PageController.php", controller),
             (
                 "resources/views/pages/page.blade.php",
-                "<p>{{ $title }}</p>\n".to_owned(),
+                "<p>{{ $title }}</p>\n<p>{{ $extra ?? 'none' }}</p>\n<p>{{ $extra }}</p>\n"
+                    .to_owned(),
             ),
         ] {
             let file = root.join(path);
@@ -392,7 +393,7 @@ fn a_controller_page_outside_the_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// P2R-782: every call of one view passes the same keys.
+/// P2R-782: a key that a call leaves unset is read only under `isset` or `??`.
 #[test]
 fn two_calls_of_a_view_with_other_keys_stop() {
     let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/one', [PageController::class, 'one']);\nRoute::get('/two', [PageController::class, 'two']);\n";
@@ -400,9 +401,10 @@ fn two_calls_of_a_view_with_other_keys_stop() {
     let Some(dir) = controller_site("controller-keys", web, class) else {
         return;
     };
+    // The read under `??` takes null as unset; the plain read on line 3 does not.
     stops_first(
         &dir,
-        "app/app/Http/Controllers/PageController.php:18:16: every call of the view pages.page passes the same keys (P2R-782)\n",
+        "app/resources/views/pages/page.blade.php:3:7: the view pages.page reads $extra, which a call leaves unset, outside isset($extra) (P2R-782)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }

@@ -812,22 +812,28 @@ fn problem_at(shown: String, source: &str, at: usize, message: &str) -> String {
 }
 
 /// Lowers each controller method that a web route names, in its file, as a view is lowered
-/// (P2R-781), and gives each view the keys its calls pass, which every call of one view
-/// passes alike and a closure route's `view('<name>')` passes none of (P2R-782).
+/// (P2R-781), and gives each view every key its calls pass. A call that leaves a key unset
+/// passes null, which the view may read only under `isset`; a closure route's
+/// `view('<name>')` passes no data, so its view takes none (P2R-782). `view_source` gives a
+/// view's shown path and source by its name.
 fn lower_controllers(
     inputs: &mut [convert::Input],
     controllers: &[(String, String)],
     views: &[String],
     routes: &str,
+    view_source: &dyn Fn(&str) -> Option<(String, String)>,
 ) -> (Vec<(String, Vec<String>)>, String) {
     let mut data: Vec<(String, Vec<String>)> = Vec::new();
     let mut problems = String::new();
     if controllers.is_empty() {
         return (data, problems);
     }
-    for input in inputs.iter_mut() {
+    // The first pass reads each call's keys; a view's keys are all its calls pass, in the
+    // order first passed.
+    let mut calls: Vec<(String, Vec<String>, usize, String, String)> = Vec::new();
+    for input in inputs.iter() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
-        match convert::controller_lower::lower(&source, controllers, views) {
+        match convert::controller_lower::lower(&source, controllers, views, &|_| Vec::new()) {
             Ok(None) => {}
             Err(at) => problems.push_str(&problem_at(
                 input.shown.clone(),
@@ -837,28 +843,131 @@ fn lower_controllers(
             )),
             Ok(Some(lowered)) => {
                 for (view, keys, at) in lowered.calls {
-                    // A closure route's view takes no data.
-                    let closure = routes.contains(&format!(
-                        "Action::View(crate::blade_views::{})",
-                        convert::blade_lower::function_name(&view)
-                    ));
-                    let earlier = data.iter().find(|(other, _)| *other == view);
-                    if earlier.is_some_and(|(_, other)| *other != keys)
-                        || (closure && !keys.is_empty())
-                    {
-                        let message =
-                            format!("every call of the view {view} passes the same keys (P2R-782)");
-                        problems.push_str(&problem_at(input.shown.clone(), &source, at, &message));
-                    } else if earlier.is_none() {
-                        data.push((view, keys));
+                    match data.iter_mut().find(|(other, _)| *other == view) {
+                        Some((_, all)) => {
+                            for key in &keys {
+                                if !all.contains(key) {
+                                    all.push(key.clone());
+                                }
+                            }
+                        }
+                        None => data.push((view.clone(), keys.clone())),
                     }
+                    calls.push((view, keys, at, input.shown.clone(), source.clone()));
                 }
-                input.view = Some((input.source.clone(), lowered.map));
-                input.source = lowered.php.into_bytes();
             }
         }
     }
+    for (view, keys, at, shown, source) in &calls {
+        let all = data
+            .iter()
+            .find(|(other, _)| other == view)
+            .map(|(_, all)| all.clone())
+            .unwrap_or_default();
+        // A closure route's view takes no data.
+        let closure = routes.contains(&format!(
+            "Action::View(crate::blade_views::{})",
+            convert::blade_lower::function_name(view)
+        ));
+        if closure && !all.is_empty() {
+            let message = format!("every call of the view {view} passes the same keys (P2R-782)");
+            problems.push_str(&problem_at(shown.clone(), source, *at, &message));
+            continue;
+        }
+        // A key this call leaves unset is read only under `isset` in the view.
+        for key in all.iter().filter(|key| !keys.contains(key)) {
+            let Some((view_shown, view_text)) = view_source(view) else {
+                continue;
+            };
+            if let Some(read) = unguarded_read(&view_text, key) {
+                let message = format!(
+                    "the view {view} reads ${key}, which a call leaves unset, outside isset(${key}) (P2R-782)"
+                );
+                problems.push_str(&problem_at(view_shown, &view_text, read, &message));
+            }
+        }
+    }
+    let every_key = |view: &str| {
+        data.iter()
+            .find(|(other, _)| other == view)
+            .map(|(_, all)| all.clone())
+            .unwrap_or_default()
+    };
+    for input in inputs.iter_mut() {
+        let source = String::from_utf8_lossy(&input.source).into_owned();
+        if let Ok(Some(lowered)) =
+            convert::controller_lower::lower(&source, controllers, views, &every_key)
+        {
+            input.view = Some((input.source.clone(), lowered.map));
+            input.source = lowered.php.into_bytes();
+        }
+    }
+    problems = problems
+        .lines()
+        .fold(Vec::<&str>::new(), |mut seen, line| {
+            if !seen.contains(&line) {
+                seen.push(line);
+            }
+            seen
+        })
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
     (data, problems)
+}
+
+/// The offset of the first read of `$key` in a view's source that is not inside
+/// `isset($key)`, not before `??`, and not between `@if (isset($key))` or `@isset($key)`
+/// and the next `@endif` or `@endisset`, which may end such a block early and so only stops
+/// more (P2R-782).
+fn unguarded_read(source: &str, key: &str) -> Option<usize> {
+    let variable = format!("${key}");
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let mut guarded: Vec<(usize, usize)> = Vec::new();
+    for opener in ["@if", "@isset"] {
+        for (start, _) in source.match_indices(opener) {
+            let rest = &source[start + opener.len()..];
+            let head: String = compact(rest.split('\n').next().unwrap_or_default());
+            let opens = if opener == "@if" {
+                head.starts_with(&format!("(isset({variable}))"))
+            } else {
+                head.starts_with(&format!("({variable})"))
+            };
+            if !opens {
+                continue;
+            }
+            let close = if opener == "@if" {
+                "@endif"
+            } else {
+                "@endisset"
+            };
+            let end = source[start..]
+                .find(close)
+                .map_or(source.len(), |at| start + at);
+            guarded.push((start, end));
+        }
+    }
+    source
+        .match_indices(&variable)
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let after = source[at + variable.len()..].chars().next();
+            if after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return false;
+            }
+            let before = compact(&source[source[..at].rfind('\n').map_or(0, |n| n + 1)..at]);
+            let in_isset = before.ends_with("isset(");
+            // `??` reads null as it reads an unset variable.
+            let coalesced = source[at + variable.len()..]
+                .trim_start_matches([' ', '\t'])
+                .starts_with("??");
+            let in_block = guarded.iter().any(|&(start, end)| start < at && at < end);
+            !in_isset && !coalesced && !in_block
+        })
 }
 
 /// Converts a site app whole (P2R-720 to P2R-727): its read files, `routes/web.php`, the
@@ -1026,7 +1135,18 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     // A controller route's method lowers as a view does, before the views' types are
     // read from its calls (P2R-781, P2R-782).
     let routes_seen = routes_text.as_deref().unwrap_or_default();
-    let (data, lines) = lower_controllers(&mut inputs, &controllers, &site_views, routes_seen);
+    let view_source = |view: &str| {
+        let path = format!("resources/views/{}.blade.php", view.replace('.', "/"));
+        let source = fs::read_to_string(app.input.join(&path)).ok()?;
+        Some((below(&path), source))
+    };
+    let (data, lines) = lower_controllers(
+        &mut inputs,
+        &controllers,
+        &site_views,
+        routes_seen,
+        &view_source,
+    );
     problems.push_str(&lines);
     let types = component_types(
         (app.input, app.views, app.read),

@@ -539,6 +539,8 @@ fn prop_hint(
         Some("true" | "false") => Some("bool"),
         Some(text) if text.starts_with('\'') => Some("string"),
         Some(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => Some("int"),
+        // Mago's type of the empty array, which P2R-21 widens with the calls' list.
+        Some("[]") => Some("array{}"),
         _ => None,
     };
     parts.extend(default_kind.map(str::to_owned));
@@ -560,6 +562,7 @@ fn prop_hint(
             "array" => "array".to_owned(),
             _ if generic && part.contains('\\') => return None,
             _ if part.starts_with("list<")
+                || part.starts_with("list{")
                 || part.starts_with("non-empty-list<")
                 || part.starts_with("array<")
                 || part.starts_with("non-empty-array<")
@@ -609,6 +612,47 @@ fn prop_hint(
         hint.clone()
     };
     Some((hint, doc.join("|")))
+}
+
+/// The full name of the one class that a view tests `$<prop> instanceof` against, through
+/// the view's own `use` lines; a view's code runs in the global namespace (P2R-762).
+fn instanceof_class(source: &str, prop: &str) -> Option<String> {
+    let needle = format!("${prop} instanceof ");
+    let names: std::collections::BTreeSet<&str> = source
+        .match_indices(&needle)
+        .map(|(at, _)| {
+            let rest = &source[at + needle.len()..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '\\'))
+                .unwrap_or(rest.len());
+            &rest[..end]
+        })
+        .collect();
+    let [name] = names.into_iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(full) = name.strip_prefix('\\') {
+        return Some(full.to_owned());
+    }
+    let (first, rest) = name.split_once('\\').unwrap_or((name, ""));
+    let imported = source.lines().find_map(|line| {
+        let clause = line.trim().strip_prefix("use ")?.strip_suffix(';')?.trim();
+        let (path, alias) = match clause.split_once(" as ") {
+            Some((path, alias)) => (path.trim(), alias.trim()),
+            None => (clause, clause.rsplit('\\').next()?),
+        };
+        alias
+            .eq_ignore_ascii_case(first)
+            .then(|| path.trim_start_matches('\\').to_owned())
+    });
+    Some(match (imported, rest) {
+        (Some(path), "") => path,
+        (Some(path), rest) => format!("{path}\\{rest}"),
+        (None, _) => name.to_owned(),
+    })
 }
 
 /// The types of the props of the site's components, from Mago's types at their calls; a
@@ -749,9 +793,16 @@ fn lower_views(
                 .iter()
                 .find(|other| other.name == prop)
                 .and_then(|other| other.default.as_deref());
-            types
-                .get(&(format!("bladeviews\\{function}"), prop.to_owned()))
-                .and_then(|parts| prop_hint(parts, default))
+            let parts = types.get(&(format!("bladeviews\\{function}"), prop.to_owned()))?;
+            prop_hint(parts, default).or_else(|| {
+                // A prop that every call gives `null` takes the one class the view tests it
+                // against (P2R-762).
+                let null_only = default == Some("null") && parts.iter().all(|part| part == "null");
+                let class = null_only
+                    .then(|| instanceof_class(source, prop))
+                    .flatten()?;
+                Some((format!("?\\{class}"), format!("\\{class}|null")))
+            })
         };
         // The keys its controllers pass, all the same by P2R-782.
         let keys = data
@@ -1717,10 +1768,46 @@ mod tests {
         );
         assert_eq!(
             prop_hint(&parts(&["list<string>"]), Some("[]")),
-            Some(("array".to_owned(), "list<string>".to_owned()))
+            Some(("array".to_owned(), "array{}|list<string>".to_owned()))
+        );
+        assert_eq!(
+            prop_hint(&parts(&["list{array{'a': string}}"]), Some("[]")),
+            Some((
+                "array".to_owned(),
+                "array{}|list{array{'a': string}}".to_owned()
+            ))
         );
         assert_eq!(prop_hint(&parts(&["string", "int"]), None), None);
         assert_eq!(prop_hint(&parts(&["mixed"]), None), None);
         assert_eq!(prop_hint(&parts(&["list<App\\Data\\Seo>"]), None), None);
+        assert_eq!(prop_hint(&parts(&["null"]), Some("null")), None);
+    }
+
+    #[test]
+    fn a_null_only_prop_takes_the_class_the_view_tests() {
+        let view = "@php\n    use App\\Models\\Page;\n    use App\\Data as D;\n@endphp\n";
+        let test = |body: &str| instanceof_class(&format!("{view}{body}"), "page");
+        assert_eq!(
+            test("{{ $page instanceof Page ? 1 : 2 }}"),
+            Some("App\\Models\\Page".to_owned())
+        );
+        assert_eq!(
+            test("{{ $page instanceof D\\Seo }}"),
+            Some("App\\Data\\Seo".to_owned())
+        );
+        assert_eq!(
+            test("{{ $page instanceof \\Acme\\Page }}"),
+            Some("Acme\\Page".to_owned())
+        );
+        assert_eq!(
+            test("{{ $page instanceof Other }}"),
+            Some("Other".to_owned())
+        );
+        // Two classes, or none, give no type.
+        assert_eq!(
+            test("{{ $page instanceof Page }}{{ $page instanceof Other }}"),
+            None
+        );
+        assert_eq!(test("{{ $pages instanceof Page }}"), None);
     }
 }

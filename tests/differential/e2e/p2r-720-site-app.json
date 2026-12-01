@@ -260,6 +260,24 @@
       }
     },
     {
+      "name": "view-layout-ignores-an-attribute-that-is-no-prop",
+      "request": {"method": "GET", "path": "/plain", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/html; charset=utf-8"},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n</head>\n<body>\n    <p>A page in the plain layout.</p>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "view-layout-passes-a-list-of-shapes-on",
+      "request": {"method": "GET", "path": "/trail", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/html; charset=utf-8"},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n    <link rel=\"crumb\" href=\"http://localhost\" title=\"Home\">\n    <link rel=\"crumb\" href=\"http://localhost/trail\" title=\"Trail\">\n</head>\n<body>\n    <p>A page with a trail.</p>\n</body>\n</html>\n"
+      }
+    },
+    {
       "name": "view-prop-escaped-and-forwarded-root",
       "request": {"method": "GET", "path": "/about", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "example.test", "X-Forwarded-Prefix": "/site/"}},
       "response": {

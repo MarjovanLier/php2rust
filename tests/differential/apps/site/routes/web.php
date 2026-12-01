@@ -18,6 +18,10 @@ Route::permanentRedirect('/archive/', '/');
 Route::get('/', static fn() => view('pages.home'))->name('home');
 Route::get('/about', static fn() => view('pages.about'))->name('about');
 
+// Pages in the plain layout, which writes the page's structured data.
+Route::get('/plain', static fn() => view('pages.plain'))->name('plain');
+Route::get('/trail', static fn() => view('pages.trail'))->name('trail');
+
 // Pages an editor writes, read through a controller.
 Route::get('/hours', [PageController::class, 'hours'])->name('hours');
 Route::get('/prices', [PageController::class, 'prices'])->name('prices');

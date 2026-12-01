@@ -321,9 +321,22 @@ fn typed(union: &TUnion, enums: &TypeNames, declared: bool) -> Result<RustType, 
     let mut nullable = false;
     let mut falsy = false;
     let mut optional = false;
+    let mut empty = false;
     for atomic in union.types.iter() {
         if matches!(atomic, TAtomic::Null) {
             nullable = true;
+            continue;
+        }
+        // `array{}` beside a list widens to that list (P2R-21).
+        if let TAtomic::Array(TArray::Keyed(keyed)) = atomic
+            && keyed.parameters.is_none()
+            && keyed
+                .known_items
+                .as_ref()
+                .is_none_or(|items| items.is_empty())
+            && union.types.len() > 1
+        {
+            empty = true;
             continue;
         }
         if is_optional(atomic, enums) {
@@ -372,6 +385,9 @@ fn typed(union: &TUnion, enums: &TypeNames, declared: bool) -> Result<RustType, 
             Some(ty) => Ok(RustType::Optional(Box::new(ty))),
             None => Err(unknown()),
         };
+    }
+    if empty && !matches!(found, Some(RustType::Vec(_))) {
+        return Err(unknown());
     }
     if falsy {
         // `DateTime|false`, what `DateTime::createFromFormat()` gives (P2R-330).

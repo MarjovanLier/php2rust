@@ -40,6 +40,7 @@ final class PageController extends Controller
         $page = Page::query()
             ->written()
             ->where('slug', $slug)
+            ->with('tags')
             ->firstOrFail();
 
         return view('pages.page', compact('page'));

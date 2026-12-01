@@ -71,6 +71,22 @@ impl<T> Rows<T> {
     }
 }
 
+/// The rows that `sql` gives with `parameters` bound, each made by `row` (P2R-786).
+pub fn rows_with<T>(
+    sql: &str,
+    parameters: impl ::rusqlite::Params,
+    row: impl FnMut(&::rusqlite::Row<'_>) -> ::rusqlite::Result<T>,
+) -> Vec<T> {
+    let connection = connection();
+    let mut statement = connection
+        .prepare(sql)
+        .expect("a query of a table that artisan migrate made");
+    statement
+        .query_map(parameters, row)
+        .and_then(|rows| rows.collect::<::rusqlite::Result<Vec<T>>>())
+        .expect("the rows of a table that artisan migrate made")
+}
+
 /// The rows that `sql` gives, each made by `row`.
 pub fn rows<T>(
     sql: &str,

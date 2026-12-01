@@ -520,7 +520,17 @@ fn a_save_of_a_dated_model_stops() {
         fs::remove_dir_all(root.join("vendor")).expect("remove");
         std::os::unix::fs::symlink(demo.join("vendor"), root.join("vendor")).expect("link");
         let pages = "database/migrations/2025_02_01_000002_create_pages_table.php";
+        let copied = |path: &str| fs::read_to_string(demo.join(path)).expect("a demo file");
         for (path, text) in [
+            ("app/Models/Tag.php", copied("app/Models/Tag.php")),
+            (
+                "database/migrations/2025_02_01_000003_create_tags_table.php",
+                copied("database/migrations/2025_02_01_000003_create_tags_table.php"),
+            ),
+            (
+                "database/migrations/2025_02_01_000004_create_page_tag_table.php",
+                copied("database/migrations/2025_02_01_000004_create_page_tag_table.php"),
+            ),
             ("routes/web.php", web.to_owned()),
             (
                 "app/Http/Controllers/PageController.php",
@@ -3413,6 +3423,15 @@ fn every_read_date_is_laravels() {
     let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
     let request = app::php2rust::http::Request::new("GET", "/", "", b"")
         .with_headers(&[("Host".to_owned(), b"localhost".to_vec())], false);
+    // The page view reads the page's tags, from an empty database with their tables.
+    let database = std::env::temp_dir().join(format!("php2rust-date-fuzz-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&database);
+    rusqlite::Connection::open(&database)
+        .and_then(|connection| connection.execute_batch(
+            "create table tags (id integer primary key, name text, slug text, created_at text, updated_at text, deleted_at text); create table page_tag (page_id integer, tag_id integer, created_at text, updated_at text);",
+        ))
+        .expect("the tables");
+    app::php2rust::database::open(database.to_str().expect("UTF-8")).expect("the database");
     // The layout reads the Vite manifest below the app, as the server does.
     std::env::set_current_dir("../app").expect("the app");
     std::panic::set_hook(Box::new(|_| {}));

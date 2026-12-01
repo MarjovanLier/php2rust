@@ -2670,6 +2670,9 @@ impl Converter<'_> {
         access: &PropertyAccess<'_>,
         node: &Expression<'_>,
     ) -> Option<(RExpr, RustType)> {
+        if let Some(converted) = self.attached_read(access, node) {
+            return converted;
+        }
         let (expr, ty) = self.property_target(access, node)?;
         // A model's date, held as the stored text, which Laravel reads as a Carbon where PHP
         // reads the property (P2R-405).

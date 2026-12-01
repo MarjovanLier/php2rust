@@ -9,6 +9,11 @@
         <p>{{ $page->updated_at?->toW3cString() ?? 'never' }}</p>
         <div>{!! Str::markdown($page->content) !!}</div>
         <img src="{{ Storage::url('pages/' . $page->slug . '.png') }}" alt="">
+        <ul>
+            @foreach ($page->tags as $tag)
+                <li>{{ $tag->name }}</li>
+            @endforeach
+        </ul>
     @else
         <p>This page is not written yet.</p>
     @endif

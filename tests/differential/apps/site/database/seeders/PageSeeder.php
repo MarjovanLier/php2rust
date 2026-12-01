@@ -38,6 +38,25 @@ final class PageSeeder extends Seeder
             'created_at' => null,
             'updated_at' => null,
         ]);
+        // Tags of the first page, attached in another order than their ids, and one that
+        // an editor deleted.
+        foreach ([['Gardens', 'gardens'], ['Hours', 'hours'], ['Access', 'access'], ['Old', 'old']] as $at => [$name, $slug]) {
+            DB::table('tags')->insert([
+                'name' => $name,
+                'slug' => $slug,
+                'created_at' => '2025-02-01 09:00:00',
+                'updated_at' => '2025-02-01 09:00:00',
+                'deleted_at' => $slug === 'old' ? '2025-02-02 09:00:00' : null,
+            ]);
+        }
+        foreach ([3, 1, 4, 2] as $tag) {
+            DB::table('page_tag')->insert([
+                'page_id' => 1,
+                'tag_id' => $tag,
+                'created_at' => '2025-02-01 09:00:00',
+                'updated_at' => '2025-02-01 09:00:00',
+            ]);
+        }
         // A page written for a date that has not come yet.
         DB::table('pages')->insert([
             'slug' => 'next-season',

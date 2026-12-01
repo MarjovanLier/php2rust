@@ -13,6 +13,10 @@ use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::misc::VariableIdentifier;
 use mago_codex::scanner::scan_program;
 use mago_codex::ttype;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::object::named::TNamedObject;
+use mago_codex::ttype::union::TUnion;
 use mago_codex::visibility::Visibility;
 use mago_database::file::{File, FileId, FileType};
 use mago_names::ResolvedNames;
@@ -284,6 +288,8 @@ impl Converter<'_> {
                 | StoreOp::FirstOrFail
                 | StoreOp::Get
                 | StoreOp::All => self.store_first(node, index, &wheres, &store, op),
+                // No chain names it; `store_form` finds only the operations of `ALL`.
+                StoreOp::Attached => None,
             },
         };
         let converted = match (converted, order) {
@@ -383,6 +389,8 @@ impl Converter<'_> {
             .into_iter()
             .find(|op| named(method, op.entry().method))?;
         let mut wheres = Vec::new();
+        // The relations each `with` link loads (P2R-786).
+        let mut loads: Vec<Option<String>> = Vec::new();
         let class = match (class, object) {
             (Some(class), _) => class,
             (None, Some(mut object)) => loop {
@@ -393,6 +401,16 @@ impl Converter<'_> {
                     }
                     Expression::Call(Call::Method(inner)) if named(&inner.method, b"when") => {
                         wheres.push(Link::When(&inner.argument_list));
+                        object = inner.object;
+                    }
+                    // An eager load issues the lazy read's SQL with `in (<id>)` (P2R-786).
+                    Expression::Call(Call::Method(inner)) if named(&inner.method, b"with") => {
+                        loads.push(match inner.argument_list.arguments.as_slice() {
+                            [Argument::Positional(argument)] if argument.ellipsis.is_none() => {
+                                string_literal(argument.value)
+                            }
+                            _ => None,
+                        });
                         object = inner.object;
                     }
                     // P2R-475.
@@ -429,11 +447,20 @@ impl Converter<'_> {
         }
         let key = self.class_key(class)?;
         let index = self.classes.iter().position(|c| c.key == key && c.model)?;
-        let has_struct = self
+        let model = self
             .models
             .iter()
-            .any(|model| model.key == key && model.fields.is_ok());
-        has_struct.then_some((index, op, arguments, wheres))
+            .find(|model| model.key == key && model.fields.is_ok())?;
+        // Each `with` names a relation of P2R-786 of the model, in an app.
+        let loaded = loads.iter().all(|load| {
+            load.as_ref().is_some_and(|name| {
+                let lower = name.to_ascii_lowercase().into_bytes();
+                self.app
+                    && model.belongs_to_many.contains_key(&lower)
+                    && matches!(model.relations.get(&lower), Some(Ok(())))
+            })
+        });
+        loaded.then_some((index, op, arguments, wheres))
     }
 
     /// True when the model of `key` empties the response cache after a write (P2R-463).
@@ -500,6 +527,110 @@ impl Converter<'_> {
         };
         let save = RExpr::MethodCall(Box::new(object), "store_save".to_owned(), Vec::new());
         Some(Some((save, None)))
+    }
+
+    /// `$m-><relation>` of a relation of P2R-786, as the related model's rows from the SQL
+    /// that Laravel's lazy read issues; `None` when `access` reads no such relation.
+    pub(super) fn attached_read(
+        &mut self,
+        access: &PropertyAccess<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, RustType)>> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return None;
+        };
+        if !self.app {
+            return None;
+        }
+        let union = self.expression_type(access.object)?;
+        let Ok(RustType::Class(parent)) = types::rust_type(union, &self.type_names) else {
+            return None;
+        };
+        let parent = self.class_named(&parent)?;
+        let lower = name.value.to_ascii_lowercase();
+        let model = self
+            .models
+            .iter()
+            .find(|model| model.key == self.classes[parent].key)?;
+        let attached = model.belongs_to_many.get(&lower)?.clone();
+        // A property reads the relation of its exact name.
+        if attached.name != name.value || !matches!(model.relations.get(&lower), Some(Ok(()))) {
+            return None;
+        }
+        let parent_key = foreign_key(&model.name);
+        let related = self
+            .models
+            .iter()
+            .find(|other| other.key == attached.related && other.fields.is_ok())?;
+        let child_key = foreign_key(&related.name);
+        let store = match &related.store {
+            Ok(store) => store.clone(),
+            Err(reason) => {
+                let reason = reason.clone();
+                self.refuse(node, reason);
+                return Some(None);
+            }
+        };
+        let index = self
+            .classes
+            .iter()
+            .position(|class| class.key == attached.related && class.model)?;
+        // Laravel joins the two snake names in sorted order (`joiningTable`).
+        let mut segments = [
+            parent_key.trim_end_matches("_id").to_owned(),
+            child_key.trim_end_matches("_id").to_owned(),
+        ];
+        segments.sort();
+        let pivot = segments.join("_");
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let (table, pivot_q) = (quoted(&store.table), quoted(&pivot));
+        let mut columns = vec![
+            format!("{table}.*"),
+            format!(
+                "{pivot_q}.{} as {}",
+                quoted(&parent_key),
+                quoted(&format!("pivot_{parent_key}"))
+            ),
+            format!(
+                "{pivot_q}.{} as {}",
+                quoted(&child_key),
+                quoted(&format!("pivot_{child_key}"))
+            ),
+        ];
+        if attached.timestamps {
+            for column in ["created_at", "updated_at"] {
+                columns.push(format!(
+                    "{pivot_q}.{} as {}",
+                    quoted(column),
+                    quoted(&format!("pivot_{column}"))
+                ));
+            }
+        }
+        let mut sql = format!(
+            "select {} from {table} inner join {pivot_q} on {table}.\"id\" = {pivot_q}.{} where {pivot_q}.{} = ?",
+            columns.join(", "),
+            quoted(&child_key),
+            quoted(&parent_key)
+        );
+        if store.soft_deletes {
+            sql.push_str(&format!(" and {table}.\"deleted_at\" is null"));
+        }
+        let Some((object, _)) = self.expression(access.object) else {
+            self.record_refused(node);
+            return Some(None);
+        };
+        self.store_uses
+            .entry(index)
+            .or_default()
+            .insert(StoreOp::Attached);
+        let rust_name = self.classes[index].rust_name.clone();
+        Some(Some(StoreOp::Attached.call(
+            &rust_name,
+            vec![
+                RExpr::Str(sql),
+                RExpr::Field(Box::new(object), "id".to_owned()),
+            ],
+        )))
     }
 
     /// `$m-><relation>()->create([..])` of P2R-718, as the `create` of the related model with
@@ -1213,6 +1344,8 @@ pub(super) enum StoreOp {
     Sole,
     FirstOrFail,
     FindOrFail,
+    /// The rows of a relation of P2R-786, in an app's store only; no chain names it.
+    Attached,
 }
 
 /// The facts of one store operation, which its call and its store function share.
@@ -1260,6 +1393,7 @@ impl StoreOp {
             StoreOp::Sole => (b"sole", "store_sole", true, StoreGives::Row),
             StoreOp::FirstOrFail => (b"firstorfail", "store_first_or_fail", true, StoreGives::Row),
             StoreOp::FindOrFail => (b"findorfail", "store_find_or_fail", true, StoreGives::Row),
+            StoreOp::Attached => (b"", "store_attached", false, StoreGives::Rows),
         };
         StoreEntry {
             method,
@@ -1283,6 +1417,7 @@ impl StoreOp {
             StoreOp::First | StoreOp::Sole | StoreOp::FirstOrFail => query && links && !arguments,
             // The others follow no link (P2R-451).
             StoreOp::Create | StoreOp::Find | StoreOp::FindOrFail => !links,
+            StoreOp::Attached => false,
         }
     }
 
@@ -1376,6 +1511,8 @@ impl StoreOp {
                     ],
                 )
             }
+            // `app_store_lines` writes it, with the row's columns (P2R-786).
+            StoreOp::Attached => unreachable!("only an app's store holds store_attached"),
         };
         let mut lines = vec![
             String::new(),
@@ -1522,7 +1659,10 @@ fn app_store_lines(
         ]);
     }
     // `store_create` writes without reading, so a store that only creates reads no rows.
-    if uses.iter().any(|op| *op != StoreOp::Create) {
+    if uses
+        .iter()
+        .any(|op| !matches!(op, StoreOp::Create | StoreOp::Attached))
+    {
         lines.extend([
             format!("    fn store_rows() -> crate::php2rust::database::Rows<{name}> {{"),
             format!(
@@ -1534,6 +1674,19 @@ fn app_store_lines(
         ]);
     }
     for op in uses {
+        // The rows of a relation, from the SQL that Laravel's read issues (P2R-786).
+        if *op == StoreOp::Attached {
+            lines.extend([
+                String::new(),
+                format!("    pub fn store_attached(sql: &str, id: i64) -> Vec<{name}> {{"),
+                format!(
+                    "        crate::php2rust::database::rows_with(sql, [id], |row| Ok({name} {{ {} }}))",
+                    reads.join(", ")
+                ),
+                "    }".to_owned(),
+            ]);
+            continue;
+        }
         if *op != StoreOp::Create {
             lines.extend(op.declared(name, php_name));
             continue;
@@ -1632,6 +1785,8 @@ pub(super) struct Model {
     /// Each relation method `return $this->hasMany(<C>::class);`, by its lowercase name,
     /// with the resolved lowercase name of `<C>` (P2R-718).
     pub(super) has_many: HashMap<Vec<u8>, Vec<u8>>,
+    /// Each relation method of P2R-786 by its lowercase name.
+    pub(super) belongs_to_many: HashMap<Vec<u8>, Attached>,
     /// The gap before each configuration property that P2R-401 reads, which holds its
     /// docblock (P2R-490).
     pub(super) configuration: Vec<Span>,
@@ -1754,6 +1909,7 @@ pub(super) fn find(
                     relations
                 },
                 has_many: has_many(&members, names),
+                belongs_to_many: belongs_to_many(&members, names),
                 configuration: members.configuration,
             }
         })
@@ -1793,6 +1949,7 @@ pub(super) fn find(
             tell(codebase, &model.key, fields);
         }
     }
+    tell_attached(codebase, &models);
     if !models.is_empty() {
         tell_static_forms(codebase, version);
         tell_when(codebase, included, version);
@@ -2927,6 +3084,119 @@ fn has_many(
         }
     }
     found
+}
+
+/// Each kept method whose body is `return $this->belongsToMany(<C>::class);`, or that with
+/// `->withTimestamps()`, by its lowercase name, with the resolved lowercase name of `<C>`
+/// and whether it keeps the pivot's timestamps; whether P2R-470 admits it is the relations'
+/// verdict (P2R-786).
+fn belongs_to_many(
+    members: &ModelMembers<'_, '_>,
+    names: &ResolvedNames<'_>,
+) -> HashMap<Vec<u8>, Attached> {
+    let mut found = HashMap::new();
+    for &(method, _) in &members.kept {
+        let Some((called, arguments, links)) = this_call(method) else {
+            continue;
+        };
+        if called != b"belongsToMany" {
+            continue;
+        }
+        let class = match arguments.arguments.iter().collect::<Vec<_>>().as_slice() {
+            [Argument::Positional(positional)] if positional.ellipsis.is_none() => {
+                match positional.value {
+                    Expression::Access(Access::ClassConstant(access))
+                        if matches!(&access.constant, ClassLikeConstantSelector::Identifier(constant)
+                            if constant.value.eq_ignore_ascii_case(b"class")) =>
+                    {
+                        match access.class {
+                            Expression::Identifier(identifier) => {
+                                Some(resolved(names, identifier, identifier.value()))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let timestamps = match links.as_slice() {
+            [] => Some(false),
+            [link]
+                if link.argument_list.arguments.is_empty()
+                    && matches!(&link.method, ClassLikeMemberSelector::Identifier(name)
+                    if name.value == b"withTimestamps") =>
+            {
+                Some(true)
+            }
+            _ => None,
+        };
+        if let (Some(class), Some(timestamps)) = (class, timestamps) {
+            found.insert(
+                method.name.value.to_ascii_lowercase(),
+                Attached {
+                    related: class.to_ascii_lowercase(),
+                    timestamps,
+                    name: method.name.value.to_vec(),
+                },
+            );
+        }
+    }
+    found
+}
+
+/// A relation method of P2R-786.
+#[derive(Clone)]
+pub(super) struct Attached {
+    /// The resolved lowercase name of the related model.
+    pub(super) related: Vec<u8>,
+    /// Whether the pivot keeps its timestamps (`withTimestamps()`).
+    pub(super) timestamps: bool,
+    /// The method's name as written, which the property of the same name reads.
+    pub(super) name: Vec<u8>,
+}
+
+/// Tells Mago that each model of `models` has a property for each relation of P2R-786
+/// that P2R-470 admits, of type `Collection<int, <C>>`.
+fn tell_attached(codebase: &mut CodebaseMetadata, models: &[Model]) {
+    for model in models {
+        for (lower, attached) in &model.belongs_to_many {
+            let related_struct = models
+                .iter()
+                .any(|other| other.key == attached.related && other.fields.is_ok());
+            if !matches!(model.relations.get(lower), Some(Ok(()))) || !related_struct {
+                continue;
+            }
+            let Some(related) = codebase
+                .get_class_like(&attached.related)
+                .map(|class| class.name)
+            else {
+                continue;
+            };
+            let element =
+                TUnion::from_atomic(TAtomic::Object(TObject::Named(TNamedObject::new(related))));
+            let collection = TNamedObject::new_with_type_parameters(
+                mago_word::word("Illuminate\\Database\\Eloquent\\Collection"),
+                Some(vec![ttype::get_int(), element]),
+            );
+            let ty = TUnion::from_atomic(TAtomic::Object(TObject::Named(collection)));
+            let Some(class) = codebase
+                .class_likes
+                .values_mut()
+                .find(|class| class.name.as_bytes().eq_ignore_ascii_case(&model.key))
+            else {
+                continue;
+            };
+            let name = mago_word::word(format!("${}", String::from_utf8_lossy(&attached.name)));
+            let mut property =
+                PropertyMetadata::new(VariableIdentifier(name), MetadataFlags::READONLY);
+            property.type_metadata = Some(TypeMetadata::new(ty, class.span));
+            class.magic_properties.insert(name, property);
+            let owner = class.name;
+            class.magic_property_ids.insert(name, owner);
+        }
+    }
 }
 
 /// `Ok` for a relation method that P2R-470 admits, or the first of its conditions, in its

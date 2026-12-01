@@ -4367,9 +4367,13 @@ and its gain is typed attribute reads.
   Laravel's offset too, because a site serves `app.timezone` `UTC` only,
   P2R-752), and
   `toIso8601String()` and `toW3cString()`, which both write
-  `Y-m-d\TH:i:sP`. A method call with `->` on a read that the tag types
-  without `null` panics when the stored value is null, where PHP throws
-  and Laravel answers 500. These stop: another method of a date; `save()`
+  `Y-m-d\TH:i:sP`. A method call with `->` on a read, with or without
+  `null` in the tag, panics when the stored value is null, where PHP
+  throws and Laravel answers 500 (measured on the demo site on PHP 8.3
+  to 8.6 on 1 Dec 2026: Laravel's 500 page, and `Server Error` as JSON).
+  Mago's `possible-method-access-on-null` inside such a call is not
+  reported (P2R-11), because the output throws where PHP throws; at any
+  other call it still stops. These stop: another method of a date; `save()`
   of a model whose struct keeps `updated_at`, where Laravel writes the
   time of the save; and `create` of a model whose struct keeps a date,
   where Laravel stores the date in its own format.

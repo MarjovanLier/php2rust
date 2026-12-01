@@ -455,6 +455,7 @@ fn analyse_for(
     converter.middleware = parts.middleware.clone();
     converter.site = parts.site;
     converter.config_keys = parts.config.iter().map(|(key, _)| key.clone()).collect();
+    converter.view_config = parts.view_config.clone();
     converter.route_methods = parts
         .routes
         .iter()
@@ -1092,6 +1093,8 @@ struct Converter<'c> {
     next_parameter: bool,
     /// The `<file>.<key>` of each entry of an app's config files (P2R-716).
     config_keys: Vec<String>,
+    /// The config keys a site's views read, which its server evaluates at start (P2R-753).
+    view_config: Vec<String>,
     /// Each route's controller class, resolved and lowercase, and method (P2R-719).
     route_methods: Vec<(Vec<u8>, Vec<u8>)>,
     /// The span of the `new` that a method's one `return` gives (P2R-719).
@@ -1189,6 +1192,7 @@ impl<'c> Converter<'c> {
             site: false,
             next_parameter: false,
             config_keys: Vec::new(),
+            view_config: Vec::new(),
             route_methods: Vec::new(),
             sole_return: None,
             class_modules: HashMap::new(),

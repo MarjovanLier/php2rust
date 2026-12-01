@@ -416,6 +416,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         config: read.config.clone(),
         site: false,
         view_types: false,
+        view_config: Vec::new(),
     };
     let converted = convert::convert_crate(inputs, included, migrations, targets, (true, &parts));
     if let (true, Some(table), Ok((files, calls, middleware))) =
@@ -614,6 +615,31 @@ fn prop_hint(
     Some((hint, doc.join("|")))
 }
 
+/// The keys of each `config('<key>')` of one single-quoted literal without a backslash in the
+/// views, in first-seen order (P2R-753); any other form stops in the converter.
+fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for view in views {
+        let Ok(source) = fs::read_to_string(input.join(view)) else {
+            continue;
+        };
+        for (at, _) in source.match_indices("config('") {
+            let rest = &source[at + "config('".len()..];
+            let Some(end) = rest.find('\'') else {
+                continue;
+            };
+            let key = &rest[..end];
+            if rest[end..].starts_with("')")
+                && !key.contains('\\')
+                && !keys.iter().any(|k| k == key)
+            {
+                keys.push(key.to_owned());
+            }
+        }
+    }
+    keys
+}
+
 /// The full name of the one class that a view tests `$<prop> instanceof` against, through
 /// the view's own `use` lines; a view's code runs in the global namespace (P2R-762).
 fn instanceof_class(source: &str, prop: &str) -> Option<String> {
@@ -687,6 +713,8 @@ fn component_types(
             config: read.config.clone(),
             site: true,
             view_types: true,
+            // The pass reads types only; the second pass converts the views' config().
+            view_config: Vec::new(),
         };
         let pass = convert::convert_crate(
             all,
@@ -1225,12 +1253,18 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             None
         }
     };
-    // The app and session values the server evaluates at start (P2R-751).
-    let settings =
-        convert::app::site_config(app.input, &below, &app.read.laravel).unwrap_or_else(|lines| {
-            problems.push_str(&lines);
-            String::new()
-        });
+    // The app and session values the server evaluates at start (P2R-751), and the keys the
+    // views read through `config()` (P2R-753).
+    let (settings, view_config) = convert::app::site_config(
+        app.input,
+        &below,
+        &app.read.laravel,
+        &view_config_keys(app.input, app.views),
+    )
+    .unwrap_or_else(|lines| {
+        problems.push_str(&lines);
+        (String::new(), Vec::new())
+    });
     let mut inputs = match read_inputs(app.input, shown, &converted) {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
@@ -1280,6 +1314,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             config: app.read.config.clone(),
             site: true,
             view_types: false,
+            view_config,
         };
         convert::convert_crate(
             inputs,

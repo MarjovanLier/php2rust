@@ -265,7 +265,7 @@
       "response": {
         "status": 200,
         "headers": {"Content-Type": "text/html; charset=utf-8"},
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n</head>\n<body>\n    <p>A page in the plain layout.</p>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n        <meta name=\"example\" content=\"Example\" data-flag=\"1\" data-none=\"\">\n        <meta name=\"flag\">\n    </head>\n<body>\n    <p>A page in the plain layout.</p>\n</body>\n</html>\n"
       }
     },
     {
@@ -274,7 +274,7 @@
       "response": {
         "status": 200,
         "headers": {"Content-Type": "text/html; charset=utf-8"},
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n    <link rel=\"crumb\" href=\"http://localhost\" title=\"Home\">\n    <link rel=\"crumb\" href=\"http://localhost/trail\" title=\"Trail\">\n</head>\n<body>\n    <p>A page with a trail.</p>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n    <link rel=\"crumb\" href=\"http://localhost\" title=\"Home\">\n    <link rel=\"crumb\" href=\"http://localhost/trail\" title=\"Trail\">\n        <meta name=\"example\" content=\"Example\" data-flag=\"1\" data-none=\"\">\n        <meta name=\"flag\">\n    </head>\n<body>\n    <p>A page with a trail.</p>\n</body>\n</html>\n"
       }
     },
     {

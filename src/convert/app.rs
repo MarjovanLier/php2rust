@@ -854,14 +854,49 @@ pub fn pipeline(paths: &[(&String, bool)], trusted: bool) -> String {
 
 /// The `site_config()` of a site's crate: each key of P2R-751 from Laravel's own
 /// `config/app.php` and `config/session.php` in the site's `vendor/`, replaced by the key of
-/// the site's own file where it has one, as Laravel merges a config file over its own. The
-/// error is the problem lines; `shown` names a path below the input.
+/// the site's own file where it has one, as Laravel merges a config file over its own, then
+/// each key that `views` name through `config()` and that P2R-753 admits, which come back
+/// beside the text. The error is the problem lines; `shown` names a path below the input.
 pub fn site_config(
     input: &std::path::Path,
     shown: &dyn Fn(&str) -> String,
     own: &[(String, String)],
-) -> Result<String, String> {
+    views: &[String],
+) -> Result<(String, Vec<String>), String> {
     let mut entries = Vec::new();
+    let mut admitted = Vec::new();
+    // A view's key: the site's own file where it holds the top-level key, else Laravel's
+    // own, else null, as Laravel merges its own config files by top-level key (P2R-753).
+    for full in views {
+        let Some((name, key)) = full.split_once('.') else {
+            continue;
+        };
+        let read = |path: String| {
+            std::fs::read(input.join(path))
+                .ok()
+                .map(|source| File::ephemeral(Cow::Borrowed(b"config.php"), Cow::Owned(source)))
+        };
+        let site = read(format!("config/{name}.php"));
+        let stock = read(format!("vendor/laravel/framework/config/{name}.php"));
+        let top = key.split('.').next().unwrap_or_default();
+        let from = site
+            .as_ref()
+            .filter(|file| {
+                super::laravel_config::top_keys(file)
+                    .iter()
+                    .any(|other| other == top)
+            })
+            .or(stock.as_ref());
+        let value = match from.map(|file| super::laravel_config::scalar_key(file, key)) {
+            None | Some(Ok(None)) => {
+                "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned()
+            }
+            Some(Ok(Some(value))) => value,
+            Some(Err(())) => continue,
+        };
+        entries.push(format!("        ({}, {value}?),", printer::quote(full)));
+        admitted.push(full.clone());
+    }
     for (name, keys) in super::laravel_config::EVALUATED {
         let path = format!("vendor/laravel/framework/config/{name}.php");
         let Ok(source) = std::fs::read(input.join(&path)) else {
@@ -951,6 +986,7 @@ pub fn site_config(
         "\n/// The app and session values the server reads, evaluated at start as PHP evaluates\n/// them (P2R-751).\npub fn site_config() -> Result<Vec<(&'static str, crate::php2rust::web::setting::Value)>, String> {{\n    Ok(vec![\n{}\n    ])\n}}\n",
         entries.join("\n")
     ))
+    .map(|text| (text, admitted))
 }
 
 /// The stop of a cached site whose `config/cache.php` moves Laravel's file store, where the
@@ -1168,6 +1204,8 @@ pub struct Parts {
     /// True for the pass that only gives the types at the calls of a site's components
     /// (P2R-762).
     pub view_types: bool,
+    /// The config keys a site's views read, which the server evaluates at start (P2R-753).
+    pub view_config: Vec<String>,
 }
 
 /// The names of Laravel 13's own config files, which Laravel reads itself (P2R-702).

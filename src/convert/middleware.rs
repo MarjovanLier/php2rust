@@ -22,6 +22,7 @@ const VITE: &str = "@vite converts only with a string literal or a list of them 
 const URL: &str =
     "url() converts only as url('<path>') of a literal path or url()->current() (P2R-767)";
 const ASSET: &str = "asset() converts only as asset('<path>') of a literal path (P2R-768)";
+const VIEW_CONFIG: &str = "config() in a view converts only as config('<file>.<key>') of a string, int, bool or null value (P2R-753)";
 const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
 
@@ -344,6 +345,7 @@ impl Converter<'_> {
             b"bladeviews\\vite" => "vite",
             b"bladeviews\\url" => "url",
             b"bladeviews\\asset" => "asset",
+            b"bladeviews\\config" => "config_text",
             // Outside a view, Laravel's global helper, with the request the server answers
             // (P2R-767, P2R-768).
             _ if self.site && self.calls_built_in(call, b"url") => "url_now",
@@ -421,9 +423,33 @@ impl Converter<'_> {
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
         let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {
-            self.refuse_expression(node, VIEW);
+            let message = if helper == "config_text" {
+                VIEW_CONFIG
+            } else {
+                VIEW
+            };
+            self.refuse_expression(node, message);
             return Some(None);
         };
+        // `config('<key>')` of a key the server evaluates at start (P2R-753).
+        if helper == "config_text" {
+            let key = match unparenthesized(argument) {
+                Expression::Literal(Literal::String(text)) => {
+                    text.value.and_then(|text| std::str::from_utf8(text).ok())
+                }
+                _ => None,
+            };
+            let Some(key) = key.filter(|key| self.view_config.iter().any(|known| known == key))
+            else {
+                self.refuse_expression(node, VIEW_CONFIG);
+                return Some(None);
+            };
+            let text = format!("crate::php2rust::web::config_text({})", printer::quote(key));
+            return Some(Some((
+                RExpr::Raw(text),
+                Some(RustType::Option(Box::new(RustType::String))),
+            )));
+        }
         // `@vite` of a string literal or a list of them (P2R-765).
         if helper == "vite" {
             let literal = |expression: &Expression<'_>| match unparenthesized(expression) {

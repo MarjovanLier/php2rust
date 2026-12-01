@@ -1187,6 +1187,22 @@ fn client_ip(forwarded: &[String], peer: &str) -> String {
         .unwrap_or_else(|| peer.to_owned())
 }
 
+/// `config('<key>')` in a view: the value the server evaluated at start, as PHP's
+/// `(string)` writes it, or `None` for null (P2R-753). The server checked the config at
+/// start, so an error here cannot follow a start.
+pub fn config_text(key: &str) -> Option<String> {
+    let values = routes::site_config().ok()?;
+    let (_, value) = values.into_iter().find(|(other, _)| *other == key)?;
+    match value {
+        setting::Value::Null => None,
+        setting::Value::Bool(value) => Some(if value { "1" } else { "" }.to_owned()),
+        setting::Value::Int(value) => Some(value.to_string()),
+        setting::Value::Text(text) => Some(text),
+        // The tool admits no key whose value is an array.
+        setting::Value::List(_) => Some("Array".to_owned()),
+    }
+}
+
 /// `app()->isProduction()`: whether `app.env` is `production` (P2R-734, P2R-752). The
 /// server checked the config at start, so an error here cannot follow a start.
 pub fn is_production() -> bool {

@@ -182,6 +182,43 @@ pub fn top_keys(file: &File) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The value of the dotted `key` of a config file as Rust that evaluates it: `Ok(None)` when
+/// the file lacks it, `Err(())` for an array or a value outside the forms the site
+/// evaluates (P2R-753).
+#[allow(clippy::result_unit_err)]
+pub fn scalar_key(file: &File, key: &str) -> Result<Option<String>, ()> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let array = program
+        .statements
+        .iter()
+        .find_map(|statement| match statement {
+            Statement::Return(Return {
+                value: Some(value), ..
+            }) => match unparenthesized(value) {
+                Expression::Array(array) => Some(array),
+                _ => None,
+            },
+            _ => None,
+        })
+        .ok_or(())?;
+    let Some(value) = entry(array, key) else {
+        return Ok(None);
+    };
+    // An array, also as `env()`'s default, which `(string)` writes as `Array`.
+    let array =
+        |expression: &Expression<'_>| matches!(unparenthesized(expression), Expression::Array(_));
+    let default_array = match unparenthesized(value) {
+        Expression::Call(Call::Function(call)) => arguments(&call.argument_list)
+            .is_some_and(|given| given.iter().any(|argument| array(argument))),
+        _ => false,
+    };
+    if array(value) || default_array {
+        return Err(());
+    }
+    evaluated(value).map(Some).map_err(|_| ())
+}
+
 /// The span of `stores.file.path` in a site's `config/cache.php` when it is anything but
 /// `storage_path('framework/cache/data')`, where the response cache keeps its entries
 /// (P2R-772). A file without the key keeps Laravel's own path.

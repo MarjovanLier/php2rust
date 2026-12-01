@@ -145,6 +145,8 @@ function old(string $key): ?string {}
 
 function session(string $key): ?string {}
 
+function config(string $key): ?string {}
+
 function error_has(string $key): bool {}
 
 function error_first(string $key): string {}

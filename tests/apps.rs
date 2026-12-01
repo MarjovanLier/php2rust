@@ -409,6 +409,43 @@ fn a_url_outside_its_forms_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-753: a view's `config()` of an array, of a key not written as one literal, or with
+/// two arguments stops.
+#[test]
+fn a_view_config_outside_its_form_stops() {
+    let view = "<p>{{ config('services.listed') }}</p>\n<p>{{ config('services.' . 'name') }}</p>\n<p>{{ config('services.name', 'x') }}</p>\n<p>{{ config('services.name') }}</p>\n";
+    let Some(dir) = site("view-config-forms", |root| {
+        let demo =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+        fs::remove_dir_all(root.join("vendor")).expect("remove");
+        std::os::unix::fs::symlink(demo, root.join("vendor")).expect("link");
+        let file = root.join("resources/views/pages/settings.blade.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, view).expect("write");
+        fs::create_dir_all(root.join("config")).expect("mkdir");
+        fs::write(
+            root.join("config/services.php"),
+            "<?php\n\nreturn [\n    'listed' => ['a', 'b'],\n    'name' => 'Example',\n];\n",
+        )
+        .expect("write");
+        fs::write(
+            root.join("routes/web.php"),
+            "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/settings', static fn() => view('pages.settings'));\n",
+        )
+        .expect("write");
+    }) else {
+        return;
+    };
+    let message = "config() in a view converts only as config('<file>.<key>') of a string, int, bool or null value (P2R-753)";
+    stops_first(
+        &dir,
+        &format!(
+            "app/resources/views/pages/settings.blade.php:1:7: {message}\napp/resources/views/pages/settings.blade.php:2:7: {message}\napp/resources/views/pages/settings.blade.php:3:7: {message}\n"
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-781: a controller method outside the form stops at its name.
 #[test]
 fn a_controller_page_outside_the_form_stops() {

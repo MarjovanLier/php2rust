@@ -14,7 +14,7 @@ use Illuminate\Support\Carbon;
 /**
  * A page of the site that an editor writes.
  *
- * @property Carbon $created_at
+ * @property Carbon|null $created_at
  * @property Carbon|null $updated_at
  */
 final class Page extends Model

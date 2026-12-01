@@ -69,6 +69,11 @@
       }
     },
     {
+      "name": "a-call-on-a-null-date-is-a-server-error",
+      "request": {"method": "GET", "path": "/pages/undated", "headers": {"Host": "localhost", "Accept": "application/json"}},
+      "response": {"status": 500, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"Server Error\"\n}"}
+    },
+    {
       "name": "a-missing-model-answers-json-with-its-message",
       "request": {"method": "GET", "path": "/written/missing", "headers": {"Host": "localhost", "Accept": "application/json"}},
       "response": {"status": 404, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"No query results for model [App\\\\Models\\\\Page].\"\n}"}

@@ -414,6 +414,7 @@ fn analyse_for(
                 .filter_map(|issue| {
                     let code = LEFT_OUT_CODES
                         .iter()
+                        .chain([&NULL_DATE_CALL])
                         .find(|code| issue.code.as_deref() == Some(**code))
                         .copied();
                     mago_problem(issue).map(|problem| (problem, code))
@@ -484,12 +485,18 @@ fn analyse_for(
     let mut problems: Vec<Problem> = found
         .into_iter()
         .filter(|(problem, code)| {
-            code.is_none()
-                || !converter.left_out.iter().any(|span| {
+            let within = |spans: &[Span]| {
+                spans.iter().any(|span| {
                     span.file_id == problem.file
                         && span.start.offset <= problem.start
                         && problem.end <= span.end.offset
                 })
+            };
+            match code {
+                None => true,
+                Some(code) if *code == NULL_DATE_CALL => !within(&converter.thrown),
+                Some(_) => !within(&converter.left_out),
+            }
         })
         .map(|(problem, _)| problem)
         .collect();
@@ -818,6 +825,10 @@ const LEFT_OUT_CODES: [&str; 4] = [
     "incompatible-parameter-count",
 ];
 
+/// Mago's finding at a call on a model's date that may be null, which the output makes throw
+/// where PHP throws (P2R-405).
+const NULL_DATE_CALL: &str = "possible-method-access-on-null";
+
 /// True for Mago's `incompatible-property-type` finding in the docblock of a configuration
 /// property of a model: PHP never checks a docblock, and the tool reads the property as a
 /// literal and leaves it out (P2R-490).
@@ -1075,6 +1086,9 @@ struct Converter<'c> {
     /// The spans of the laravel-data hooks left out, inside which the Mago findings of
     /// `LEFT_OUT_CODES` go too (P2R-380).
     left_out: Vec<Span>,
+    /// The calls on a model's date that throw where PHP throws, inside which Mago's
+    /// `NULL_DATE_CALL` finding goes (P2R-405).
+    thrown: Vec<Span>,
     /// The foreach loops that iterate by `&mut` or over a copy (P2R-146).
     loops: modes::Loops,
     /// The variables of the body being converted: a function, or `fn main()`.
@@ -1191,6 +1205,7 @@ impl<'c> Converter<'c> {
             built_in_functions: HashSet::new(),
             dropped_defaults: Vec::new(),
             left_out: Vec::new(),
+            thrown: Vec::new(),
             loops: modes::Loops::default(),
             variables: Variables::default(),
             helpers: BTreeSet::new(),

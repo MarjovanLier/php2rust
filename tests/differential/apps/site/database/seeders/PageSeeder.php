@@ -30,6 +30,14 @@ final class PageSeeder extends Seeder
             'created_at' => '2025-3-4',
             'updated_at' => null,
         ]);
+        // A page without a creation date, whose view reads the date with -> and throws.
+        DB::table('pages')->insert([
+            'slug' => 'undated',
+            'title' => 'Undated',
+            'content' => 'Written at some time.',
+            'created_at' => null,
+            'updated_at' => null,
+        ]);
         // A page written for a date that has not come yet.
         DB::table('pages')->insert([
             'slug' => 'next-season',

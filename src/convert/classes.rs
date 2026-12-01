@@ -2868,17 +2868,10 @@ impl Converter<'_> {
                 .date_method(call, node, object)
                 .map(|(call, ty)| (call, Some(ty)));
         }
-        // A model's date that Mago types without null: PHP throws on a call on null, as the
-        // `expect` panics, and Laravel answers both with its 500 (P2R-405).
-        if ty == RustType::Option(Box::new(RustType::DateTime))
-            && self.carbon_read(call.object)
-            && self.expression_type(call.object).is_some_and(|union| {
-                !union
-                    .types
-                    .iter()
-                    .any(|atomic| matches!(atomic, mago_codex::ttype::atomic::TAtomic::Null))
-            })
-        {
+        // A model's date: PHP throws on a call on null, as the `expect` panics, and Laravel
+        // answers both with its 500 (P2R-405).
+        if ty == RustType::Option(Box::new(RustType::DateTime)) && self.carbon_read(call.object) {
+            self.thrown.push(node.span());
             let object = RExpr::MethodCall(
                 Box::new(object),
                 "expect".into(),

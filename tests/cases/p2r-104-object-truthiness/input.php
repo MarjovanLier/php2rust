@@ -32,5 +32,12 @@ function first(?Note $note): string
     return $note->text ?? 'blank';
 }
 
+// In any other condition the value is only tested.
+function either(?Note $a, ?Note $b): string
+{
+    return ($a || !$b) ? 'some' : 'none';
+}
+
 echo show(new Note('a', 'x')), ' ', show(new Note(null, 'y')), ' ', show(null), "\n";
+echo either(null, null), ' ', either(null, new Note('c', 'd')), ' ', either(new Note('e', 'f'), null), "\n";
 echo first(null), ' ', first(new Note('b', 'z')), ' ', first(new Note(null, 'z')), "\n";

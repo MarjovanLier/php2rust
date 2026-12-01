@@ -29,12 +29,27 @@ pub fn first(note: Option<&Note>) -> String {
     return note.text.as_deref().unwrap_or("blank").to_string();
 }
 
+pub fn either(a: Option<&Note>, b: Option<&Note>) -> String {
+    return (if a.is_some() || !b.is_some() {
+        "some"
+    } else {
+        "none"
+    })
+    .to_string();
+}
+
 fn main() {
     print!("{}", show(Some(&Note::new(Some("a"), "x"))));
     print!(" ");
     print!("{}", show(Some(&Note::new(None, "y"))));
     print!(" ");
     print!("{}", show(None));
+    print!("\n");
+    print!("{}", either(None, None));
+    print!(" ");
+    print!("{}", either(None, Some(&Note::new(Some("c"), "d"))));
+    print!(" ");
+    print!("{}", either(Some(&Note::new(Some("e"), "f")), None));
     print!("\n");
     print!("{}", first(None));
     print!(" ");

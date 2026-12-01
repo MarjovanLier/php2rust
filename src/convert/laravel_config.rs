@@ -86,26 +86,38 @@ pub fn read(file: &File, name: &str, checked: bool) -> Result<Vec<(String, Strin
     if checked && name != "octane" {
         valid(&Expression::Array(array.clone()))?;
     }
+    // The response cache must keep the package's own classes (P2R-772).
+    if name == "responsecache" {
+        package_classes(program, array, source_text(file))?;
+    }
     let wanted = EVALUATED
         .iter()
         .chain(&OWN_ONLY)
+        .chain(&PACKAGES.map(|(file, _, keys)| (file, keys)))
         .find(|(file, _)| *file == name)
         .map_or(&[][..], |(_, keys)| *keys);
+    // A top-level key in the file's order, then a nested key such as `cache.lifetime_in_seconds`.
+    let top: Vec<&str> = array
+        .elements
+        .iter()
+        .filter_map(|element| match element {
+            ArrayElement::KeyValue(pair) => match unparenthesized(pair.key) {
+                Expression::Literal(Literal::String(key)) => {
+                    key.value.and_then(|key| std::str::from_utf8(key).ok())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|key| wanted.contains(key))
+        .collect();
+    let nested = wanted.iter().copied().filter(|key| key.contains('.'));
     let mut values = Vec::new();
-    for element in array.elements.iter() {
-        let ArrayElement::KeyValue(pair) = element else {
+    for key in top.into_iter().chain(nested) {
+        let Some(value) = entry(array, key) else {
             continue;
         };
-        let Expression::Literal(Literal::String(key)) = unparenthesized(pair.key) else {
-            continue;
-        };
-        let Some(key) = key.value.and_then(|key| std::str::from_utf8(key).ok()) else {
-            continue;
-        };
-        if !wanted.contains(&key) {
-            continue;
-        }
-        let rust = evaluated(pair.value).map_err(|span| {
+        let rust = evaluated(value).map_err(|span| {
             (
                 span,
                 format!(
@@ -117,6 +129,118 @@ pub fn read(file: &File, name: &str, checked: bool) -> Result<Vec<(String, Strin
     }
     Ok(values)
 }
+
+/// The config files of packages that the converted site evaluates: the name, the
+/// package's own copy below the site, and the keys (P2R-772).
+pub const PACKAGES: [(&str, &str, &[&str]); 1] = [(
+    "responsecache",
+    "vendor/spatie/laravel-responsecache/config/responsecache.php",
+    &[
+        "enabled",
+        "cache.lifetime_in_seconds",
+        "minimum_requests.count",
+        "bypass.header_name",
+        "bypass.header_value",
+        "debug.enabled",
+        "excluded_request_headers",
+        "ignored_query_parameters",
+    ],
+)];
+
+/// The value of the dotted key `key` in `array`, through nested arrays.
+fn entry<'a>(array: &'a Array<'a>, key: &str) -> Option<&'a Expression<'a>> {
+    let (first, rest) = match key.split_once('.') {
+        Some((first, rest)) => (first, Some(rest)),
+        None => (key, None),
+    };
+    let value = array.elements.iter().find_map(|element| match element {
+        ArrayElement::KeyValue(pair) => match unparenthesized(pair.key) {
+            Expression::Literal(Literal::String(text)) if text.value == Some(first.as_bytes()) => {
+                Some(pair.value)
+            }
+            _ => None,
+        },
+        _ => None,
+    })?;
+    match (rest, unparenthesized(value)) {
+        (None, _) => Some(value),
+        (Some(rest), Expression::Array(inner)) => entry(inner, rest),
+        _ => None,
+    }
+}
+
+/// The source of a file, for the text of its `use` statements.
+fn source_text(file: &File) -> &str {
+    std::str::from_utf8(&file.contents).unwrap_or_default()
+}
+
+/// Checks that `config/responsecache.php` keeps the package's profile, hasher, serializer
+/// and its one replacer, by the names its `use` statements give them (P2R-772).
+fn package_classes(program: &Program<'_>, array: &Array<'_>, source: &str) -> Result<(), Fault> {
+    // `use A\B\C;` maps `c` to `a\b\c`.
+    let mut imports = Vec::new();
+    for statement in program.statements.iter() {
+        if let Statement::Use(using) = statement {
+            let span = using.span();
+            let text = &source[span.start.offset as usize..span.end.offset as usize];
+            if let Some(full) = text
+                .strip_prefix("use ")
+                .and_then(|rest| rest.strip_suffix(';'))
+            {
+                let full = full.trim().trim_start_matches('\\').to_ascii_lowercase();
+                let short = full.rsplit('\\').next().unwrap_or_default().to_owned();
+                imports.push((short, full));
+            }
+        }
+    }
+    let class_of = |expression: &Expression<'_>| -> Option<String> {
+        let Expression::Access(Access::ClassConstant(access)) = unparenthesized(expression) else {
+            return None;
+        };
+        let Expression::Identifier(name) = access.class else {
+            return None;
+        };
+        let written = String::from_utf8_lossy(name.value()).to_ascii_lowercase();
+        Some(match written.strip_prefix('\\') {
+            Some(full) => full.to_owned(),
+            None => imports
+                .iter()
+                .find(|(short, _)| *short == written)
+                .map_or(written.clone(), |(_, full)| full.clone()),
+        })
+    };
+    let package = "spatie\\responsecache\\";
+    for (key, expected) in [
+        (
+            "cache_profile",
+            "cacheprofiles\\cacheallsuccessfulgetrequests",
+        ),
+        ("hasher", "hasher\\defaulthasher"),
+        ("serializer", "serializers\\jsonserializer"),
+    ] {
+        if let Some(value) = entry(array, key)
+            && class_of(value) != Some(format!("{package}{expected}"))
+        {
+            return Err((value.span(), PACKAGE_CLASS.to_owned()));
+        }
+    }
+    if let Some(value) = entry(array, "replacers") {
+        let one = match unparenthesized(value) {
+            Expression::Array(list) => {
+                let items: Vec<_> = list.elements.iter().collect();
+                matches!(items.as_slice(), [ArrayElement::Value(item)]
+                    if class_of(item.value) == Some(format!("{package}replacers\\csrftokenreplacer")))
+            }
+            _ => false,
+        };
+        if !one {
+            return Err((value.span(), PACKAGE_CLASS.to_owned()));
+        }
+    }
+    Ok(())
+}
+
+const PACKAGE_CLASS: &str = "the response cache converts only with the package's own profile, hasher, serializer and token replacer (P2R-772)";
 
 /// The lowercase name a function call or a static call names, without a leading `\`.
 fn name_of(identifier: &Identifier<'_>) -> String {
@@ -300,6 +424,21 @@ fn valid(expression: &Expression<'_>) -> Result<(), Fault> {
 /// The Rust of a key's value that the server evaluates at start, a
 /// `Result<crate::php2rust::web::setting::Value, String>` (P2R-751); the error is the span of the
 /// first value outside the evaluated forms.
+/// The value of a product of integer literals that stays an `int` in PHP.
+fn product(expression: &Expression<'_>) -> Option<i64> {
+    match unparenthesized(expression) {
+        Expression::Literal(Literal::Integer(integer)) => {
+            integer.value.and_then(|value| i64::try_from(value).ok())
+        }
+        Expression::Binary(binary)
+            if matches!(binary.operator, BinaryOperator::Multiplication(_)) =>
+        {
+            product(binary.lhs)?.checked_mul(product(binary.rhs)?)
+        }
+        _ => None,
+    }
+}
+
 fn evaluated(expression: &Expression<'_>) -> Result<String, Span> {
     let fault = || Err(expression.span());
     let web = "crate::php2rust::web::setting";
@@ -360,6 +499,15 @@ fn evaluated(expression: &Expression<'_>) -> Result<String, Span> {
                 _ => return fault(),
             };
             format!("{web}::{cast}({}?)", evaluated(unary.operand)?)
+        }
+        // A product of integer literals, such as `60 * 60 * 24 * 7` (P2R-772).
+        Expression::Binary(binary)
+            if matches!(binary.operator, BinaryOperator::Multiplication(_)) =>
+        {
+            let Some(value) = product(expression) else {
+                return fault();
+            };
+            format!("Ok::<_, String>({web}::Value::Int({value}))")
         }
         Expression::Binary(binary)
             if matches!(binary.operator, BinaryOperator::StringConcat(_)) =>

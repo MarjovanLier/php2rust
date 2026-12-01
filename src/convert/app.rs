@@ -436,13 +436,14 @@ pub fn web_table(file: ReadFile, health: bool, views: &[String]) -> Result<Strin
             &["GET", "HEAD"],
             "(?s)^/up$",
             "Action::Health".to_owned(),
+            false,
         ));
     }
     let mut names = Vec::new();
     match web_routes(&mut cursor, health, views, &mut names) {
         Ok(routes) => {
-            for (methods, pattern, action) in routes {
-                entries.push(web_entry(methods, &pattern, action));
+            for (methods, pattern, action, cached) in routes {
+                entries.push(web_entry(methods, &pattern, action, cached));
             }
             let names: Vec<String> = names
                 .iter()
@@ -479,21 +480,22 @@ pub fn web_table(file: ReadFile, health: bool, views: &[String]) -> Result<Strin
 }
 
 /// One entry of a site app's `ROUTES`.
-fn web_entry(methods: &[&str], pattern: &str, action: String) -> String {
+fn web_entry(methods: &[&str], pattern: &str, action: String, cached: bool) -> String {
     let methods: Vec<String> = methods
         .iter()
         .map(|method| printer::quote(method))
         .collect();
     format!(
-        "    Route {{\n        methods: &[{}],\n        pattern: {},\n        action: {action},\n    }},",
+        "    Route {{\n        methods: &[{}],\n        pattern: {},\n        action: {action},\n        cached: {cached},\n    }},",
         methods.join(", "),
         printer::quote(pattern)
     )
 }
 
 /// A route of `routes/web.php`: its methods, the pattern Laravel's router matches the
-/// decoded path against, and the Rust of its action.
-type WebRoute = (&'static [&'static str], String, String);
+/// decoded path against, the Rust of its action, and whether the response cache holds it
+/// (P2R-770).
+type WebRoute = (&'static [&'static str], String, String, bool);
 
 /// The statements of `routes/web.php`.
 fn web_routes(
@@ -508,12 +510,29 @@ fn web_routes(
     let mut found: Vec<WebRoute> = Vec::new();
     // The path of each route of `found`, without its leading and trailing `/`.
     let mut keys: Vec<String> = Vec::new();
+    // Inside `Route::middleware(CacheResponse::class)->group(..)` (P2R-770).
+    let mut cached = false;
     while cursor.peek().is_some() {
+        if cached && cursor.peek() == Some("}") {
+            cursor.expect_all("} ) ;")?;
+            cached = false;
+            continue;
+        }
         let at = cursor.at;
         if cursor.class(&uses)? != "illuminate\\support\\facades\\route" {
             return Err(at);
         }
         cursor.expect("::")?;
+        if !cached && cursor.eat("middleware") {
+            cursor.expect("(")?;
+            let class_at = cursor.at;
+            if cursor.class(&uses)? != "spatie\\responsecache\\middlewares\\cacheresponse" {
+                return Err(class_at);
+            }
+            cursor.expect_all(":: class ) -> group ( function ( ) : void {")?;
+            cached = true;
+            continue;
+        }
         let redirect = if cursor.eat("permanentRedirect") {
             true
         } else if cursor.eat("get") {
@@ -673,10 +692,10 @@ fn web_routes(
         }
         pattern.push('$');
         match earlier {
-            Some(index) => found[index] = (methods, pattern, action),
+            Some(index) => found[index] = (methods, pattern, action, cached),
             None => {
                 keys.push(shown);
-                found.push((methods, pattern, action));
+                found.push((methods, pattern, action, cached));
             }
         }
     }
@@ -804,6 +823,41 @@ pub fn site_config(
                     || "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned(),
                     |(_, value)| value.clone(),
                 );
+            entries.push(format!("        ({}, {value}?),", printer::quote(&full)));
+        }
+    }
+    // A package's config, where the site installs the package: the site's own file, else
+    // the package's copy (P2R-772).
+    for (name, path, keys) in super::laravel_config::PACKAGES {
+        let Ok(source) = std::fs::read(input.join(path)) else {
+            continue;
+        };
+        let file = File::ephemeral(Cow::Owned(path.as_bytes().to_vec()), Cow::Owned(source));
+        let stock =
+            super::laravel_config::read(&file, name, false).map_err(|(span, message)| {
+                let problem = Problem {
+                    file: file.id,
+                    start: span.start.offset,
+                    end: span.end.offset,
+                    origin: Origin::Tool,
+                    message,
+                };
+                problem::render_files(&[(shown(path).as_str(), &file)], vec![problem])
+            })?;
+        for key in keys {
+            let full = format!("{name}.{key}");
+            // Laravel merges a package's config by top-level key: the site's entry, when
+            // it has one, replaces the package's whole entry.
+            let top = format!("{name}.{}", key.split('.').next().unwrap_or_default());
+            let site_has = own
+                .iter()
+                .any(|(other, _)| *other == top || other.starts_with(&format!("{top}.")));
+            let from = if site_has { own } else { &stock };
+            let found = from.iter().find(|(other, _)| *other == full);
+            let value = found.map_or_else(
+                || "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned(),
+                |(_, value)| value.clone(),
+            );
             entries.push(format!("        ({}, {value}?),", printer::quote(&full)));
         }
     }

@@ -813,13 +813,15 @@ harness skips those fixtures and says so:
 
 An `e2e` fixture with `app` in place of `subject` sends HTTP requests to a whole app in
 `tests/differential/apps/` (P2R-610, P2R-611): `demo` is a JSON API, `site` a
-server-rendered site. Each has its own `composer.lock`; install it once in each app's
-directory, as for the Laravel fixtures.
+server-rendered site, and `site-cache` a site behind a response cache, which needs PHP 8.4
+(P2R-770). Each has its own `composer.lock`; install it once in each app's directory, as
+for the Laravel fixtures.
 
 ```sh
 composer install --working-dir tests/differential/laravel
 composer install --working-dir tests/differential/apps/demo
 composer install --working-dir tests/differential/apps/site
+composer install --ignore-platform-req=php --working-dir tests/differential/apps/site-cache
 cargo test --test differential                          # every tier
 PHP2RUST_FIXTURE=p2r-410 cargo test --test differential  # the fixtures whose name holds p2r-410
 ```

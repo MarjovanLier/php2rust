@@ -1126,6 +1126,9 @@ fn percent_decoded(encoded: &str) -> String {
 /// to that one server (P2R-610).
 fn http(fixture: &Fixture) -> Result<(), String> {
     let work = scratch(fixture);
+    // A response cache, PHP's and the converted server's, starts empty in each run
+    // (P2R-771).
+    let _ = fs::remove_dir_all(fixture.subject.join("storage/framework/cache"));
     // The folders a deployed app has, where Blade writes its compiled views (P2R-611).
     for dir in [
         "storage/framework/views",

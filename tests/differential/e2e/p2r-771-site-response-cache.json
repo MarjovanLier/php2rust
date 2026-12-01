@@ -1,0 +1,98 @@
+{
+  "app": "site-cache",
+  "php": ["8.4", "8.5", "8.6"],
+  "masks": [
+    {"pattern": "(XSRF-TOKEN|laravel_session)=[^;]+", "with": "$1=<value>"},
+    {"pattern": "expires=[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", "with": "expires=<date>"},
+    {"pattern": "Max-Age=7199;", "with": "Max-Age=7200;"},
+    {"pattern": "name=\"_token\" value=\"[A-Za-z0-9]{40}\"", "with": "name=\"_token\" value=\"<token>\""}
+  ],
+  "cases": [
+    {
+      "name": "first-answer-is-stored",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache, private",
+          "Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; httponly; samesite=lax"
+        },
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "hit-keeps-the-first-scheme-and-a-fresh-token",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https"}},
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache, private",
+          "Set-Cookie": "XSRF-TOKEN=<value>; expires=<date>; Max-Age=7200; path=/; secure; samesite=lax, laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; secure; httponly; samesite=lax"
+        },
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"
+      }
+    },
+    {
+      "name": "ignored-query-key-hits",
+      "request": {"method": "GET", "path": "/?utm_source=mail", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "other-query-misses",
+      "request": {"method": "GET", "path": "/?b=1&a=2", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost\">Home</a>\n    <form method=\"post\" action=\"https://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "query-in-other-order-hits",
+      "request": {"method": "GET", "path": "/?a=2&b=1&utm_term=x", "headers": {"Host": "localhost"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost\">Home</a>\n    <form method=\"post\" action=\"https://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "dot-and-underscore-share-an-entry",
+      "request": {"method": "GET", "path": "/?c.d=1", "headers": {"Host": "localhost"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "dot-and-underscore-share-an-entry-hit",
+      "request": {"method": "GET", "path": "/?c_d=1", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "forwarded-prefix-misses",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Forwarded-Prefix": "/p"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost/p\">Home</a>\n    <form method=\"post\" action=\"https://localhost/p/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "xhr-reads-the-cache",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Requested-With": "XMLHttpRequest"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "xhr-is-not-stored",
+      "request": {"method": "GET", "path": "/?x=1", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Requested-With": "XMLHttpRequest"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost\">Home</a>\n    <form method=\"post\" action=\"https://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "after-an-xhr-the-next-get-is-stored",
+      "request": {"method": "GET", "path": "/?x=1", "headers": {"Host": "localhost"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"http://localhost\">Home</a>\n    <form method=\"post\" action=\"http://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "excluded-header-bypasses",
+      "request": {"method": "GET", "path": "/", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https", "X-Inertia": "true"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost\">Home</a>\n    <form method=\"post\" action=\"https://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    },
+    {
+      "name": "gone-is-not-stored",
+      "request": {"method": "GET", "path": "/feed", "headers": {"Host": "localhost"}},
+      "response": {"status": 410, "headers": {"Content-Type": "text/html; charset=utf-8"}, "body": ""}
+    },
+    {
+      "name": "route-outside-the-group-is-not-cached",
+      "request": {"method": "GET", "path": "/fresh", "headers": {"Host": "localhost", "X-Forwarded-Proto": "https"}},
+      "response": {"status": 200, "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<body>\n    <a href=\"https://localhost\">Home</a>\n    <form method=\"post\" action=\"https://localhost/fresh\">\n        <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    </form>\n</body>\n</html>\n"}
+    }
+  ]
+}

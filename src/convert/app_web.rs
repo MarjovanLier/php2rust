@@ -413,6 +413,8 @@ pub struct Route {
     pub methods: &'static [&'static str],
     pub pattern: &'static str,
     pub action: Action,
+    /// Whether the response cache holds the route's answers (P2R-770).
+    pub cached: bool,
 }
 
 /// What the server reads from its config at start (P2R-723, P2R-752).
@@ -420,6 +422,169 @@ struct Settings {
     key: Vec<u8>,
     cookie: String,
     app_name: String,
+    /// The response cache's config, where the site has the package (P2R-772).
+    cache: Option<CacheConfig>,
+}
+
+/// What the response cache reads from `config/responsecache.php` (P2R-771, P2R-772).
+struct CacheConfig {
+    enabled: bool,
+    lifetime: u64,
+    bypass: Option<(String, String)>,
+    excluded: Vec<String>,
+    ignored: Vec<String>,
+}
+
+/// The mark the package stores in place of the CSRF token (P2R-771).
+const TOKEN_MARK: &str = "<laravel-responsecache-csrf-token-here>";
+
+/// The response cache's key of a request to a cached route, or `None` when the package
+/// neither reads nor stores an entry for it: an excluded header, the bypass header, or
+/// the cache switched off. Only a `GET` is ever stored, so another method's key finds
+/// nothing and is left out here (P2R-771).
+fn cache_key(
+    route: &Route,
+    method: &str,
+    headers: &[(String, Vec<u8>)],
+    origin: &Origin,
+    target: &str,
+) -> Option<String> {
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_slice())
+    };
+    let config = settings().cache.as_ref()?;
+    if !route.cached || !config.enabled || method != "GET" {
+        return None;
+    }
+    if config.excluded.iter().any(|name| header(name).is_some()) {
+        return None;
+    }
+    if let Some((name, value)) = &config.bypass
+        && !value.is_empty()
+        && value != "0"
+        && header(name) == Some(value.as_bytes())
+    {
+        return None;
+    }
+    let target = target.split('#').next().unwrap_or_default();
+    let query = target.split_once('?').map_or("", |(_, query)| query);
+    // `getQueryString()`, then, with ignored keys, `parse_str` of it without those keys:
+    // two queries share an entry when PHP's `http_build_query` gives both the same text,
+    // which is when `parse_str` gives both the same list.
+    let normalized = normalized_query(query.as_bytes());
+    let query = if config.ignored.is_empty() || normalized.is_empty() {
+        normalized
+    } else {
+        let kept: Vec<(String, http::Input)> = http::parse_str(normalized.as_bytes())
+            .into_iter()
+            .filter(|(name, _)| !config.ignored.contains(name))
+            .collect();
+        if kept.is_empty() {
+            String::new()
+        } else {
+            format!("{kept:?}")
+        }
+    };
+    // The host, `getBaseUrl()` (the trusted forwarded prefix), `getPathInfo()`, the query
+    // and the method.
+    let key = format!(
+        "{}\n{}{}\n{query}\nGET",
+        origin.host,
+        origin.prefix,
+        http::path_info(target)
+    );
+    use sha2::Digest;
+    Some(
+        sha2::Sha256::digest(key.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+/// The file of a cache entry, in the server's working directory (P2R-771).
+fn cache_file(key: &str) -> std::path::PathBuf {
+    std::path::Path::new("storage/framework/cache/php2rust-responsecache").join(key)
+}
+
+/// A stored answer younger than the lifetime, with the session's token in place of the
+/// mark (P2R-771).
+fn cache_read(key: &str, token: &str) -> Option<Response> {
+    let text = std::fs::read_to_string(cache_file(key)).ok()?;
+    let (head, body) = text.split_once("\n\n")?;
+    let mut lines = head.lines();
+    let expires: u64 = lines.next()?.parse().ok()?;
+    let status: u16 = lines.next()?.parse().ok()?;
+    if now() >= expires {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for line in lines {
+        let (name, value) = line.split_once('\t')?;
+        let name = STORED_HEADERS.iter().find(|known| **known == name)?;
+        headers.push((*name, value.as_bytes().to_vec()));
+    }
+    // The package puts the session's token back only when it has one.
+    let body = if token.is_empty() {
+        body.to_owned()
+    } else {
+        body.replace(TOKEN_MARK, token)
+    };
+    Some(Response {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// The headers a route's own answer carries, which an entry stores; the pipeline around
+/// the route adds the others again on a hit, as it does in PHP (P2R-771).
+const STORED_HEADERS: [&str; 3] = ["Cache-Control", "Content-Type", "Location"];
+
+/// Stores an answer of status 2xx or 3xx with a text or JSON type, its token replaced by
+/// the mark, until the lifetime ends (P2R-771).
+fn cache_write(key: &str, answer: &Response, token: &str) {
+    let Some(config) = settings().cache.as_ref() else {
+        return;
+    };
+    let content_type = answer
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+        .map(|(_, value)| String::from_utf8_lossy(value).into_owned())
+        .unwrap_or_default();
+    let typed = content_type.starts_with("text/")
+        || content_type.contains("/json")
+        || content_type.contains("+json");
+    if !(200..400).contains(&answer.status) || !typed {
+        return;
+    }
+    let mut head = format!("{}\n{}\n", now() + config.lifetime, answer.status);
+    for (name, value) in &answer.headers {
+        let value = String::from_utf8_lossy(value);
+        // An answer with a header outside the stored set, or one that cannot be kept on
+        // one line, stays uncached.
+        if !STORED_HEADERS.contains(name) || value.contains(['\n', '\r']) {
+            return;
+        }
+        head.push_str(&format!("{name}\t{value}\n"));
+    }
+    let body = if token.is_empty() {
+        answer.body.clone()
+    } else {
+        answer.body.replace(token, TOKEN_MARK)
+    };
+    let file = cache_file(key);
+    let text = format!("{head}\n{body}");
+    // A store that cannot be written leaves the answer uncached, as a lost cache does.
+    if let Some(parent) = file.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::write(&file, text);
+    }
 }
 
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -527,10 +692,60 @@ pub fn start() -> Result<(), String> {
         }
         other => return Err(refused("session.cookie", &other)),
     };
+    // The response cache's config, where the site has the package (P2R-772).
+    let cache = if values.iter().any(|(key, _)| *key == "responsecache.enabled") {
+        let texts = |key: &str| -> Result<Vec<String>, String> {
+            match value(key) {
+                Value::List(items) => items
+                    .into_iter()
+                    .map(|item| match item {
+                        Value::Text(text) => Ok(text),
+                        other => Err(refused(key, &other)),
+                    })
+                    .collect(),
+                other => Err(refused(key, &other)),
+            }
+        };
+        let enabled = match value("responsecache.enabled") {
+            Value::Bool(enabled) => enabled,
+            other => return Err(refused("responsecache.enabled", &other)),
+        };
+        let lifetime = match value("responsecache.cache.lifetime_in_seconds") {
+            Value::Int(seconds) if seconds > 0 => seconds.unsigned_abs(),
+            other => return Err(refused("responsecache.cache.lifetime_in_seconds", &other)),
+        };
+        if !matches!(value("responsecache.minimum_requests.count"), Value::Int(count) if count <= 1)
+        {
+            let count = value("responsecache.minimum_requests.count");
+            return Err(refused("responsecache.minimum_requests.count", &count));
+        }
+        if value("responsecache.debug.enabled") != Value::Bool(false) {
+            let debug = value("responsecache.debug.enabled");
+            return Err(refused("responsecache.debug.enabled", &debug));
+        }
+        let bypass = match (
+            value("responsecache.bypass.header_name"),
+            value("responsecache.bypass.header_value"),
+        ) {
+            (Value::Text(name), Value::Text(header)) if !name.is_empty() => Some((name, header)),
+            (Value::Null | Value::Text(_), _) => None,
+            (other, _) => return Err(refused("responsecache.bypass.header_name", &other)),
+        };
+        Some(CacheConfig {
+            enabled,
+            lifetime,
+            bypass,
+            excluded: texts("responsecache.excluded_request_headers")?,
+            ignored: texts("responsecache.ignored_query_parameters")?,
+        })
+    } else {
+        None
+    };
     let _ = SETTINGS.set(Settings {
         key,
         cookie,
         app_name,
+        cache,
     });
     Ok(())
 }
@@ -1012,7 +1227,11 @@ fn web(
     };
     let token = token.unwrap_or_default();
     let mut answer = if reading || same_origin || matched {
-        let mut answer = match route.action {
+        // The response cache answers from its store, or stores the answer (P2R-771).
+        let key = cache_key(route, method, headers, origin, target);
+        let hit = key.as_deref().and_then(|key| cache_read(key, &token));
+        let stored = hit.is_some();
+        let mut answer = hit.unwrap_or_else(|| match route.action {
             Action::Redirect(to) => redirect(to),
             // A view's page, which reads the request through the trusted proxies (P2R-761).
             Action::View(view) => {
@@ -1036,7 +1255,12 @@ fn web(
                 ],
                 body: String::new(),
             },
-        };
+        });
+        // An XHR reads the cache but is never stored (`shouldCacheRequest`).
+        let xhr = header("X-Requested-With") == Some(b"XMLHttpRequest".as_slice());
+        if let Some(key) = key.as_deref().filter(|_| !stored && !xhr) {
+            cache_write(key, &answer, &token);
+        }
         answer.headers.push((
             "Set-Cookie",
             cookie_header("XSRF-TOKEN", &token, false, origin.secure, &settings.key),

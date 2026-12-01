@@ -985,6 +985,16 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                 .flatten()
                 .zip(app.read.prepended.iter().copied())
                 .collect();
+            // When the views are the only namespace that declares functions, their
+            // namespace is the crate's root (P2R-172), not a module.
+            let at_root = !files
+                .iter()
+                .any(|(name, _)| name == "blade_views.rs" || name.starts_with("blade_views/"));
+            let routes = if at_root {
+                routes.replace("crate::blade_views::", "crate::")
+            } else {
+                routes
+            };
             let routes = format!(
                 "{routes}{}{settings}",
                 convert::app::pipeline(&paths, app.site.trusted)

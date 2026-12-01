@@ -328,6 +328,39 @@ fn a_site_reads_its_providers_and_preload() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-770: a site's route group converts only behind the response cache.
+#[test]
+fn a_route_group_of_other_middleware_stops() {
+    let web = "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::middleware(Other::class)->group(function (): void {\n    Route::permanentRedirect('/blog', '/posts');\n});\n";
+    let Some(dir) = site("group", |root| {
+        fs::write(root.join("routes/web.php"), web).expect("write");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/routes/web.php:5:19: this is outside the form of routes/web.php that the tool reads (P2R-721)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-772: the response cache converts only with the package's own classes.
+#[test]
+fn a_response_cache_of_another_hasher_stops() {
+    let config = "<?php\n\nuse Spatie\\ResponseCache\\Hasher\\DefaultHasher;\n\nreturn [\n    'enabled' => true,\n    'hasher' => App\\Hasher::class,\n];\n";
+    let Some(dir) = site("cache-hasher", |root| {
+        fs::create_dir_all(root.join("config")).expect("mkdir");
+        fs::write(root.join("config/responsecache.php"), config).expect("write");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/config/responsecache.php:7:17: the response cache converts only with the package's own profile, hasher, serializer and token replacer (P2R-772)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-702: an API app stops on a config file of Laravel's own name, even in the form of
 /// literals; a site reads it by P2R-750.
 #[test]

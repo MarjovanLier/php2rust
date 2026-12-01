@@ -4511,7 +4511,8 @@ relations and every other query method still stop.
   `where` would filter otherwise (P2R-451 checks this for `when()`).
 - **P2R-414** These stop, by P2R-135 and P2R-153: any other call on a
   model, a model class or a query (`firstOrCreate(..)`,
-  `orderBy(..)`, `where` with an operator or a closure, `update(..)`,
+  `orderBy(..)`, `where` with an operator other than P2R-475's or with a
+  closure, `update(..)`,
   `save()`); these forms on a model without a struct; `find` with an
   argument of another type (`find('2')`, which Laravel accepts as well);
   a named or unpacked argument (`where('c', value: $v)`, which Laravel
@@ -5042,6 +5043,24 @@ leaves out `casts()`, while every use of the relation keeps stopping.
   site's `vendor/laravel/framework` (measured on PHP 8.3 and 8.6 on 1 Dec
   2026: with `scopeLatest` on the model, `->latest()` still ordered by
   `created_at`). Every other method keeps P2R-401's rule.
+- **P2R-475** In a chain of P2R-413, P2R-421 or P2R-441 (through
+  `query()`), these links MUST convert to one more
+  condition of the store's closure each, in source order: `whereNull('<c>')`
+  and `whereNotNull('<c>')`, where `<c>` names a nullable field of the
+  struct, as a test that the field is `None` or `Some`; and
+  `where('<c>', '<op>', now())`, where `<c>` names a date field of
+  P2R-405, `<op>` is one of `<`, `<=`, `>` and `>=`, and `now()` is
+  Laravel's helper, as a test that the stored text compares so with the
+  current time written `Y-m-d H:i:s` in UTC, byte by byte, as SQLite
+  compares two texts; a null field passes no such test, as SQL's
+  comparison with NULL is not true. The output reads the time once per
+  query, before the first row, as Laravel binds `now()` once. Measured
+  on PHP 8.3 to 8.6 on 1 Dec 2026 with the demo site's `scopeWritten`
+  (P2R-474) and `firstOrFail()`: a page with content and a past
+  `created_at` answers 200, a page without content, one dated 2999 and
+  a missing slug answer the site's own 404 view. These stop: `whereNull`
+  or `whereNotNull` of a field that is not nullable or of a column left
+  out, and `where` with an operator in any other form (P2R-414).
 - **P2R-471** A call of a relation method (`$m->journalLines()`), a read
   of a relation as a property (`$m->journalLines`, which has no field of
   the struct, P2R-134) and every other use of the relation MUST still
@@ -7308,6 +7327,19 @@ view's variables; a null model takes the view's `@else`.
   passes data to and a closure route also shows MUST stop at the
   controller's call with `every call of the view <name> passes the same
   keys (P2R-782)`.
+- **P2R-783** A method of P2R-781 that may throw (a chain of P2R-421
+  in its body) converts to a method that returns `Result<String,
+  PhpException>`, and its route MUST answer as Laravel's handler does
+  inside the `web` group, after the session and the `XSRF-TOKEN` cookie
+  as for any page: Eloquent's `ModelNotFoundException` with 404, as the
+  site's own 404 view (P2R-760) for a request that does not want JSON,
+  as Laravel's 404 page where the site has none, and as `{"message":
+  "<the exception's message>"}` for one that wants JSON (P2R-707); any
+  other exception with the 500 of a panic. The response cache stores no
+  such answer (P2R-771). Measured on the demo site on PHP 8.3 to 8.6 on
+  1 Dec 2026: `firstOrFail()` without a match answers 404 with the own
+  404 view and `Set-Cookie` for `XSRF-TOKEN` and the session, and with
+  JSON `No query results for model [App\Models\Page].`
 
 ## 80. JSON documents (ADR 0018, decision 14)
 

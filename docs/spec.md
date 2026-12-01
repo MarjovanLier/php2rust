@@ -5319,8 +5319,12 @@ own tests check them (P2R-609).
   An app that does not convert or a crate that does not build fails the
   fixture with php2rust's or cargo's output.
 - **P2R-611** For a site app (P2R-720) an `app` fixture MAY also give
-  `masks`, as a `golden` fixture does (P2R-605), and the harness MUST, on
-  each side: start the server with `APP_KEY` set to
+  `masks`, as a `golden` fixture does (P2R-605), and `seed`, the class of a
+  seeder of the app (`Database\Seeders\<Name>`), which the harness MUST
+  run with `artisan db:seed --class=<seed> --force` on each side's
+  database after `artisan migrate`, so a case can read rows that no route
+  writes; a seeder writes fixed values, its times included. The harness
+  MUST, on each side: start the server with `APP_KEY` set to
   `base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=` beside the
   variables of P2R-610; keep a cookie jar that each `Set-Cookie` of an
   answer sets by its name, in the order first set, and send it as one

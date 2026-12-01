@@ -107,6 +107,77 @@ pub fn scopes(sources: &[&str]) -> Vec<Scope> {
     found
 }
 
+/// The lowercase names of the methods of Laravel's Eloquent `Builder` and of the traits it
+/// uses, read from the site's `vendor/` through Laravel's PSR-4 layout. PHP calls such a
+/// method itself, so a scope of that name is never reached through `__call` (P2R-474).
+pub fn builder_methods(input: &std::path::Path) -> Vec<String> {
+    let source_of = |class: &str| {
+        let path = input
+            .join("vendor/laravel/framework/src")
+            .join(format!("{}.php", class.replace('\\', "/")));
+        std::fs::read_to_string(path).ok()
+    };
+    let mut methods = Vec::new();
+    let mut pending = vec!["Illuminate\\Database\\Eloquent\\Builder".to_owned()];
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(class) = pending.pop() {
+        if seen.contains(&class) {
+            continue;
+        }
+        seen.push(class.clone());
+        let Some(source) = source_of(&class) else {
+            continue;
+        };
+        let file = File::ephemeral(
+            Cow::Borrowed(b"builder.php"),
+            Cow::Owned(source.into_bytes()),
+        );
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &file);
+        let names = NameResolver::new(&arena).resolve(program);
+        let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
+        let mut at = 0;
+        while at < statements.len() {
+            match statements[at] {
+                Statement::Namespace(namespace) => {
+                    statements.extend(namespace.statements().iter());
+                }
+                Statement::Class(found) => found.members.iter().for_each(|member| {
+                    collect_member(member, &names, &mut methods, &mut pending);
+                }),
+                Statement::Trait(found) => found.members.iter().for_each(|member| {
+                    collect_member(member, &names, &mut methods, &mut pending);
+                }),
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    methods
+}
+
+/// A method's lowercase name, or the full names of the traits a `use` names.
+fn collect_member(
+    member: &ClassLikeMember<'_>,
+    names: &mago_names::ResolvedNames<'_>,
+    methods: &mut Vec<String>,
+    pending: &mut Vec<String>,
+) {
+    match member {
+        ClassLikeMember::Method(method) => {
+            methods.push(String::from_utf8_lossy(method.name.value).to_ascii_lowercase());
+        }
+        ClassLikeMember::TraitUse(used) => {
+            for name in used.trait_names.iter() {
+                let full = names.resolve(&name.span().start).unwrap_or(name.value());
+                let full = String::from_utf8_lossy(full);
+                pending.push(full.trim_start_matches('\\').to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Lowers the methods that `routed` names, as (class, method) with the class's full name
 /// in lower case and the method as declared, of the classes in `source`; `None` when the file declares none of
 /// them. `views` names the site's own views. `Err` holds the offset of the method's name
@@ -650,6 +721,23 @@ mod tests {
         // A function `now` in any file keeps a scope that calls now() out.
         let own_now = "<?php\n\nnamespace App;\n\nfunction now(): int\n{\n    return 1;\n}\n";
         assert_eq!(scopes(&[MODEL, own_now]), []);
+    }
+
+    #[test]
+    fn a_builder_method_hides_a_scope_of_its_name() {
+        let demo =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+        if !demo.join("vendor/autoload.php").is_file() {
+            return;
+        }
+        let methods = builder_methods(&demo);
+        // `latest` comes from a trait of the Builder, measured to win over a scope.
+        for name in ["latest", "where", "first", "with"] {
+            assert!(methods.iter().any(|method| method == name), "{name}");
+        }
+        for name in ["written", "published"] {
+            assert!(!methods.iter().any(|method| method == name), "{name}");
+        }
     }
 
     #[test]

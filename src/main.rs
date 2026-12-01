@@ -945,6 +945,7 @@ fn lower_controllers(
     views: &[String],
     routes: &str,
     view_source: &dyn Fn(&str) -> Option<(String, String)>,
+    builder: &[String],
 ) -> (Vec<(String, Vec<String>)>, String) {
     let mut data: Vec<(String, Vec<String>)> = Vec::new();
     let mut problems = String::new();
@@ -959,8 +960,11 @@ fn lower_controllers(
         .iter()
         .map(|input| String::from_utf8_lossy(&input.source).into_owned())
         .collect();
-    let scopes =
+    // A scope that Eloquent's Builder has a method of the name for is never reached, so its
+    // calls stay as they are (P2R-474).
+    let mut scopes =
         convert::controller_lower::scopes(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    scopes.retain(|(_, name, _)| !builder.contains(name));
     for input in inputs.iter() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
         match convert::controller_lower::lower(
@@ -1290,6 +1294,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         &site_views,
         routes_seen,
         &view_source,
+        &convert::controller_lower::builder_methods(app.input),
     );
     problems.push_str(&lines);
     let types = component_types(

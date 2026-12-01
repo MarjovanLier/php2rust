@@ -718,7 +718,12 @@ fn lower_views(
     };
     let mut lowered = Vec::new();
     for (name, view, source) in &sources {
-        if view.starts_with("errors.") {
+        // The own error views of 404, which the site serves, and of 403, 429 and 503, which
+        // it never answers, lower; any other stops (P2R-760).
+        let own_error = view
+            .strip_prefix("errors.")
+            .is_some_and(|status| OWN_ERROR_VIEWS.contains(&status));
+        if view.starts_with("errors.") && !own_error {
             problems.push_str(&format!(
                 "{}:1:1: a site's own error view replaces Laravel's, which the converted site does not serve yet (P2R-760)\n",
                 below(name)
@@ -733,8 +738,8 @@ fn lower_views(
             continue;
         }
         // Laravel renders a view only by its name: one the site names nowhere is never
-        // rendered (P2R-760).
-        if !named(view) {
+        // rendered (P2R-760), apart from its own error views, which Laravel finds by status.
+        if !named(view) && !own_error {
             continue;
         }
         let own = component(view).unwrap_or_default();
@@ -795,6 +800,30 @@ fn php_texts(directory: &Path) -> Vec<String> {
 /// The problem line of a view at the byte offset `at`, which the lowering does not read.
 fn view_problem(shown: String, source: &str, at: usize) -> String {
     problem_at(shown, source, at, convert::blade_lower::FORM)
+}
+
+/// The statuses whose own error view a site may hold: 404, which the converted site
+/// serves, and 403, 429 and 503, which it never answers (P2R-760).
+const OWN_ERROR_VIEWS: [&str; 4] = ["404", "403", "429", "503"];
+
+/// The `OWN_ERRORS` table of a site's routes module: each status whose own error view the
+/// converted site serves, with the view's function (P2R-760).
+fn own_errors(views: &[String]) -> String {
+    let served: Vec<String> = views
+        .iter()
+        .filter(|view| *view == "errors.404")
+        .map(|view| {
+            format!(
+                "    (404, crate::blade_views::{}),",
+                convert::blade_lower::function_name(view)
+            )
+        })
+        .collect();
+    format!(
+        "\n/// Each status whose own error view the site serves, with the view (P2R-760).\npub const OWN_ERRORS: [(u16, fn(&crate::php2rust::http::Request) -> String); {}] = [\n{}\n];\n",
+        served.len(),
+        served.join("\n")
+    )
 }
 
 /// The line of a problem with `message` at the byte offset `at` of `source` (P2R-03).
@@ -1039,7 +1068,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                 {
                     problems.push_str(&lines);
                 }
-                routes_text = Some(text);
+                routes_text = Some(format!("{text}{}", own_errors(&views)));
             }
             Err(lines) => problems.push_str(&lines),
         }

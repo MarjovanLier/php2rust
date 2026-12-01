@@ -3371,15 +3371,17 @@ fn a_site_view_outside_its_forms_stops() {
     );
     fs::remove_dir_all(&dir).expect("clean up");
     let Some(dir) = site("own-view", |root| {
-        let file = root.join("resources/views/errors/404.blade.php");
+        // The site serves its own 404 and never answers 403, 429 or 503; another status's
+        // own view stops.
+        let file = root.join("resources/views/errors/500.blade.php");
         fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
-        fs::write(file, "<p>Lost</p>\n").expect("write");
+        fs::write(file, "<p>Broken</p>\n").expect("write");
     }) else {
         return;
     };
     stops(
         &dir,
-        "app/resources/views/errors/404.blade.php:1:1: a site's own error view replaces Laravel's, which the converted site does not serve yet (P2R-760)\n",
+        "app/resources/views/errors/500.blade.php:1:1: a site's own error view replaces Laravel's, which the converted site does not serve yet (P2R-760)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }

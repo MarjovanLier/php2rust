@@ -894,8 +894,8 @@ pub fn handle(
                 // From `TrustProxies` on, the request reads through the trusted proxies.
                 Some(body) => routes::appended(
                     &request.clone().with_headers(headers, routes::TRUSTED),
-                    &|_: &http::Request| {
-                        routed(method, target, headers, body, &origin, arrived, json)
+                    &|request: &http::Request| {
+                        routed(request, method, target, headers, body, &origin, arrived, json)
                     },
                 ),
             };
@@ -1206,7 +1206,9 @@ fn patterns() -> &'static [::regex::Regex] {
 }
 
 /// The route a request takes, or the router's own answer (P2R-722).
+#[allow(clippy::too_many_arguments)]
 fn routed(
+    request: &http::Request,
     method: &str,
     target: &str,
     headers: &[(String, Vec<u8>)],
@@ -1261,6 +1263,19 @@ fn routed(
         })
         .collect();
     if others.is_empty() {
+        // The site's own 404 view, outside the web group, so without a session (P2R-760).
+        if let Some((_, view)) = routes::OWN_ERRORS.iter().find(|(status, _)| *status == 404)
+            && !json
+        {
+            return Response {
+                status: 404,
+                headers: vec![
+                    ("Cache-Control", b"no-cache, private".to_vec()),
+                    ("Content-Type", b"text/html; charset=utf-8".to_vec()),
+                ],
+                body: view(request),
+            };
+        }
         return error(404, &format!("The route {path} could not be found."), json);
     }
     if method == "OPTIONS" {

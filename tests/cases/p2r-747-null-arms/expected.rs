@@ -17,12 +17,12 @@ impl Seo {
 
 pub fn times(seo: Option<&Seo>) -> String {
     let time = if let Some(seo) = seo {
-        seo.published.clone()
+        seo.published.as_deref().map(ToOwned::to_owned)
     } else {
         None
     };
     let title = if let Some(seo) = seo {
-        Some(seo.title.clone())
+        Some(seo.title.to_owned())
     } else {
         None
     };
@@ -39,6 +39,25 @@ pub fn nullable(c: bool) -> Option<String> {
     return if c { Some(String::from("a")) } else { None };
 }
 
+pub fn picked(c: bool, s: Option<&str>) -> String {
+    let t = if c {
+        s.as_deref().map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    let u = s.map(ToOwned::to_owned);
+    let v = if c {
+        None
+    } else {
+        u.as_deref().map(ToOwned::to_owned)
+    };
+    return format!(
+        "{} {}",
+        t.as_deref().unwrap_or("none"),
+        v.as_deref().unwrap_or("none")
+    );
+}
+
 fn main() {
     print!("{}", times(Some(&Seo::new(Some("t"), "T"))));
     print!(" | ");
@@ -48,5 +67,11 @@ fn main() {
     print!("\n");
     print!("{}", nullable(true).as_deref().unwrap_or("null"));
     print!("{}", nullable(false).as_deref().unwrap_or("null"));
+    print!("\n");
+    print!("{}", picked(true, Some("a")));
+    print!(" | ");
+    print!("{}", picked(false, Some("a")));
+    print!(" | ");
+    print!("{}", picked(true, None));
     print!("\n");
 }

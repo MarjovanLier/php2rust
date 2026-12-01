@@ -543,14 +543,17 @@ impl Converter<'_> {
             return None;
         }
         let (then_expr, else_expr) = if nullable_string {
+            // A place is copied whether it holds the string or lends it.
             let copied = |expr: RExpr| match expr {
-                expr if variables::chain_root(&expr).is_some() => {
-                    RExpr::Method(Box::new(expr), "clone")
-                }
+                expr if variables::chain_root(&expr).is_some() => RExpr::MethodCall(
+                    Box::new(RExpr::MethodCall(Box::new(expr), "as_deref".into(), vec![])),
+                    "map".into(),
+                    vec![RExpr::Path("ToOwned::to_owned".to_owned())],
+                ),
                 // A `string` arm, wrapped where `?string` is due (P2R-102), owned: a place
                 // copied, any other string, lent or owned, through `String::from`.
                 RExpr::Some(inner) if variables::chain_root(&inner).is_some() => {
-                    RExpr::Some(Box::new(RExpr::Method(inner, "clone")))
+                    RExpr::Some(Box::new(RExpr::Method(inner, "to_owned")))
                 }
                 RExpr::Some(inner) => RExpr::Some(Box::new(RExpr::Call(
                     "String::from".to_owned(),

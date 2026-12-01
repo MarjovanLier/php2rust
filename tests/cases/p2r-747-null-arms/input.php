@@ -25,5 +25,16 @@ function nullable(bool $c): ?string
     return $c ? 'a' : null;
 }
 
+// A parameter or a variable that may be null as the other arm.
+function picked(bool $c, ?string $s): string
+{
+    $t = $c ? $s : null;
+    $u = $s;
+    $v = $c ? null : $u;
+
+    return ($t ?? 'none') . ' ' . ($v ?? 'none');
+}
+
 echo times(new Seo('t', 'T')), ' | ', times(new Seo(null, 'T')), ' | ', times(null), "\n";
 echo nullable(true) ?? 'null', nullable(false) ?? 'null', "\n";
+echo picked(true, 'a'), ' | ', picked(false, 'a'), ' | ', picked(true, null), "\n";

@@ -243,8 +243,11 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         return invalid(reason);
     }
     let mut include = cli.include.clone();
-    if input.join("vendor").is_dir() {
-        include.push(input.join("vendor"));
+    // The factories give a model's `HasFactory<XFactory>` its type (P2R-700).
+    for dir in ["vendor", "database/factories"] {
+        if input.join(dir).is_dir() {
+            include.push(input.join(dir));
+        }
     }
     let included = match included_files(&include) {
         Ok(included) => included,

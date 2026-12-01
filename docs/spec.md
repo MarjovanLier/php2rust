@@ -363,7 +363,11 @@ requirement IDs.
   with a problem that names the type.
 - **P2R-23** Every function parameter and return type MUST be declared in the
   signature; a docblock may refine `array` to `list<T>` or to an array shape
-  (P2R-200). A missing declaration stops the conversion.
+  (P2R-200). A missing declaration stops the conversion, except a
+  parameter whose docblock `@param` names one class of the input, which
+  takes that class: Mago 1.61 reports a call that passes anything else at
+  error level (`invalid-argument`, checked on 1 Dec 2026), which stops by
+  P2R-11, so no converted call passes another value.
 - **P2R-24** A `string` parameter MUST become `&str` and a `list<T>`
   parameter MUST become `&[T]`. A function that assigns to or changes its own
   string or list parameter works on a copy, as PHP passes one (P2R-181). A

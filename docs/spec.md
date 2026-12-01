@@ -690,6 +690,10 @@ requirement IDs.
     `trim()` and a view's output with `ltrim()`, which 8.6 lets remove a
     form feed and 8.3 to 8.5 do not; the converted site keeps it, as 8.3
     to 8.5 do.
+  - An answer that a site's response cache gives (P2R-771): PHP replays
+    the stored headers under their lower-case names, the first answer's
+    `date` among them, so the page shows the time it was cached; the
+    converted site sends the time of its answer and its own header names.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -6910,6 +6914,44 @@ often an opcache preload script. None of them changes an answer.
   read and not converted, because opcache preloading compiles code ahead
   and changes no answer. Either file outside its form MUST stop with
   `this is outside the form of <path> that the tool reads (P2R-766)`.
+
+## 78. The response cache of a site (ADR 0018, decision 9)
+
+A site puts its public pages in a group behind spatie/laravel-responsecache's
+`CacheResponse`. The package needs PHP 8.4, so it is measured on a second
+demo app (`tests/differential/apps/site-cache`), locked to PHP 8.4, with
+version 8.7.0 of the package, under `php -S` on PHP 8.4 to 8.6 on
+1 Dec 2026. The package caches an answer in its `terminate()` and replays
+it on a later request from inside the `web` group, so the session's
+cookies of the later request are written over the stored ones.
+
+- **P2R-770** In `routes/web.php`, `Route::middleware(CacheResponse::class)
+  ->group(function (): void { .. });`, where `CacheResponse` names
+  `Spatie\ResponseCache\Middlewares\CacheResponse`, MUST read the routes
+  inside it as the routes of P2R-721 and P2R-761, each behind the cache of
+  P2R-771. Any other route group or middleware stops by P2R-721.
+- **P2R-771** For such a route, a `GET` without `X-Requested-With:
+  XMLHttpRequest`, without a header that `excluded_request_headers` names,
+  and without the bypass header of `bypass.header_name` with the value of
+  `bypass.header_value`, MUST answer from the cache when an entry for the
+  key is younger than `cache.lifetime_in_seconds`: the stored status and
+  body, with the session's CSRF token in place of the token stored, and
+  the stored `Content-Type`. Otherwise the route answers, and an answer of
+  status 2xx or 3xx whose `Content-Type` starts with `text/` or holds
+  `/json` or `+json` MUST be stored, with its token replaced by a mark.
+  The key is the host (P2R-740), the path, the query string as
+  `normalizeQueryString` writes it (P2R-723) without the keys of
+  `ignored_query_parameters`, and the method. The cache lives under
+  `storage/framework/cache/php2rust-responsecache` in the server's working
+  directory, so it outlives a restart, as Laravel's file store does.
+- **P2R-772** The server MUST read `config/responsecache.php`, or the
+  package's own copy in `vendor/` when the site has none, by P2R-751, and
+  end at start with the line of P2R-752 unless `enabled` is true or false,
+  `minimum_requests.count` is at most 1, `debug.enabled` is false,
+  `cache_profile` is `CacheAllSuccessfulGetRequests`, `hasher` is
+  `DefaultHasher`, `serializer` is `JsonSerializer` and `replacers` is
+  `[CsrfTokenReplacer]`. With `enabled` false, the routes answer without
+  the cache.
 
 ## Spec checklist
 

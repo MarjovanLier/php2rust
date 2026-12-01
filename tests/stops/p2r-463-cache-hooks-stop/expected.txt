@@ -1,0 +1,3 @@
+input.php:30:5: PHP may read an attribute of a model through this member (an accessor, an override of a method of Model or of a trait the model uses, another property, constant or trait), so the model takes no struct (P2R-401)
+input.php:42:5: PHP may read an attribute of a model through this member (an accessor, an override of a method of Model or of a trait the model uses, another property, constant or trait), so the model takes no struct (P2R-401)
+input.php:49:1: this model empties the response cache in booted() after a write, which the store does not do (P2R-463)

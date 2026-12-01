@@ -189,9 +189,14 @@ impl Converter<'_> {
         let model = self.models.iter().find(|model| &model.key == key)?;
         let store = model.store.clone();
         let observers = model.observers.clone();
+        let clears_cache = model.clears_cache;
         let converted = match store {
             Err(reason) => {
                 self.refuse(node, reason);
+                None
+            }
+            Ok(_) if op == StoreOp::Create && clears_cache => {
+                self.refuse(node, CLEARS_CACHE);
                 None
             }
             Ok(_) if op == StoreOp::Create && !observers.is_empty() => {
@@ -392,6 +397,13 @@ impl Converter<'_> {
         has_struct.then_some((index, op, arguments, wheres))
     }
 
+    /// True when the model of `key` empties the response cache after a write (P2R-463).
+    fn clears_cache(&self, key: &[u8]) -> bool {
+        self.models
+            .iter()
+            .any(|model| model.key == key && model.clears_cache)
+    }
+
     /// `$m->save()` of a model of an app with the SQLite store, as its `store_save` (P2R-718);
     /// `None` when `call` is no such call.
     pub(super) fn model_save(
@@ -418,6 +430,11 @@ impl Converter<'_> {
                 .any(|model| model.key == class.key && model.store.is_ok() && model.fields.is_ok());
         if !stored {
             return None;
+        }
+        if self.clears_cache(&class.key.clone()) {
+            self.refuse(node, CLEARS_CACHE);
+            self.record_refused(node);
+            return Some(None);
         }
         let Some((object, _)) = self.expression(call.object) else {
             self.record_refused(node);
@@ -476,6 +493,10 @@ impl Converter<'_> {
                 return Some(None);
             }
         };
+        if self.clears_cache(&related) {
+            self.refuse(node, CLEARS_CACHE);
+            return Some(None);
+        }
         let Some((object, _)) = self.expression(relation.object) else {
             return Some(None);
         };
@@ -871,6 +892,7 @@ impl Converter<'_> {
 
 /// The problem of a value for a `String` field of a column that is not text (P2R-411,
 /// P2R-413).
+const CLEARS_CACHE: &str = "this model empties the response cache in booted() after a write, which the store does not do (P2R-463)";
 const NUMERIC_TEXT: &str = "the field is a string cast of a column that is not text, which SQLite stores by the column's type, so the value reads back as another string (P2R-411, P2R-413)";
 const REAL_INT: &str = "the field is an int cast of a float or double column, which SQLite stores as REAL, so an int above 2^53 reads back rounded (P2R-411, P2R-413)";
 
@@ -1397,6 +1419,9 @@ pub(super) struct Model {
     pub(super) store: Result<StoreRules, String>,
     /// The lowercase names of the classes its `#[ObservedBy]` names (P2R-460).
     pub(super) observers: Vec<Vec<u8>>,
+    /// True when its `booted()` empties the response cache after a write, so a converted
+    /// write stops (P2R-463).
+    pub(super) clears_cache: bool,
     /// Each relation method, and `getRouteKeyName`, by its lowercase name: left out of the
     /// output, or why it stops (P2R-470, P2R-472, P2R-480, P2R-482).
     pub(super) relations: HashMap<Vec<u8>, Result<(), String>>,
@@ -1503,7 +1528,16 @@ pub(super) fn find(
                 fields,
                 store,
                 observers: observers.unwrap_or_default(),
-                relations: relation_methods(&members, names, codebase, included, lookup),
+                clears_cache: members.clears_cache,
+                relations: {
+                    let mut relations =
+                        relation_methods(&members, names, codebase, included, lookup);
+                    // Left out of the output with the relations (P2R-463).
+                    if members.clears_cache {
+                        relations.insert(b"booted".to_vec(), Ok(()));
+                    }
+                    relations
+                },
                 has_many: has_many(&members, names),
                 configuration: members.configuration,
             }
@@ -2041,7 +2075,78 @@ enum Member {
     LeftOut,
     /// A relation (P2R-470), `getRouteKeyName` or a scope, which change no read.
     KeepsReads,
+    /// A `booted()` that only empties the response cache after writes (P2R-463).
+    ClearsCache,
     Other,
+}
+
+/// The model events after a write, whose hooks P2R-463 admits, lowercase.
+const WRITTEN_EVENTS: [&[u8]; 6] = [
+    b"created",
+    b"updated",
+    b"saved",
+    b"deleted",
+    b"restored",
+    b"forcedeleted",
+];
+
+/// True for `protected static function booted(): void` whose body is only statements
+/// `static::<event>(static fn() => ResponseCache::clear());` (P2R-463).
+fn clears_cache_only(method: &Method<'_>, names: &ResolvedNames<'_>) -> bool {
+    let form = MemberForm::of_method(method, names);
+    let kinds: Vec<ModifierKind> = form
+        .modifiers
+        .iter()
+        .map(|modifier| modifier.kind)
+        .collect();
+    let signature = form.name == b"booted"
+        && kinds.len() == 2
+        && kinds.contains(&ModifierKind::Protected)
+        && kinds.contains(&ModifierKind::Static)
+        && form.attribute_groups.is_empty()
+        && form.parameters == 0
+        && !form.by_reference
+        && matches!(
+            method.return_type_hint.as_ref().map(|hint| &hint.hint),
+            Some(Hint::Void(_))
+        );
+    let MethodBody::Concrete(block) = &method.body else {
+        return false;
+    };
+    signature
+        && !block.statements.is_empty()
+        && block.statements.iter().all(|statement| {
+            let Statement::Expression(ExpressionStatement { expression, .. }) = statement else {
+                return false;
+            };
+            let Expression::Call(Call::StaticMethod(hook)) = expression else {
+                return false;
+            };
+            let event = match &hook.method {
+                ClassLikeMemberSelector::Identifier(name) => name.value.to_ascii_lowercase(),
+                _ => return false,
+            };
+            let [Argument::Positional(argument)] = hook.argument_list.arguments.as_slice() else {
+                return false;
+            };
+            let Expression::ArrowFunction(arrow) = argument.value else {
+                return false;
+            };
+            let Expression::Call(Call::StaticMethod(clear)) = arrow.expression else {
+                return false;
+            };
+            matches!(hook.class, Expression::Static(_))
+                && WRITTEN_EVENTS.contains(&event.as_slice())
+                && arrow.r#static.is_some()
+                && arrow.ampersand.is_none()
+                && arrow.attribute_lists.is_empty()
+                && arrow.parameter_list.parameters.is_empty()
+                && arrow.return_type_hint.is_none()
+                && matches!(clear.class, Expression::Identifier(name)
+                    if resolved(names, name, name.value()) == b"spatie\\responsecache\\facades\\responsecache")
+                && matches!(&clear.method, ClassLikeMemberSelector::Identifier(name) if name.value == b"clear")
+                && clear.argument_list.arguments.is_empty()
+        })
 }
 
 fn model_member(
@@ -2118,7 +2223,9 @@ fn model_member(
                 .is_some_and(|hint| names_attribute(&hint.hint, names));
             let lifecycle = lower.starts_with(b"boot") || lower.starts_with(b"initialize");
             let attributed = form.attributed_beyond_override();
-            if lower == b"getroutekeyname" && !attributed {
+            if lower == b"booted" && clears_cache_only(method, names) {
+                Member::ClearsCache
+            } else if lower == b"getroutekeyname" && !attributed {
                 Member::KeepsReads
             } else if accessor || attribute || lifecycle || attributed || overridden.contains(lower)
             {
@@ -2160,6 +2267,8 @@ struct ModelMembers<'c, 'a> {
     soft_deletes: bool,
     /// The first member that takes the struct away.
     other: Option<Span>,
+    /// True when `booted()` only empties the response cache after writes (P2R-463).
+    clears_cache: bool,
     /// The gap before each configuration property that P2R-401 reads as a literal and
     /// leaves out, from the end of the member before it to its start, which holds its
     /// docblock (P2R-490).
@@ -2182,6 +2291,7 @@ fn model_members<'c, 'a>(
     let mut timestamps = true;
     let mut soft_deletes = false;
     let mut other = None;
+    let mut clears_cache = false;
     let mut configuration = Vec::new();
     let mut kept = Vec::new();
     let mut before = class.left_brace;
@@ -2218,6 +2328,7 @@ fn model_members<'c, 'a>(
             Member::Casts(map) => casts.extend(map),
             Member::CastsMethod(map) => later_casts.extend(map),
             Member::LeftOut => {}
+            Member::ClearsCache => clears_cache = true,
             Member::KeepsReads => {
                 if let ClassLikeMember::Method(method) = member {
                     let route_key = method.name.value.eq_ignore_ascii_case(b"getRouteKeyName");
@@ -2238,6 +2349,7 @@ fn model_members<'c, 'a>(
         timestamps,
         soft_deletes,
         other,
+        clears_cache,
         configuration,
         kept,
     }

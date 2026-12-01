@@ -7335,8 +7335,11 @@ view's variables; a null model takes the view's `@else`.
   that leaves a key unset MUST pass null for it. PHP reads an unset
   variable as null only in `isset($<key>)` and before `??`, and throws on
   any other read, so each read of such a key in the view MUST be inside
-  `isset($<key>)`, before `??`, or between `@if (isset($<key>))` or
-  `@isset($<key>)` and the next `@endif` or `@endisset`; otherwise the
+  `isset($<key>)`, before `??`, between `@if (isset($<key>))` or
+  `@isset($<key>)` and the next `@endif` or `@endisset`, or in the true
+  branch of `isset($<key>) ? <a> : <b>` on one line, which PHP runs only
+  where the key is set (no `:` other than `::` between the `?` and the
+  read); otherwise the
   first other read MUST stop with `the view <name> reads $<key>, which a
   call leaves unset, outside isset($<key>) (P2R-782)`. Measured on the demo
   site on PHP 8.3 to 8.6 on 1 Dec 2026: the `isset` block is left out

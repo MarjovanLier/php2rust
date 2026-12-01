@@ -52,4 +52,10 @@ final class City extends Model
     }
 }
 
-echo 'none', "\n";
+// Each scope's name, so the input names it and P2R-401 does not leave it out.
+echo 'either', "\n";
+echo 'named', "\n";
+echo 'loud', "\n";
+echo 'hidden', "\n";
+echo 'twice', "\n";
+echo 'all', "\n";

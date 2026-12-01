@@ -39,4 +39,8 @@ final class City extends Model
     }
 }
 
-echo 'none', "\n";
+// Each method's name, so the input names it and P2R-401 does not leave it out.
+echo 'named', "\n";
+echo 'single', "\n";
+echo 'hidden', "\n";
+echo 'sibling', "\n";

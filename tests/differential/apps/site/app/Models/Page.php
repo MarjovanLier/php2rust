@@ -39,6 +39,14 @@ final class Page extends Model
         return $this->belongsToMany(Tag::class)->withTimestamps();
     }
 
+    /**
+     * The number of words of the page's content, which only the admin would show.
+     */
+    public function wordCount(): int
+    {
+        return str_word_count((string) $this->content);
+    }
+
     public static function findBySlug(string $slug): ?self
     {
         return self::query()->where('slug', $slug)->first();

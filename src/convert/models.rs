@@ -46,6 +46,40 @@ impl Converter<'_> {
         })
     }
 
+    /// True when a file of the input names `method`, in any letter case: after `->`, `?->`
+    /// or `::`, with spaces between or none, or as a whole string literal, which a callable
+    /// or a relation's name is (P2R-401).
+    fn input_names(&self, method: &[u8]) -> bool {
+        let lower = method.to_ascii_lowercase();
+        // Laravel's `__call` runs `scope<Name>` for `-><name>()`.
+        let names: Vec<&[u8]> = match lower.strip_prefix(b"scope") {
+            Some(scope) if !scope.is_empty() => vec![&lower, scope],
+            _ => vec![&lower],
+        };
+        let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+        self.files.iter().any(|analysed| {
+            let text = analysed.source.contents.to_ascii_lowercase();
+            names.iter().any(|name| {
+                (0..text.len()).any(|at| {
+                    if !text[at..].starts_with(name) {
+                        return false;
+                    }
+                    let end = at + name.len();
+                    if text.get(end).is_some_and(|byte| word(*byte)) {
+                        return false;
+                    }
+                    let before = &text[..at];
+                    let quoted = matches!(
+                        (before.last(), text.get(end)),
+                        (Some(b'\''), Some(b'\'')) | (Some(b'"'), Some(b'"'))
+                    );
+                    let trimmed = before.trim_ascii_end();
+                    quoted || trimmed.ends_with(b"->") || trimmed.ends_with(b"::")
+                })
+            })
+        })
+    }
+
     /// Refuses what keeps a model from converting: the reason it has no struct, and each
     /// method that leaves it the struct, except a relation method that P2R-470 admits and
     /// a getRouteKeyName that P2R-480 admits (P2R-401, P2R-472, P2R-482).
@@ -84,6 +118,8 @@ impl Converter<'_> {
                         // Left out of the output, as casts() is (P2R-470, P2R-480).
                         Some(Ok(())) => {}
                         Some(Err(message)) => self.refuse(&method.name, message.clone()),
+                        // No converted code can run a method that no file names (P2R-401).
+                        None if !self.input_names(method.name.value) => {}
                         None => self.refuse(
                             &method.name,
                             "a method of a model is not supported yet (P2R-401)",

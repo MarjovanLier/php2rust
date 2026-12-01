@@ -351,6 +351,25 @@ impl Converter<'_> {
         // `$v !== null` and `!$v` is `$v === null` (P2R-104).
         let bare = match lists::unparenthesized(operand) {
             Expression::Variable(Variable::Direct(variable)) if negated => Some(variable),
+            // `$v instanceof C` of a `?C` variable is `$v !== null`.
+            Expression::Binary(binary)
+                if negated && matches!(binary.operator, BinaryOperator::Instanceof(_)) =>
+            {
+                match lists::unparenthesized(binary.lhs) {
+                    Expression::Variable(Variable::Direct(variable)) => {
+                        let outer = self.lookup(variable)?;
+                        let ty = self.variables.ty(outer)?.clone();
+                        if !self.is_own_class(&ty, binary.rhs) {
+                            return None;
+                        }
+                        let RustType::Option(inner) = ty else {
+                            return None;
+                        };
+                        return Some((variable, outer, *inner));
+                    }
+                    _ => None,
+                }
+            }
             // `isset($v)` of a variable that is set, maybe to null, is `$v !== null`.
             Expression::Construct(Construct::Isset(isset)) if negated => {
                 match isset.values.iter().collect::<Vec<_>>()[..] {

@@ -158,6 +158,9 @@ function vite(array|string $entrypoints): string {}
 pub struct Lowered {
     pub php: String,
     pub map: Vec<(usize, usize, usize)>,
+    /// Each `use` statement of the view's `@php` blocks, for the lowered file's head, with
+    /// its offset in the view.
+    pub uses: Vec<(String, usize)>,
 }
 
 /// A prop of `@props([..])`: its name and its default, a PHP literal copied from the view.
@@ -192,6 +195,8 @@ struct Writer<'s> {
     slots: usize,
     /// The variables the view only reads as `$name ?? ..` and never sets (P2R-764).
     unset: Vec<String>,
+    /// Each `use` statement of an `@php` block, with its offset in the view.
+    uses: Vec<(String, usize)>,
 }
 
 /// The variables of `source` that every use reads as `$<name> ??`, other than the view's
@@ -411,7 +416,23 @@ fn php_block(writer: &mut Writer<'_>, at: usize) -> Result<usize, usize> {
         return Ok(eat_newline(source, close));
     }
     let end = find(source, name_end, "@endphp").ok_or(at)?;
-    writer.code("", name_end, end, "");
+    // A `use` statement at the block's start imports for the whole compiled view, which PHP
+    // includes as a file, so it moves to the lowered file's head (P2R-760).
+    let mut start = name_end;
+    loop {
+        let rest = &source[start..end];
+        let skipped = rest.len() - rest.trim_start().len();
+        let statement = &rest[skipped..];
+        let is_use = statement.starts_with("use ") || statement.starts_with("use\t");
+        let Some(close) = statement.find(';').filter(|_| is_use) else {
+            break;
+        };
+        writer
+            .uses
+            .push((statement[..=close].to_owned(), start + skipped));
+        start += skipped + close + 1;
+    }
+    writer.code("", start, end, "");
     Ok(eat_newline(source, end + "@endphp".len()))
 }
 
@@ -527,6 +548,7 @@ pub fn lower(
         open: Vec::new(),
         slots: 0,
         unset: unset_variables(source, own, data),
+        uses: Vec::new(),
     };
     let mut parameters = vec!["\\Illuminate\\Http\\Request $request".to_owned()];
     if name.starts_with("components.") {
@@ -680,7 +702,11 @@ pub fn lower(
         .into_iter()
         .map(|(lowered, view, length)| (lowered + shift, view, length))
         .collect();
-    Ok(Lowered { php, map })
+    Ok(Lowered {
+        php,
+        map,
+        uses: writer.uses,
+    })
 }
 
 /// The value of a component tag's attribute: `name="text"`, or `:name="<PHP>"` by its
@@ -953,6 +979,16 @@ mod tests {
             "{}",
             lowered.php
         );
+    }
+
+    #[test]
+    fn a_use_statement_of_a_php_block_moves_to_the_file_head() {
+        let view = "@php\n    use App\\Models\\Page;\n    $a = 'x';\n@endphp\n{{ $a }}\n";
+        let lowered = lower("pages.a", view, &[], &[], &|_| None, &|_| None).expect("lowered");
+        let at = view.find("use ").expect("use");
+        assert_eq!(lowered.uses, [("use App\\Models\\Page;".to_owned(), at)]);
+        assert!(!lowered.php.contains("use App"), "{}", lowered.php);
+        assert!(lowered.php.contains("$a = 'x';"), "{}", lowered.php);
     }
 
     #[test]

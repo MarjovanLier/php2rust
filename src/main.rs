@@ -761,12 +761,24 @@ fn lower_views(
             .unwrap_or_default();
         match convert::blade_lower::lower(view, source, &own, &keys, &component, &typed) {
             Ok(done) => {
-                let header = "<?php\n\ndeclare(strict_types=1);\n\nnamespace BladeViews;\n\n";
-                let map = done
-                    .map
-                    .iter()
-                    .map(|&(lowered, view, length)| (lowered + header.len(), view, length))
-                    .collect();
+                // The `use` statements of the view's `@php` blocks import for the whole
+                // file, each kept at its view offset (P2R-760).
+                let mut header =
+                    "<?php\n\ndeclare(strict_types=1);\n\nnamespace BladeViews;\n\n".to_owned();
+                let mut map: Vec<(usize, usize, usize)> = Vec::new();
+                for (statement, at) in &done.uses {
+                    map.push((header.len(), *at, statement.len()));
+                    header.push_str(statement);
+                    header.push('\n');
+                }
+                if !done.uses.is_empty() {
+                    header.push('\n');
+                }
+                map.extend(
+                    done.map
+                        .iter()
+                        .map(|&(lowered, view, length)| (lowered + header.len(), view, length)),
+                );
                 lowered.push(convert::Input {
                     shown: below(name),
                     name: name.clone(),

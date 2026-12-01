@@ -45,12 +45,23 @@ pub fn noted(text: Option<&str>) -> String {
     return (if text.is_some() { "set" } else { "none" }).to_string();
 }
 
+pub fn titled(note: Option<&Note>) -> String {
+    if let Some(note) = note {
+        return note.title.clone();
+    }
+    return (if note.is_some() { "set" } else { "none" }).to_string();
+}
+
 fn main() {
     print!("{}", show(Some(&Note::new(Some("a"), "x"))));
     print!(" ");
     print!("{}", show(Some(&Note::new(None, "y"))));
     print!(" ");
     print!("{}", show(None));
+    print!("\n");
+    print!("{}", titled(Some(&Note::new(Some("a"), "x"))));
+    print!(" ");
+    print!("{}", titled(None));
     print!("\n");
     print!("{}", noted(Some("a")));
     print!(" ");

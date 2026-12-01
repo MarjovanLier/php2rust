@@ -48,7 +48,18 @@ function noted(?string $text): string
     return isset($text) ? 'set' : 'none';
 }
 
+// `$v instanceof C` of a value that may be null of class C is a null check.
+function titled(?Note $note): string
+{
+    if ($note instanceof Note) {
+        return $note->title;
+    }
+
+    return $note instanceof Note ? 'set' : 'none';
+}
+
 echo show(new Note('a', 'x')), ' ', show(new Note(null, 'y')), ' ', show(null), "\n";
+echo titled(new Note('a', 'x')), ' ', titled(null), "\n";
 echo noted('a'), ' ', noted(null), "\n";
 echo either(null, null), ' ', either(null, new Note('c', 'd')), ' ', either(new Note('e', 'f'), null), "\n";
 echo first(null), ' ', first(new Note('b', 'z')), ' ', first(new Note(null, 'z')), "\n";

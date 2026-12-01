@@ -228,12 +228,33 @@ impl Converter<'_> {
         let value = self.expression(binary.lhs);
         let class = self.names_class_of(binary.rhs, binary.lhs);
         let (expr, ty) = value?;
+        // A class value that may be null is an instance of its own class exactly when it is
+        // set (P2R-104).
+        if self.is_own_class(&ty, binary.rhs) {
+            let test = if negated { "is_none" } else { "is_some" };
+            return Some((RExpr::Method(Box::new(expr), test), RustType::Bool));
+        }
         if !class || ty != date {
             self.refuse(binary, INSTANCE_OF);
             return None;
         }
         let test = if negated { "is_none" } else { "is_some" };
         Some((RExpr::Method(Box::new(expr), test), RustType::Bool))
+    }
+
+    /// True when `ty` is `Option` of a class of the input and `class` names that class.
+    pub(super) fn is_own_class(&self, ty: &RustType, class: &Expression<'_>) -> bool {
+        let RustType::Option(inner) = ty else {
+            return false;
+        };
+        let RustType::Class(name) = &**inner else {
+            return false;
+        };
+        let Some(index) = self.class_named(name) else {
+            return false;
+        };
+        self.class_key(class)
+            .is_some_and(|key| key == self.classes[index].key)
     }
 
     /// `$v === false` and `$v !== false` on a `DateTime|false` value, as `is_none()` and

@@ -233,14 +233,15 @@ impl Converter<'_> {
             .collect();
         for statement in program.statements.iter() {
             let (name, members) = match statement {
-                // A model has no members to read; its checks are its own (P2R-401).
+                // A model has no members to read but its finders; its checks are its own
+                // (P2R-401, P2R-473).
                 Statement::Class(declaration)
                     if self
                         .class_index(declaration)
                         .is_some_and(|index| self.classes[index].model) =>
                 {
                     self.model_shape(declaration);
-                    continue;
+                    (&declaration.name, &declaration.members)
                 }
                 // A form request holds its rules only (P2R-715).
                 Statement::Class(declaration) if self.is_form_request(declaration) => {
@@ -287,7 +288,10 @@ impl Converter<'_> {
             let Some(index) = self.classes.iter().position(|c| c.key == key) else {
                 continue;
             };
-            if let Statement::Class(declaration) = statement {
+            // A model's fields come from its table (P2R-401).
+            if let Statement::Class(declaration) = statement
+                && !self.classes[index].model
+            {
                 self.fields(declaration, index);
                 self.declared_properties(declaration, index);
             }
@@ -1661,6 +1665,15 @@ impl Converter<'_> {
                 continue;
             };
             if array_access && ARRAY_ACCESS_METHODS.contains(&lowercase(method).as_slice()) {
+                continue;
+            }
+            // Of a model, only a finder converts; model_shape stops the others (P2R-473).
+            if owner.is_some_and(|class| self.classes[class].model)
+                && !self
+                    .models
+                    .iter()
+                    .any(|model| model.key == class && model.finders.contains(&lowercase(method)))
+            {
                 continue;
             }
             // A hook is left out, or class_shape refuses its form (P2R-380).

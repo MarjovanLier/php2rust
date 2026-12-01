@@ -1380,7 +1380,7 @@ impl<'c> Converter<'c> {
         let mut main: Vec<String> = Vec::new();
         // Each enum's place among the items, filled once every use is known (P2R-115).
         let mut enum_slots: Vec<(usize, usize, usize, &Enum<'_>)> = Vec::new();
-        let mut model_slots: Vec<(usize, usize, usize)> = Vec::new();
+        let mut model_slots: Vec<(usize, usize, usize, Vec<String>)> = Vec::new();
         let mut resource_slots: Vec<(usize, usize, usize)> = Vec::new();
         // A body names the Rust path of a class of a later file, such as a JSON resource
         // (P2R-719), so every class has its module before any body converts.
@@ -1522,7 +1522,10 @@ impl<'c> Converter<'c> {
                                     // converted (P2R-410).
                                     if self.classes[index].model {
                                         items.push(Vec::new());
-                                        model_slots.push((module, items.len() - 1, index));
+                                        // Its finders convert with the other bodies
+                                        // (P2R-473).
+                                        let finders = self.model_finders(declaration, index);
+                                        model_slots.push((module, items.len() - 1, index, finders));
                                     } else if self.classes[index].form.is_some() {
                                         items.push(self.form_item(index));
                                     } else if self.classes[index].middleware.is_some() {
@@ -1587,8 +1590,8 @@ impl<'c> Converter<'c> {
         for ((module, slot, index, _), methods) in enum_slots.into_iter().zip(methods) {
             items[module][slot] = self.enum_item(index, methods);
         }
-        for (module, slot, index) in model_slots {
-            items[module][slot] = self.model_item(index);
+        for (module, slot, index, finders) in model_slots {
+            items[module][slot] = self.model_item(index, finders);
         }
         for (module, slot, index) in resource_slots {
             items[module][slot] = self.resource_item(index);

@@ -24,4 +24,9 @@ final class Page extends Model
         'title',
         'content',
     ];
+
+    public static function findBySlug(string $slug): ?self
+    {
+        return self::query()->where('slug', $slug)->first();
+    }
 }

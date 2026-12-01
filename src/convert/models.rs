@@ -110,7 +110,7 @@ impl Converter<'_> {
 
     /// `#[derive(Clone, Debug)] pub struct M { .. }` of a model with a struct, and nothing
     /// for one without, which has stopped (P2R-401).
-    pub(super) fn model_item(&self, index: usize) -> Vec<String> {
+    pub(super) fn model_item(&self, index: usize, finders: Vec<String>) -> Vec<String> {
         let class = &self.classes[index];
         let has_struct = self
             .models
@@ -151,7 +151,37 @@ impl Converter<'_> {
             (_, Some(uses)) => lines.extend(store_lines(name, php_name, uses)),
             (_, None) => {}
         }
+        // The finders, in their own `impl` block after the store (P2R-473).
+        if !finders.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("impl {name} {{"));
+            for (at, finder) in finders.into_iter().enumerate() {
+                if at > 0 {
+                    lines.push(String::new());
+                }
+                lines.push(finder);
+            }
+            lines.push("}".to_owned());
+        }
         lines
+    }
+
+    /// The converted lines of each finder of the model at `index`, in source order, each
+    /// joined into one string (P2R-473).
+    pub(super) fn model_finders(&mut self, declaration: &Class<'_>, index: usize) -> Vec<String> {
+        let mut found = Vec::new();
+        for member in declaration.members.iter() {
+            let ClassLikeMember::Method(method) = member else {
+                continue;
+            };
+            let Some(at) = self.method_index(index, method.name.value) else {
+                continue;
+            };
+            if let Some(lines) = self.method(method, index, at) {
+                found.push(lines.join("\n"));
+            }
+        }
+        found
     }
 
     /// `M::create([..])`, `M::find($id)`, their forms through `M::query()`, and
@@ -1422,6 +1452,8 @@ pub(super) struct Model {
     /// True when its `booted()` empties the response cache after a write, so a converted
     /// write stops (P2R-463).
     pub(super) clears_cache: bool,
+    /// The lowercase names of its finders, which convert into its `impl` (P2R-473).
+    pub(super) finders: Vec<Vec<u8>>,
     /// Each relation method, and `getRouteKeyName`, by its lowercase name: left out of the
     /// output, or why it stops (P2R-470, P2R-472, P2R-480, P2R-482).
     pub(super) relations: HashMap<Vec<u8>, Result<(), String>>,
@@ -1529,12 +1561,17 @@ pub(super) fn find(
                 store,
                 observers: observers.unwrap_or_default(),
                 clears_cache: members.clears_cache,
+                finders: members.finders.clone(),
                 relations: {
                     let mut relations =
                         relation_methods(&members, names, codebase, included, lookup);
-                    // Left out of the output with the relations (P2R-463).
+                    // Left out of the output with the relations (P2R-463); a finder is
+                    // printed with the model instead (P2R-473).
                     if members.clears_cache {
                         relations.insert(b"booted".to_vec(), Ok(()));
+                    }
+                    for finder in &members.finders {
+                        relations.insert(finder.clone(), Ok(()));
                     }
                     relations
                 },
@@ -2077,7 +2114,44 @@ enum Member {
     KeepsReads,
     /// A `booted()` that only empties the response cache after writes (P2R-463).
     ClearsCache,
+    /// A `public static` finder that returns the model or null (P2R-473).
+    Finder,
     Other,
+}
+
+/// True for a finder of P2R-473: `public static`, without attributes or `&`, a name
+/// without `__`, the return type `?self` or `?<the model>`, and one `return`.
+fn finder_form(method: &Method<'_>, names: &ResolvedNames<'_>, model: &[u8]) -> bool {
+    let form = MemberForm::of_method(method, names);
+    let kinds: Vec<ModifierKind> = form
+        .modifiers
+        .iter()
+        .map(|modifier| modifier.kind)
+        .collect();
+    let returns_self = match method.return_type_hint.as_ref().map(|hint| &hint.hint) {
+        Some(Hint::Nullable(nullable)) => match nullable.hint {
+            Hint::Self_(_) => true,
+            Hint::Identifier(identifier) => {
+                resolved(names, identifier, identifier.value()) == model
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    let MethodBody::Concrete(block) = &method.body else {
+        return false;
+    };
+    kinds.len() == 2
+        && kinds.contains(&ModifierKind::Public)
+        && kinds.contains(&ModifierKind::Static)
+        && form.attribute_groups.is_empty()
+        && !form.by_reference
+        && !form.name.starts_with(b"__")
+        && returns_self
+        && matches!(
+            block.statements.as_slice(),
+            [Statement::Return(Return { value: Some(_), .. })]
+        )
 }
 
 /// The model events after a write, whose hooks P2R-463 admits, lowercase.
@@ -2269,6 +2343,8 @@ struct ModelMembers<'c, 'a> {
     other: Option<Span>,
     /// True when `booted()` only empties the response cache after writes (P2R-463).
     clears_cache: bool,
+    /// The lowercase names of the finders of P2R-473.
+    finders: Vec<Vec<u8>>,
     /// The gap before each configuration property that P2R-401 reads as a literal and
     /// leaves out, from the end of the member before it to its start, which holds its
     /// docblock (P2R-490).
@@ -2292,6 +2368,12 @@ fn model_members<'c, 'a>(
     let mut soft_deletes = false;
     let mut other = None;
     let mut clears_cache = false;
+    let mut finders = Vec::new();
+    let model = resolved(names, &class.name, class.name.value);
+    let method_name = |member: &ClassLikeMember<'_>| match member {
+        ClassLikeMember::Method(method) => method.name.value.to_ascii_lowercase(),
+        _ => Vec::new(),
+    };
     let mut configuration = Vec::new();
     let mut kept = Vec::new();
     let mut before = class.left_brace;
@@ -2315,7 +2397,10 @@ fn model_members<'c, 'a>(
             }
             _ => {}
         }
-        let kind = model_member(member, names, overridden);
+        let kind = match member {
+            ClassLikeMember::Method(method) if finder_form(method, names, &model) => Member::Finder,
+            _ => model_member(member, names, overridden),
+        };
         if matches!(member, ClassLikeMember::Property(_))
             && matches!(kind, Member::Table(_) | Member::Casts(_) | Member::LeftOut)
         {
@@ -2329,6 +2414,7 @@ fn model_members<'c, 'a>(
             Member::CastsMethod(map) => later_casts.extend(map),
             Member::LeftOut => {}
             Member::ClearsCache => clears_cache = true,
+            Member::Finder => finders.push(method_name(member)),
             Member::KeepsReads => {
                 if let ClassLikeMember::Method(method) = member {
                     let route_key = method.name.value.eq_ignore_ascii_case(b"getRouteKeyName");
@@ -2350,6 +2436,7 @@ fn model_members<'c, 'a>(
         soft_deletes,
         other,
         clears_cache,
+        finders,
         configuration,
         kept,
     }

@@ -36,12 +36,14 @@ jobs:
       # P2R-608), and the http cases of the demo app and the site app on each app's own
       # lock (P2R-610, P2R-611). The site-cache app needs PHP 8.4, so it is installed past
       # the platform check, and its fixture skips 8.3 (P2R-771).
-      # The volumes keep Cargo's downloads and each version's build between runs.
+      # The volumes keep Cargo's downloads and each version's build between runs. A build
+      # volume belongs to one runner, which runs one job at a time, so the jobs of two pull
+      # requests never clean each other's app crates.
       - name: Run the tests
         run: |
           docker run --rm -e CI=true -v "$PWD:/work" -w /work \
             -v php2rust-cargo-registry:/usr/local/cargo/registry \
-            -v "php2rust-target-${{ matrix.php }}:/target" -e CARGO_TARGET_DIR=/target \
+            -v "php2rust-target-${{ matrix.php }}-${{ runner.name }}:/target" -e CARGO_TARGET_DIR=/target \
             "php2rust-ci:${{ matrix.php }}" sh -ec '
               composer install --no-interaction --no-progress --working-dir tests/differential/laravel
               composer install --no-interaction --no-progress --working-dir tests/differential/apps/demo
@@ -68,7 +70,7 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/work" -w /work \
             -v php2rust-cargo-registry:/usr/local/cargo/registry \
-            -v php2rust-target-lint:/target -e CARGO_TARGET_DIR=/target \
+            -v "php2rust-target-lint-${{ runner.name }}:/target" -e CARGO_TARGET_DIR=/target \
             php2rust-ci:8.5 sh -ec '
               cargo fmt --check
               cargo clippy --all-targets --locked -- -D warnings'

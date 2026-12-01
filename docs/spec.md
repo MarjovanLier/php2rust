@@ -6957,6 +6957,17 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   server, and a set `app.asset_url` end the server at start (P2R-752).
   Any other argument MUST stop with `@vite converts only with a string
   literal or a list of them (P2R-765)`.
+- **P2R-767** In a view, `url('<path>')` of a string literal that holds no
+  `:` and starts with neither `#` nor `//` MUST convert to the request's
+  root as `route()` writes it (P2R-761), then `/` and the path trimmed of
+  `/`, or the root alone when nothing is left; and `url()->current()` to
+  the root and the request's path as sent, without the query, trimmed of
+  trailing `/`. Nothing is encoded. Measured on the demo site on PHP 8.3
+  and 8.6 on 1 Dec 2026: `url('pages/a b')` keeps the space,
+  `url()->current()` keeps `%C3%A9`, and both follow a trusted
+  `X-Forwarded-Proto` and `X-Forwarded-Prefix`. Any other `url()` MUST
+  stop with `url() converts only as url('<path>') of a literal path or
+  url()->current() (P2R-767)`.
 
 ## 77. The files of a site that change no answer (ADR 0018, decision 11)
 

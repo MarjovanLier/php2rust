@@ -146,6 +146,8 @@ function old(string $key): ?string {}
 function session(string $key): ?string {}
 
 function config(string $key): ?string {}
+/** @param array<string, mixed> $replace */
+function __(string $key, array $replace = []): string {}
 
 function error_has(string $key): bool {}
 

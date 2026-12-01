@@ -587,6 +587,48 @@ pub fn current_url_now() -> String {
     current_request(current_url)
 }
 
+/// `__($key, $replace)`: Laravel's `makeReplacements`, which writes `:Name` as the value
+/// with its first letter upper case, `:NAME` upper case and `:name` as it is, by `strtr`, the
+/// longest match first (P2R-796).
+pub fn translated(line: &str, replace: &[(&str, String)]) -> String {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (name, value) in replace {
+        let mut first = name.chars();
+        let upper_first = first
+            .next()
+            .map(|c| c.to_uppercase().chain(first).collect::<String>())
+            .unwrap_or_default();
+        let mut value_first = value.chars();
+        let value_upper_first = value_first
+            .next()
+            .map(|c| c.to_uppercase().chain(value_first).collect::<String>())
+            .unwrap_or_default();
+        pairs.push((format!(":{upper_first}"), value_upper_first));
+        pairs.push((format!(":{}", name.to_uppercase()), value.to_uppercase()));
+        pairs.push((format!(":{name}"), value.clone()));
+    }
+    let mut out = String::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        let found = pairs
+            .iter()
+            .filter(|(from, _)| !from.is_empty() && rest.starts_with(from.as_str()))
+            .max_by_key(|(from, _)| from.len());
+        match found {
+            Some((from, to)) => {
+                out.push_str(to);
+                rest = &rest[from.len()..];
+            }
+            None => {
+                let c = rest.chars().next().unwrap_or_default();
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
 /// `Storage::url($path)` on the default disk, which `start` checks is local without a
 /// prefix: Laravel's `getLocalUrl` (P2R-785).
 pub fn storage_url(path: &str) -> String {

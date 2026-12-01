@@ -80,6 +80,7 @@ mod statements;
 mod storage;
 mod strings;
 mod throws;
+mod translations;
 mod unions;
 mod uses;
 mod variables;
@@ -460,6 +461,7 @@ fn analyse_for(
     converter.site = parts.site;
     converter.config_keys = parts.config.iter().map(|(key, _)| key.clone()).collect();
     converter.view_config = parts.view_config.clone();
+    converter.translations = parts.translations.clone();
     converter.route_names = parts.route_names.clone();
     converter.route_methods = parts
         .routes
@@ -1129,6 +1131,8 @@ struct Converter<'c> {
     config_keys: Vec<String>,
     /// The config keys a site's views read, which its server evaluates at start (P2R-753).
     view_config: Vec<String>,
+    /// Each literal key a site's views pass to `__()`, with its line (P2R-796).
+    translations: Vec<(String, String)>,
     /// A site's named routes, each with the number of its parameters (P2R-769).
     route_names: Vec<app::RouteName>,
     /// The documents of the body that converts (P2R-890).
@@ -1234,6 +1238,7 @@ impl<'c> Converter<'c> {
             next_parameter: false,
             config_keys: Vec::new(),
             view_config: Vec::new(),
+            translations: Vec::new(),
             route_names: Vec::new(),
             json: json::Documents::default(),
             json_item: None,

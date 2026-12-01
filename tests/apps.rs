@@ -3740,7 +3740,7 @@ fn markdown_writes_as_laravel_does() {
 /// P2R-900: `Str::markdown()` with options, or of a value that is no string, stops.
 #[test]
 fn a_markdown_outside_its_form_stops() {
-    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n<p>{{ Storage::url('a', 'b') }}</p>\n";
+    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n<p>{{ Storage::url('a', 'b') }}</p>\n<p>{{ __('a', ['n' => 'x']) }}</p>\n";
     let Some(dir) = site("markdown-forms", |root| {
         let demo =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
@@ -3762,7 +3762,7 @@ fn a_markdown_outside_its_form_stops() {
     stops_first(
         &dir,
         &format!(
-            "{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n{shown}:6:7: Storage::url converts only with one string argument in a site (P2R-785)\n"
+            "{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n{shown}:6:7: Storage::url converts only with one string argument in a site (P2R-785)\n{shown}:7:23: __() converts only of a single-quoted literal key, with a literal array of int replacements (P2R-796)\n"
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");

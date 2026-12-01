@@ -417,6 +417,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
         site: false,
         view_types: false,
         view_config: Vec::new(),
+        translations: Vec::new(),
         route_names: Vec::new(),
     };
     let converted = convert::convert_crate(inputs, included, migrations, targets, (true, &parts));
@@ -641,6 +642,49 @@ fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
     keys
 }
 
+/// Each `__('<key>'` of one single-quoted literal in the views, with Laravel's English line
+/// for it, or the key itself where no file of Laravel's `lang/en` holds it, as Laravel's
+/// translator gives a site without a `lang` directory (P2R-727, P2R-796).
+fn translations(input: &Path, views: &[PathBuf]) -> Vec<(String, String)> {
+    let lang = input.join("vendor/laravel/framework/src/Illuminate/Translation/lang/en");
+    let mut found: Vec<(String, String)> = Vec::new();
+    for view in views {
+        let Ok(source) = fs::read_to_string(input.join(view)) else {
+            continue;
+        };
+        for (at, _) in source.match_indices("__('") {
+            let rest = &source[at + "__('".len()..];
+            let Some(end) = rest.find('\'') else {
+                continue;
+            };
+            let key = &rest[..end];
+            let closed = rest[end + 1..].starts_with(')') || rest[end + 1..].starts_with(',');
+            if !closed || key.contains('\\') || found.iter().any(|(known, _)| known == key) {
+                continue;
+            }
+            // `group.item` reads `lang/en/<group>.php`; any other key is its own line.
+            let line = key
+                .split_once('.')
+                .filter(|(group, _)| {
+                    group
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                })
+                .and_then(|(group, item)| {
+                    let source = fs::read(lang.join(format!("{group}.php"))).ok()?;
+                    let file = mago_database::file::File::ephemeral(
+                        std::borrow::Cow::Borrowed(b"lang.php"),
+                        std::borrow::Cow::Owned(source),
+                    );
+                    convert::laravel_config::literal_key(&file, item)
+                })
+                .unwrap_or_else(|| key.to_owned());
+            found.push((key.to_owned(), line));
+        }
+    }
+    found
+}
+
 /// The config keys that `Storage::url()` reads, where a view or a file under `app/` calls
 /// it: the default disk, and the driver, URL and prefix of each disk that the site's or
 /// Laravel's `config/filesystems.php` names (P2R-785).
@@ -756,6 +800,7 @@ fn component_types(
             // The pass reads types only; the second pass converts the views' config() and
             // route().
             view_config: Vec::new(),
+            translations: Vec::new(),
             route_names: Vec::new(),
         };
         let pass = convert::convert_crate(
@@ -1407,6 +1452,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             site: true,
             view_types: false,
             view_config,
+            translations: translations(app.input, app.views),
             route_names,
         };
         convert::convert_crate(

@@ -1281,6 +1281,8 @@ pub struct Parts {
     pub view_types: bool,
     /// The config keys a site's views read, which the server evaluates at start (P2R-753).
     pub view_config: Vec<String>,
+    /// Each literal key a site's views pass to `__()`, with its line (P2R-796).
+    pub translations: Vec<(String, String)>,
     /// A site's named routes, each with the number of its parameters (P2R-769).
     pub route_names: Vec<RouteName>,
 }

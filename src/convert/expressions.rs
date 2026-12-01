@@ -102,6 +102,15 @@ impl Converter<'_> {
             {
                 self.site_date(call, expression)
             }
+            // A line of Laravel's English files, or its key (P2R-796).
+            Expression::Call(Call::Function(call))
+                if self.site
+                    && (self.calls_built_in(call, b"__")
+                        || matches!(call.function, Expression::Identifier(name)
+                            if self.identifier_key(name) == b"bladeviews\\__")) =>
+            {
+                self.translation(call, expression)
+            }
             // Laravel's current time, in UTC (P2R-791).
             Expression::Call(Call::Function(call))
                 if self.site && self.calls_built_in(call, b"now") =>

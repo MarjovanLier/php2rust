@@ -198,6 +198,28 @@ pub fn mergeable(name: &str) -> &'static [&'static str] {
 }
 
 /// True when the config file's array holds the dotted `key`, at any value (P2R-753).
+/// The text of the string literal under the dotted `key` of a file that returns an array,
+/// such as one of Laravel's language files; `None` for another value or a missing key
+/// (P2R-796).
+pub fn literal_key(file: &File, key: &str) -> Option<String> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    program
+        .statements
+        .iter()
+        .find_map(|statement| match statement {
+            Statement::Return(Return {
+                value: Some(value), ..
+            }) => match unparenthesized(value) {
+                Expression::Array(array) => entry(array, key)
+                    .and_then(|value| literal_text(value))
+                    .map(|text| String::from_utf8_lossy(text).into_owned()),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
 /// The string keys of the array under the top-level `key` of a config file, in order, such
 /// as the disks of `filesystems.php` (P2R-785).
 pub fn nested_keys(file: &File, key: &str) -> Vec<String> {

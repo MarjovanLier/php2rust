@@ -433,6 +433,22 @@ fn php_date_format(date: PhpDateTime, format: &str) -> String {
             b'a' => (if date.hour < 12 { "am" } else { "pm" }).to_owned(),
             b'i' => format!("{:02}", date.minute),
             b's' => format!("{:02}", date.second),
+            b'F' => [
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            ][(date.month - 1) as usize]
+                .to_owned(),
+            b'P' => "+00:00".to_owned(),
             b'\\' => {
                 out.push(bytes.next().unwrap_or(0));
                 continue;

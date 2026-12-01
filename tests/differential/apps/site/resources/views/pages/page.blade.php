@@ -5,6 +5,8 @@
     @if ($page instanceof Page)
         <h1>{{ $page->title }}</h1>
         <p>{{ $page->content ?? 'Coming soon.' }}</p>
+        <time datetime="{{ $page->created_at->toIso8601String() }}">{{ $page->created_at->format('j F Y \a\t H:i') }}</time>
+        <p>{{ $page->updated_at?->toW3cString() ?? 'never' }}</p>
     @else
         <p>This page is not written yet.</p>
     @endif

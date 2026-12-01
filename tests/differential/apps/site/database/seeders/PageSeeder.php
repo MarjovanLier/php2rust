@@ -21,5 +21,14 @@ final class PageSeeder extends Seeder
             'created_at' => '2025-02-01 09:00:00',
             'updated_at' => '2025-02-01 09:00:00',
         ]);
+        // A date stored as a day only, which Laravel reads at the start of that day, and a
+        // page that was never updated.
+        DB::table('pages')->insert([
+            'slug' => 'holidays',
+            'title' => 'Holidays',
+            'content' => null,
+            'created_at' => '2025-3-4',
+            'updated_at' => null,
+        ]);
     }
 }

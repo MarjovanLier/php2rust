@@ -466,6 +466,25 @@ impl Converter<'_> {
             self.record_refused(node);
             return Some(None);
         }
+        // Laravel writes the time of the save into `updated_at`, which a struct that keeps
+        // the column would write back as it was read (P2R-405).
+        let key = class.key.clone();
+        let keeps_updated = self.models.iter().any(|model| {
+            model.key == key
+                && model.fields.as_ref().is_ok_and(|fields| {
+                    fields
+                        .iter()
+                        .any(|field| field.kind == Kind::Date && field.column == "updated_at")
+                })
+        });
+        if keeps_updated {
+            self.refuse(
+                node,
+                "save() of a model whose struct keeps updated_at is not supported yet, because Laravel writes the time of the save there (P2R-405)",
+            );
+            self.record_refused(node);
+            return Some(None);
+        }
         let Some((object, _)) = self.expression(call.object) else {
             self.record_refused(node);
             return Some(None);
@@ -1409,7 +1428,8 @@ fn field_signature(field: &Field) -> ParameterSignature {
     let ty = match field.kind {
         Kind::Int => RustType::I64,
         Kind::Bool => RustType::Bool,
-        Kind::Text | Kind::Untyped => RustType::String,
+        // A date is the stored text, which a read parses (P2R-405).
+        Kind::Text | Kind::Untyped | Kind::Date => RustType::String,
     };
     let ty = if field.nullable {
         RustType::Option(Box::new(ty))
@@ -1546,10 +1566,12 @@ pub(super) fn find(
             let overridden = model_methods(codebase, class, names);
             let members = model_members(class, names, &overridden);
             let lookup = tables.map(|tables| tables.get(&members.table));
-            let (fields, store) = match model_fields(class, &members, lookup, &public, refused) {
-                Ok((fields, store)) => (Ok(fields), store),
-                Err(reason) => (Err(reason), Err(String::new())),
-            };
+            let dated = carbon_tags(codebase, key);
+            let (fields, store) =
+                match model_fields(class, &members, (lookup, &dated), &public, refused) {
+                    Ok((fields, store)) => (Ok(fields), store),
+                    Err(reason) => (Err(reason), Err(String::new())),
+                };
             let full = names
                 .resolve(&class.name.span().start)
                 .unwrap_or(class.name.value);
@@ -1788,6 +1810,52 @@ fn public_properties(codebase: &CodebaseMetadata) -> HashSet<String> {
         .collect()
 }
 
+/// The columns that the model `key`'s own `@property` tags type as Laravel's `Carbon`, with
+/// or without null: a date that Mago types for each read, so the struct keeps it (P2R-405).
+fn carbon_tags(codebase: &CodebaseMetadata, key: &[u8]) -> HashSet<String> {
+    // Before Mago populates the codebase, a tag's class is a reference by name.
+    let named = |name: &[u8]| {
+        name.eq_ignore_ascii_case(b"illuminate\\support\\carbon")
+            || name.eq_ignore_ascii_case(b"carbon\\carbon")
+    };
+    let carbon =
+        |union: &ttype::union::TUnion| {
+            let is_carbon = |atomic: &ttype::atomic::TAtomic| match atomic {
+                ttype::atomic::TAtomic::Reference(
+                    ttype::atomic::reference::TReference::Symbol { name, .. },
+                ) => named(name.as_bytes()),
+                ttype::atomic::TAtomic::Object(ttype::atomic::object::TObject::Named(found)) => {
+                    named(found.name.as_bytes())
+                }
+                _ => false,
+            };
+            union.types.iter().any(is_carbon)
+                && union.types.iter().all(|atomic| {
+                    matches!(atomic, ttype::atomic::TAtomic::Null) || is_carbon(atomic)
+                })
+        };
+    codebase
+        .get_class_like(key)
+        .map(|class| {
+            class
+                .magic_properties
+                .iter()
+                .filter(|(_, property)| {
+                    property
+                        .type_metadata
+                        .as_ref()
+                        .is_some_and(|declared| carbon(&declared.type_union))
+                })
+                .map(|(name, _)| {
+                    String::from_utf8_lossy(name.as_bytes())
+                        .trim_start_matches('$')
+                        .to_owned()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The class-likes that the lowercase names `pending` name and their traits at any depth,
 /// each once. `find` runs before Mago populates the codebase, which is when Mago adds the
 /// traits of traits to `used_traits`, so this walks them itself (P2R-401).
@@ -1817,7 +1885,7 @@ fn with_traits(codebase: &CodebaseMetadata, mut pending: Vec<Vec<u8>>) -> Vec<&C
 fn model_fields(
     class: &Class<'_>,
     members: &ModelMembers<'_, '_>,
-    lookup: Option<Option<&Table>>,
+    (lookup, dated): (Option<Option<&Table>>, &HashSet<String>),
     public: &HashSet<String>,
     refused: Option<Span>,
 ) -> Result<FieldsAndStore, (Span, String)> {
@@ -1892,12 +1960,22 @@ fn model_fields(
     let mut fields: Vec<Field> = Vec::new();
     for column in columns {
         let kind = match casts.get(&column.name) {
+            // A date cast keeps the column where the model's own tag types it as Carbon
+            // (P2R-405).
+            Some(Some(Kind::Date)) if !dated.contains(&column.name) => continue,
             Some(Some(kind)) => *kind,
             Some(None) => continue,
             // Laravel casts the key `id` to int under the model's casts, as its key type is
             // int and it increments (a model that changes either takes no struct).
             None if column.name == "id" => Kind::Int,
-            // And it reads these as dates, whatever the column method.
+            // And it reads these as dates, whatever the column method: the struct keeps a
+            // timestamp where the model's own tag types it as Carbon (P2R-405).
+            None if timestamps
+                && (column.name == "created_at" || column.name == "updated_at")
+                && dated.contains(&column.name) =>
+            {
+                Kind::Date
+            }
             None if (timestamps
                 && (column.name == "created_at" || column.name == "updated_at"))
                 || (soft_deletes && column.name == "deleted_at") =>
@@ -2023,6 +2101,14 @@ fn create_rules(
     timestamps: bool,
 ) -> Result<CreateRules, String> {
     let field = |name: &str| fields.iter().any(|field| field.column == name);
+    // Laravel stores a date in its own format (`fromDateTime`), which the stored text of a
+    // field would not follow (P2R-405).
+    if let Some(date) = fields.iter().find(|field| field.kind == Kind::Date) {
+        return Err(format!(
+            "create of a model whose struct keeps the date {} is not supported yet, because Laravel stores a date in its own format (P2R-405)",
+            date.column
+        ));
+    }
     // Laravel writes both timestamps on every create while the model keeps them.
     if timestamps {
         let both = ["created_at", "updated_at"]
@@ -3018,6 +3104,8 @@ fn cast_map(expression: &Expression<'_>) -> Option<HashMap<String, Option<Kind>>
                     "int" | "integer" => Some(Kind::Int),
                     "string" => Some(Kind::Text),
                     "bool" | "boolean" => Some(Kind::Bool),
+                    // Kept only where the model's tag types the column (P2R-405).
+                    "datetime" => Some(Kind::Date),
                     _ => None,
                 }
             }
@@ -3113,7 +3201,8 @@ fn tell(codebase: &mut CodebaseMetadata, key: &[u8], fields: &[Field]) {
             Kind::Int => ttype::get_int(),
             Kind::Text => ttype::get_string(),
             Kind::Bool => ttype::get_bool(),
-            Kind::Untyped => continue,
+            // The model's own `Carbon` tag stays, which types each read (P2R-405).
+            Kind::Untyped | Kind::Date => continue,
         };
         let ty = if field.nullable { ty.as_nullable() } else { ty };
         let mut property = PropertyMetadata::new(VariableIdentifier(name), MetadataFlags::empty());
@@ -3140,6 +3229,9 @@ pub(super) enum Kind {
     Text,
     Bool,
     Untyped,
+    /// A date the struct holds as the text the database stores, read as a `PhpDateTime`
+    /// where PHP reads it (P2R-405).
+    Date,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

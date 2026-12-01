@@ -480,7 +480,7 @@ fn a_route_outside_its_forms_stops() {
 /// that is no literal, stops.
 #[test]
 fn a_site_date_outside_its_form_stops() {
-    let view = "<p>{{ date('F') }}</p>\n@php\n    $format = 'Y';\n@endphp\n<p>{{ date($format) }}</p>\n<p>{{ date('Y', 0) }}</p>\n";
+    let view = "<p>{{ date('D') }}</p>\n@php\n    $format = 'Y';\n@endphp\n<p>{{ date($format) }}</p>\n<p>{{ date('Y', 0) }}</p>\n";
     let Some(dir) = site("date-forms", |root| {
         let demo =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
@@ -502,8 +502,55 @@ fn a_site_date_outside_its_form_stops() {
     stops_first(
         &dir,
         &format!(
-            "{shown}:1:12: the date format character F is not supported (P2R-332)\n{shown}:5:7: {refused}\n{shown}:6:7: {refused}\n"
+            "{shown}:1:12: the date format character D is not supported (P2R-332)\n{shown}:5:7: {refused}\n{shown}:6:7: {refused}\n"
         ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-405: `save()` of a model whose struct keeps `updated_at` stops, because Laravel writes
+/// the time of the save there.
+#[test]
+fn a_save_of_a_dated_model_stops() {
+    let web = "<?php\n\nuse App\\Http\\Controllers\\PageController;\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/page', [PageController::class, 'show']);\n";
+    let controller = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Http\\Controllers;\n\nuse App\\Models\\Page;\nuse Illuminate\\Contracts\\View\\View;\n\nfinal class PageController\n{\n    public function show(): View\n    {\n        $page = Page::findBySlug('a');\n\n        return view('pages.page', compact('page'));\n    }\n}\n";
+    let view = "@php\n    use App\\Models\\Page;\n@endphp\n@if ($page instanceof Page)\n    @php\n        $page->save();\n    @endphp\n@endif\n";
+    let Some(dir) = site("dated-save", |root| {
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+        fs::remove_dir_all(root.join("vendor")).expect("remove");
+        std::os::unix::fs::symlink(demo.join("vendor"), root.join("vendor")).expect("link");
+        let pages = "database/migrations/2025_02_01_000002_create_pages_table.php";
+        for (path, text) in [
+            ("routes/web.php", web.to_owned()),
+            (
+                "app/Http/Controllers/PageController.php",
+                controller.to_owned(),
+            ),
+            ("resources/views/pages/page.blade.php", view.to_owned()),
+            (
+                "app/Models/Page.php",
+                fs::read_to_string(demo.join("app/Models/Page.php")).expect("the page model"),
+            ),
+            (
+                pages,
+                fs::read_to_string(demo.join(pages)).expect("the pages migration"),
+            ),
+            (
+                "database/factories/PageFactory.php",
+                fs::read_to_string(demo.join("database/factories/PageFactory.php"))
+                    .expect("the page factory"),
+            ),
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            fs::write(file, text).expect("write");
+        }
+    }) else {
+        return;
+    };
+    stops_first(
+        &dir,
+        "app/resources/views/pages/page.blade.php:6:9: save() of a model whose struct keeps updated_at is not supported yet, because Laravel writes the time of the save there (P2R-405)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }
@@ -3352,6 +3399,150 @@ fn a_route_url_encodes_as_laravel_does() {
     fs::write(dir.join("out/laravel.txt"), &run.stdout).expect("write");
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/route.rs"), ROUTE_FUZZ_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The crate test that `a_model_date_reads_as_laravel_does` adds to the converted demo site:
+/// the page view's `<time>` line for each stored text, against Laravel's.
+const DATE_FUZZ_TEST: &str = r#"
+#[test]
+fn every_read_date_is_laravels() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("values.txt").expect("values.txt");
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    let request = app::php2rust::http::Request::new("GET", "/", "", b"")
+        .with_headers(&[("Host".to_owned(), b"localhost".to_vec())], false);
+    // The layout reads the Vite manifest below the app, as the server does.
+    std::env::set_current_dir("../app").expect("the app");
+    std::panic::set_hook(Box::new(|_| {}));
+    let (mut wrong, mut read) = (Vec::new(), 0);
+    for (value, php) in values.lines().zip(laravel.lines()) {
+        let value = unhex(value);
+        let page = app::app::models::Page {
+            id: 1,
+            slug: "a".to_owned(),
+            title: "a".to_owned(),
+            content: None,
+            created_at: Some(value.clone()),
+            updated_at: None,
+        };
+        let rust = std::panic::catch_unwind(|| {
+            let html = app::blade_views::view_pages_page(&request, Some(&page), None);
+            let line = html.lines().find(|line| line.contains("<time")).expect("a time line").trim().to_owned();
+            let (iso, text) = line["<time datetime=\"".len()..line.len() - "</time>".len()].split_once("\">").expect("the attribute");
+            format!("{iso}|{text}")
+        })
+        .unwrap_or_else(|_| "throws".to_owned());
+        // A text that Laravel reads as a Unix time or with Carbon::parse panics (P2R-60);
+        // every date the Rust gives is Laravel's.
+        if rust != "throws" {
+            read += 1;
+            if rust != php {
+                wrong.push(format!("{value:?}\n  PHP  {php}\n  Rust {rust}"));
+            }
+        }
+    }
+    drop(std::panic::take_hook());
+    assert_eq!(values.lines().count(), laravel.lines().count());
+    assert!(read >= 100, "only {read} values read as dates");
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+"#;
+
+/// P2R-405: a model's date reads as Laravel's `asDateTime` reads the stored text, for seeded
+/// texts of the two stored forms with fields of every width and out of range, checked
+/// against PHP.
+#[test]
+fn a_model_date_reads_as_laravel_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-date-fuzz-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A seeded generator, so a failure repeats.
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let number = |next: &mut dyn FnMut(usize) -> usize, widths: &[usize]| {
+        let width = widths[next(widths.len())];
+        (0..width)
+            .map(|_| char::from(b'0' + next(10) as u8))
+            .collect::<String>()
+    };
+    let values: Vec<String> = (0..400)
+        .map(|_| {
+            let year = number(&mut next, &[4, 4, 4, 4, 4, 2, 5]);
+            let date = format!(
+                "{}{}{}{}{}",
+                year,
+                ["-", "-", "-", "-", "-", "-", "/"][next(7)],
+                ["1", "02", "12", "13", "00", "7"][next(6)],
+                ["-", "-", "-", "-", "-", "-", "."][next(7)],
+                ["1", "09", "28", "29", "30", "31", "32", "00"][next(8)]
+            );
+            match next(5) {
+                0 | 1 => date,
+                2 => format!("{date} {}", number(&mut next, &[0, 1])),
+                _ => format!(
+                    "{date}{}{}:{}:{}",
+                    [" ", " ", " ", " ", "T", "  "][next(6)],
+                    ["00", "9", "23", "24", "25"][next(5)],
+                    ["00", "05", "59", "60", "7"][next(5)],
+                    ["00", "30", "59", "60", "1"][next(5)]
+                ),
+            }
+        })
+        .collect();
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    fs::write(
+        dir.join("out/values.txt"),
+        values
+            .iter()
+            .map(|value| hex(value) + "\n")
+            .collect::<String>(),
+    )
+    .expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; $app = require $argv[1] . '/bootstrap/app.php'; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $page = new App\\Models\\Page(); $page->setRawAttributes(['created_at' => hex2bin($line)]); try { echo $page->created_at->toIso8601String(), '|', $page->created_at->format('j F Y \\a\\t H:i'), \"\\n\"; } catch (Throwable) { echo \"throws\\n\"; } }";
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/values.txt"))
+        .env(
+            "APP_KEY",
+            "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=",
+        )
+        .env("APP_ENV", "testing")
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/laravel.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/date.rs"), DATE_FUZZ_TEST).expect("write");
     cargo_test(&dir);
     fs::remove_dir_all(&dir).expect("clean up");
 }

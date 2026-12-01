@@ -35,6 +35,8 @@ fn unsupported(format: &[u8], reading: bool) -> Option<u8> {
             b'd' | b'j' | b'm' | b'n' | b'Y' | b'y' | b'H' | b'G' | b'i' | b's' => {}
             // The 12-hour clock (P2R-592).
             b'h' | b'g' | b'A' | b'a' => {}
+            // The month's name and the UTC offset, written only (P2R-405).
+            b'F' | b'P' if !reading => {}
             // The time zone UTC (P2R-591).
             b'e' if reading => {}
             b'*' | b'+' if reading => return Some(byte),
@@ -161,17 +163,40 @@ impl Converter<'_> {
         node: &Expression<'_>,
         object: RExpr,
     ) -> Option<(RExpr, RustType)> {
-        let formats = matches!(&call.method, ClassLikeMemberSelector::Identifier(name)
-            if name.value.eq_ignore_ascii_case(b"format"));
-        if !formats {
+        self.date_call(&call.method, &call.argument_list, node, object)
+    }
+
+    /// A method of P2R-332 or P2R-405 named by `method` with `list`, on `object`.
+    pub(super) fn date_call(
+        &mut self,
+        method: &ClassLikeMemberSelector<'_>,
+        list: &ArgumentList<'_>,
+        node: &Expression<'_>,
+        object: RExpr,
+    ) -> Option<(RExpr, RustType)> {
+        let name = match method {
+            ClassLikeMemberSelector::Identifier(name) => name.value.to_ascii_lowercase(),
+            _ => Vec::new(),
+        };
+        // Carbon's ISO 8601 and W3C forms, with the offset of UTC (P2R-405).
+        if matches!(name.as_slice(), b"toiso8601string" | b"tow3cstring")
+            && list.arguments.is_empty()
+        {
+            let format = RExpr::Str("Y-m-d\\TH:i:sP".to_owned());
+            return Some((
+                self.helper_call(Helper::PhpDateFormat, vec![object, format]),
+                RustType::String,
+            ));
+        }
+        if name.as_slice() != b"format" {
             self.refuse_expression(
                 node,
-                "of DateTime only DateTime::createFromFormat() and format() convert (P2R-330)",
+                "of DateTime only DateTime::createFromFormat() and format() convert, and of Carbon also toIso8601String() and toW3cString() (P2R-330, P2R-405)",
             );
             return None;
         }
         let arguments = self.list_arguments(
-            &call.argument_list,
+            list,
             node,
             (1, 1),
             "format() converts with one argument only (P2R-332)",

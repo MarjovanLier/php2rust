@@ -1000,6 +1000,12 @@ fn atomic_type(atomic: &TAtomic, enums: &TypeNames, declared: bool) -> Option<Ru
                 None if key == b"datetime" || key == b"datetimeimmutable" => {
                     Some(RustType::DateTime)
                 }
+                // Laravel's date of a model, which a read gives as `PhpDateTime` (P2R-405).
+                None if enums.app
+                    && (key == b"illuminate\\support\\carbon" || key == b"carbon\\carbon") =>
+                {
+                    Some(RustType::DateTime)
+                }
                 // An app's answer (P2R-710).
                 None if enums.app && key == b"illuminate\\http\\jsonresponse" => {
                     Some(RustType::Response)

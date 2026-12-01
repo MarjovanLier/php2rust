@@ -6,7 +6,7 @@ input.php:31:12: this value cannot be null, so the comparison with null always g
 input.php:36:12: a DateTime|false value holds false, not null, so ?? and ?-> do not apply to it (P2R-330)
 input.php:41:12: a static call needs a static method of a class or enum of this file (P2R-153)
 input.php:46:12: of DateTime only DateTime::createFromFormat() and format() convert (P2R-330)
-input.php:55:20: of DateTime only DateTime::createFromFormat() and format() convert (P2R-330)
+input.php:55:20: of DateTime only DateTime::createFromFormat() and format() convert, and of Carbon also toIso8601String() and toW3cString() (P2R-330, P2R-405)
 input.php:55:44: only string and int values can be joined into a string (P2R-45)
 input.php:60:12: this value cannot be null, so the comparison with null always gives the same result (P2R-103)
 input.php:65:12: a DateTime cannot be compared (P2R-330)

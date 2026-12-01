@@ -36,10 +36,11 @@ pub(super) enum Helper {
     PhpStrrev,
     PhpCompare,
     PhpJsonEncode,
+    PhpCarbon,
 }
 
 impl Helper {
-    const ALL: [Helper; 29] = [
+    const ALL: [Helper; 30] = [
         Helper::CtypeDigit,
         Helper::PhpInt,
         Helper::PhpOffset,
@@ -69,6 +70,7 @@ impl Helper {
         Helper::PhpStrrev,
         Helper::PhpCompare,
         Helper::PhpJsonEncode,
+        Helper::PhpCarbon,
     ];
 
     fn name(self) -> &'static str {
@@ -102,6 +104,7 @@ impl Helper {
             Helper::PhpStrrev => "php_strrev",
             Helper::PhpCompare => "php_compare",
             Helper::PhpJsonEncode => "php_json_encode",
+            Helper::PhpCarbon => "php_carbon",
         }
     }
 
@@ -110,7 +113,7 @@ impl Helper {
     pub(super) fn names_date_time(self) -> bool {
         matches!(
             self,
-            Helper::PhpDateCreateFromFormat | Helper::PhpDateFormat
+            Helper::PhpDateCreateFromFormat | Helper::PhpDateFormat | Helper::PhpCarbon
         )
     }
 
@@ -146,6 +149,7 @@ impl Helper {
             Helper::PhpStrrev => PHP_STRREV,
             Helper::PhpCompare => PHP_COMPARE,
             Helper::PhpJsonEncode => PHP_JSON_ENCODE,
+            Helper::PhpCarbon => PHP_CARBON,
         }
     }
 
@@ -299,6 +303,27 @@ const PHP_COMPARE: &str = include_str!("helper_code/php_compare.rs");
 
 #[cfg(any(test, kani))]
 include!("helper_code/php_compare.rs");
+
+/// A date Laravel reads from the text the database stores (`Model::asDateTime`): the model's
+/// `Y-m-d H:i:s`, or `Y-m-d` at the start of the day where the text matches
+/// `^\d{4}-\d{1,2}-\d{1,2}$`; any other text, which Laravel reads as a Unix time or hands to
+/// `Carbon::parse`, panics (P2R-405, P2R-60).
+const PHP_CARBON: &str = r#"fn php_carbon(text: &str) -> PhpDateTime {
+    let parts: Vec<&str> = text.split('-').collect();
+    let digits = |part: &str, low: usize, high: usize| {
+        (low..=high).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let day = parts.len() == 3
+        && digits(parts[0], 4, 4)
+        && digits(parts[1], 1, 2)
+        && digits(parts[2], 1, 2);
+    let read = if day {
+        php_date_create_from_format("!Y-m-d", text)
+    } else {
+        php_date_create_from_format("Y-m-d H:i:s", text)
+    };
+    read.unwrap_or_else(|| panic!("Laravel reads the stored date {text:?} with Carbon::parse, which php2rust does not"))
+}"#;
 
 /// `json_encode()` of a document of P2R-890, with the type it reads; the file is also the
 /// code the tests run.
@@ -805,6 +830,12 @@ const PHP_DATE_FORMAT: &str = r#"fn php_date_format(date: PhpDateTime, format: &
             b'a' => (if date.hour < 12 { "am" } else { "pm" }).to_owned(),
             b'i' => format!("{:02}", date.minute),
             b's' => format!("{:02}", date.second),
+            b'F' => [
+                "January", "February", "March", "April", "May", "June", "July", "August",
+                "September", "October", "November", "December",
+            ][(date.month - 1) as usize]
+                .to_owned(),
+            b'P' => "+00:00".to_owned(),
             b'\\' => {
                 out.push(bytes.next().unwrap_or(0));
                 continue;

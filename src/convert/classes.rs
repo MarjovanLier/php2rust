@@ -2671,6 +2671,31 @@ impl Converter<'_> {
         node: &Expression<'_>,
     ) -> Option<(RExpr, RustType)> {
         let (expr, ty) = self.property_target(access, node)?;
+        // A model's date, held as the stored text, which Laravel reads as a Carbon where PHP
+        // reads the property (P2R-405).
+        let dated = self.carbon_read(node);
+        if dated && matches!(ty.inner(), RustType::String) {
+            self.helpers.insert((
+                self.current_module,
+                super::helpers::Helper::PhpDateCreateFromFormat,
+            ));
+            self.helpers
+                .insert((self.current_module, super::helpers::Helper::PhpCarbon));
+            return Some(match ty {
+                RustType::Option(_) => (
+                    RExpr::MethodCall(
+                        Box::new(RExpr::MethodCall(Box::new(expr), "as_deref".into(), vec![])),
+                        "map".into(),
+                        vec![RExpr::Path("php_carbon".to_owned())],
+                    ),
+                    RustType::Option(Box::new(RustType::DateTime)),
+                ),
+                _ => (
+                    RExpr::Call("php_carbon".to_owned(), vec![RExpr::Ref(Box::new(expr))]),
+                    RustType::DateTime,
+                ),
+            });
+        }
         // A property of a class whose properties nothing can change keeps the value a check
         // found, so where Mago types the read without null it is the value (P2R-748).
         if let RustType::Option(inner) = &ty
@@ -2710,6 +2735,24 @@ impl Converter<'_> {
             return None;
         }
         Some((expr, ty))
+    }
+
+    /// True when Mago types `node` as Laravel's `Carbon`, or `Carbon|null`: a model's date,
+    /// which has no `false`. `Carbon|null` has no Rust type of its own, as
+    /// `Option<PhpDateTime>` stands for `DateTime|false` (P2R-330), so the atoms decide
+    /// (P2R-405).
+    pub(super) fn carbon_read(&self, node: &impl HasSpan) -> bool {
+        self.expression_type(node).is_some_and(|union| {
+            let carbon = |atomic: &mago_codex::ttype::atomic::TAtomic| {
+                matches!(atomic, mago_codex::ttype::atomic::TAtomic::Object(mago_codex::ttype::atomic::object::TObject::Named(named))
+                    if named.name.as_bytes().eq_ignore_ascii_case(b"illuminate\\support\\carbon")
+                        || named.name.as_bytes().eq_ignore_ascii_case(b"carbon\\carbon"))
+            };
+            union.types.iter().any(carbon)
+                && union.types.iter().all(|atomic| {
+                    carbon(atomic) || matches!(atomic, mago_codex::ttype::atomic::TAtomic::Null)
+                })
+        })
     }
 
     /// True when the object of `access` is of a class with no property that can change, a
@@ -2821,6 +2864,28 @@ impl Converter<'_> {
             return None;
         };
         if ty == RustType::DateTime {
+            return self
+                .date_method(call, node, object)
+                .map(|(call, ty)| (call, Some(ty)));
+        }
+        // A model's date that Mago types without null: PHP throws on a call on null, as the
+        // `expect` panics, and Laravel answers both with its 500 (P2R-405).
+        if ty == RustType::Option(Box::new(RustType::DateTime))
+            && self.carbon_read(call.object)
+            && self.expression_type(call.object).is_some_and(|union| {
+                !union
+                    .types
+                    .iter()
+                    .any(|atomic| matches!(atomic, mago_codex::ttype::atomic::TAtomic::Null))
+            })
+        {
+            let object = RExpr::MethodCall(
+                Box::new(object),
+                "expect".into(),
+                vec![RExpr::Str(
+                    "PHP throws on a call on a date the database holds as null".to_owned(),
+                )],
+            );
             return self
                 .date_method(call, node, object)
                 .map(|(call, ty)| (call, Some(ty)));

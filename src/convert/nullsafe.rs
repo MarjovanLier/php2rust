@@ -38,7 +38,8 @@ impl Converter<'_> {
                 "?-> needs a value that may be null; write -> (P2R-234)",
             );
         };
-        if super::nulls::date_or_false(&ty) {
+        // A model's date that may be null holds null, not false (P2R-405).
+        if super::nulls::date_or_false(&ty) && !self.carbon_read(object) {
             return refused(self, super::nulls::DATE_NOT_NULL);
         }
         // A call or an earlier `?->` gives a value of its own, which borrows no variable
@@ -46,7 +47,7 @@ impl Converter<'_> {
         let owned = matches!(
             super::lists::unparenthesized(object),
             Expression::Call(_) | Expression::Access(Access::NullSafeProperty(_))
-        );
+        ) || self.carbon_read(object);
         let binding = match self.nullsafe_binding(&receiver, inner, arguments, owned) {
             Ok(binding) => binding,
             Err(problem) => return refused(self, problem),
@@ -68,6 +69,13 @@ impl Converter<'_> {
                 let (read, value_type) =
                     self.enum_member(name.value, node, (bound, (**inner).clone()))?;
                 (copied(read, &value_type), value_type)
+            }
+            // A model's date that may be null (P2R-405).
+            (RustType::DateTime, Some(list)) => {
+                let Expression::Call(Call::NullSafeMethod(call)) = node else {
+                    return None;
+                };
+                self.date_call(&call.method, list, node, bound)?
             }
             // An enum value has the methods of its enum (P2R-155, P2R-830).
             (RustType::Class(class) | RustType::Enum(class), Some(list)) => {
@@ -131,6 +139,8 @@ impl Converter<'_> {
             (RExpr::Var(binding) | RExpr::Field(_, binding), _) => binding.clone(),
             (_, RustType::Class(name) | RustType::Enum(name)) if owned => names::rust_name(name)
                 .ok_or("?-> needs a type whose name Rust can use (P2R-830)")?,
+            // A model's date, read from its stored text (P2R-405).
+            (_, RustType::DateTime) if owned => "date".to_owned(),
             _ => {
                 return Err(
                     "?-> converts only on a variable, parameter or property read, a call or another ?-> (P2R-234, P2R-830)",

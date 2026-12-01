@@ -2531,9 +2531,10 @@ a shape field.
   a union enum whose name is the Rust name of an enum, class or shape of
   the input, whichever the tool meets first (P2R-131, P2R-200); a class that holds itself through
   a union enum other than through a list (P2R-130), because rustc rejects
-  a type of infinite size; a union type as a list element type, a shape
-  field type outside P2R-430 or the member of another union (a later
-  slice; the value type of a declared map converts by P2R-250); a declared
+  a type of infinite size; a union type as a list element type outside
+  P2R-797, a shape field type outside P2R-430 or the member of another
+  union (a later slice; the value type of a declared map converts by
+  P2R-250); a declared
   type whose written PHP type holds `float` and not `int` while its Mago
   type holds `int` (`@param int|string` on `float|string`), because PHP
   stores the int as a float; the stops of P2R-25; and a written type that
@@ -2990,21 +2991,23 @@ the literal that built it.
   (`bool|array<string, string>|string|null` gives
   `Option<BoolOrMapOrString>`). A map value goes into the union as
   `U::Map(..)` (P2R-231). `is_scalar()` gives `false` and `gettype()`
-  gives `"array"` for the `Map` variant (P2R-233), and no type test of
-  P2R-251 matches it. A map type that Mago infers inside a body keeps
-  P2R-22, as P2R-230 keeps an inferred union. `(string)` of such a union
+  gives `"array"` for the `Map` variant (P2R-233), and of the tests of
+  P2R-251 only `is_array()` matches it (P2R-797). A map type that Mago
+  infers inside a body keeps P2R-22, as P2R-230 keeps an inferred union. `(string)` of such a union
   value follows P2R-233 for the `Map` variant as for `List`: it writes
   `unreachable!()` as the first arm of `is_scalar($v) ? .. : ..` and
   stops anywhere else, because PHP gives `"Array"` with a warning. A
   union with both a shape member and a map member puts a value of that
   shape type into the shape's own variant (P2R-231). An array literal
-  where such a union is needed still stops (P2R-231). These stop the
+  where such a union is needed still stops (P2R-231); without a shape
+  member it goes into `Map` (P2R-797). These stop the
   conversion: two map members (P2R-230 names both `Map`); two unions that
   differ only in the key or value type of their map member
   (`array<string, string>|bool` and `array<string, int>|bool` both give
   `BoolOrMap`, P2R-230); and every other
   use of the `Map` variant's value (P2R-232), such as a condition,
-  `is_array()`, `count()` or `foreach`.
+  `count()` or `foreach`, except on the map that `is_array()` binds
+  (P2R-797).
 - **P2R-271** A value of a shape type `S`, or `Option<S>`, MUST convert
   where a map with text keys is needed (`IndexMap<String, V>`: a map
   place of P2R-241, a parameter, a return value or a property of that
@@ -7634,6 +7637,27 @@ list of entries, writes them as XML text and answers it with
   8.3 and 8.6 on 1 Dec 2026: `pagination.next` and `pagination.previous`
   give Laravel's lines, `Go to page :page` with 3 gives `Go to page 3`,
   and `Pagination Navigation` gives itself.
+- **P2R-797** A declared type (P2R-230) that is `list<T>`, where `T` maps
+  to a union enum `U` (not `U|null`), MUST map to `Vec<U>`, which a
+  parameter takes as `&[U]`. A read of such a variable keeps `Vec<U>`
+  where each element type Mago knows fits `U`, and a `foreach` over it
+  gives values of type `U` (P2R-41). Where `Vec<U>` is due, a list
+  literal MUST convert each element into `U` as P2R-231 does; an element
+  whose type is neither `U` nor a member of `U` stops with `an element of
+  a list of a union must have the union's type or a member type
+  (P2R-797)`, because PHP keeps the value in the list unconverted (an
+  `int` in a `list<float|string>` stays an int). Where `U` is due, an
+  array literal MUST convert as the union's one list or map member and go
+  into its variant; with no such member, or with a shape member that
+  could take it too, P2R-231 still stops it.
+  `is_array($v)` MUST be a test of P2R-251 and P2R-252 whose member is
+  the one list (P2R-230) or map (P2R-270) member of `U`, so it binds a
+  `&Vec<T>` or `&IndexMap<K, V>`; on a union with no list or map member,
+  or with both, it stops with `is_array() converts only on a union with
+  one list or map member, which <U> does not have (P2R-797)`. A list
+  whose element is `U|null`, and a list of a union that a body builds
+  without a declared type, keep P2R-22. A site's pagination view walks a
+  `list<string|array<int, string>>` this way.
 
 ## Spec checklist
 

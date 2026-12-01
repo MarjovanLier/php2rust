@@ -1175,24 +1175,35 @@ fn http(fixture: &Fixture) -> Result<(), String> {
             text(&converted.stderr)
         ));
     }
-    let target = root().join("target/differential-apps");
-    let build = Command::new("cargo")
-        .args(["build", "--quiet", "--bin", "app", "--manifest-path"])
-        .arg(crate_dir.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .output()
-        .map_err(|err| err.to_string())?;
-    if !build.status.success() {
-        return Err(format!(
-            "cargo cannot build the app's crate (P2R-610):\n{}",
-            text(&build.stderr)
-        ));
+    // Every app's crate is the package `app`, whose binary lands at one path of the shared
+    // target directory: one build at a time, and each fixture runs its own copy, or two
+    // fixtures in parallel serve each other's routes.
+    static ONE_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let binary = work.join("app-server");
+    {
+        let _held = ONE_BUILD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target = root().join("target/differential-apps");
+        let build = Command::new("cargo")
+            .args(["build", "--quiet", "--bin", "app", "--manifest-path"])
+            .arg(crate_dir.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target)
+            .output()
+            .map_err(|err| err.to_string())?;
+        if !build.status.success() {
+            return Err(format!(
+                "cargo cannot build the app's crate (P2R-610):\n{}",
+                text(&build.stderr)
+            ));
+        }
+        fs::copy(target.join("debug/app"), &binary).map_err(|err| err.to_string())?;
     }
     let rust_database = migrated(fixture, &work, "rust")?;
     let port = free_port()?;
     let log = fs::File::create(work.join("rust-server.log")).map_err(|err| err.to_string())?;
-    let mut server = Command::new(target.join("debug/app"))
+    let mut server = Command::new(&binary)
         .arg(format!("127.0.0.1:{port}"))
         // From the app's directory, as `php -S` runs (P2R-611).
         .current_dir(&fixture.subject)

@@ -6045,9 +6045,8 @@ and whitespace do not matter and anything else is a stop.
   of a bound model (P2R-719)`. `M::query()->orderBy('id')->get()` and
   `M::query()->orderBy('id', 'desc')->get()` (`asc` or `desc` in any
   letter case) MUST give the rows in the order of their `id`, which is
-  unique, so SQLite's order of equal values does not arise; `orderBy` of
-  another column stops with `orderBy converts only of the column id
-  (P2R-719)`.
+  unique, so SQLite's order of equal values does not arise; P2R-793
+  orders by any other field, and every other `orderBy` stops by P2R-793.
 
 ## 56. min and max over ints (milestone 2, slice 44)
 
@@ -7575,6 +7574,46 @@ list of entries, writes them as XML text and answers it with
   converts only without arguments in a site (P2R-791)`. Measured through
   the demo site's bootstrap on PHP 8.3 and 8.6 on 1 Dec 2026:
   `now()->toW3cString()` writes the current UTC time with `+00:00`.
+- **P2R-792** A method of P2R-781 MAY return `Illuminate\Http\Response`
+  with its last statement, its only `return`, `return response(<text>,
+  <status>, <headers>);`, the status and headers positional or named
+  `status` and `headers`, where `<status>` is an integer literal from 100
+  to 599 and `<headers>` a literal array of string keys and string
+  values that names `Content-Type` in any letter case. The tool lowers
+  the return to `return <text>;` with the return type `string`, and the
+  route MUST answer inside the `web` group as a page does (P2R-788 for a
+  failure) with that status, the headers in their order, then
+  `Cache-Control: no-cache, private`. Any other `return` of such a method
+  stops by P2R-781. Measured on the demo site's map on PHP 8.3 and 8.6 on
+  1 Dec 2026: `Content-Type: application/xml` as given, `Cache-Control:
+  no-cache, private`, and both cookies.
+- **P2R-793** A chain of P2R-441 that ends with `get()` MAY hold one
+  `orderBy('<c>')`, `orderBy('<c>', 'asc'|'desc')` or `orderByDesc('<c>')`
+  of a field `<c>` of the struct; the rows MUST then come sorted by that
+  field, stably, so equal values keep the creation order, with null
+  first ascending and last descending, as SQLite sorts the rows Laravel
+  reads (measured with SQLite 3.54.1 through PHP on 1 Dec 2026: equal
+  values in id order, also after a `where`). Any other `orderBy`, and one
+  before another operation, stops with `orderBy and orderByDesc convert
+  only of a field of the struct, before get() (P2R-719, P2R-793)`.
+- **P2R-794** In an app with the SQLite store, the rows of a model that
+  uses `SoftDeletes` MUST come from `select * from "<table>" where
+  "<table>"."deleted_at" is null`, because Laravel's queries skip a row
+  that another process deleted, such as the admin panel that PHP still
+  serves (ADR 0018, decision 2). Measured on the demo site's map on PHP
+  8.3 and 8.6 on 1 Dec 2026: a deleted tag stays out.
+- **P2R-795** In an app, a chain of P2R-413, P2R-421 or P2R-441 MAY hold
+  `whereHas('<relation>')`, where `<relation>` names a relation of
+  P2R-786 of the chain's model: a condition that the row's id is among
+  the ids that `select "<pivot>"."<model>_id" from "<related>" inner join
+  "<pivot>" on "<related>"."id" = "<pivot>"."<related>_id"` gives (with
+  `where "<related>"."deleted_at" is null` where the related model uses
+  `SoftDeletes`), which the output reads once before the closure: the
+  rows for which Laravel's `exists` subquery finds a row. Any other
+  `whereHas` stops with `whereHas converts only of a string literal that
+  names a belongsToMany relation of P2R-786, in an app (P2R-795)`.
+  Measured on the demo site's map on PHP 8.3 and 8.6 on 1 Dec 2026: the
+  tags that a page has, in id order, without the deleted one.
 
 ## Spec checklist
 

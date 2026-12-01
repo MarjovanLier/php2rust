@@ -1431,6 +1431,16 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                 convert::app::pipeline(&paths, app.site.trusted)
             );
             let config = convert::app::config_module(&app.read.config);
+            // `Str::markdown()` needs a league release that its fuzz compares (P2R-901).
+            let markdown = convert::markdown::FUNCTION;
+            if views.contains(markdown) || files.iter().any(|(_, text)| text.contains(markdown)) {
+                let installed = fs::read_to_string(app.input.join("vendor/composer/installed.php"));
+                if let Some(problem) = convert::markdown::release_problem(installed.ok().as_deref())
+                {
+                    eprintln!("{}:1:1: {problem}", below("vendor/composer/installed.php"));
+                    return ExitCode::from(1);
+                }
+            }
             let files = convert::app::site_crate(files, &routes, &config, &views).ok_or_else(|| {
                 Failure::Refused(format!(
                     "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"

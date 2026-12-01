@@ -2871,7 +2871,7 @@ impl Converter<'_> {
         // A model's date: PHP throws on a call on null, as the `expect` panics, and Laravel
         // answers both with its 500 (P2R-405).
         if ty == RustType::Option(Box::new(RustType::DateTime)) && self.carbon_read(call.object) {
-            self.thrown.push(node.span());
+            self.waived.push((super::NULL_DATE_CALL, node.span()));
             let object = RExpr::MethodCall(
                 Box::new(object),
                 "expect".into(),

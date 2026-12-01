@@ -58,6 +58,7 @@ pub mod laravel_config;
 mod laravel_data;
 mod lists;
 mod maps;
+pub mod markdown;
 mod matching;
 mod members;
 mod middleware;
@@ -414,7 +415,7 @@ fn analyse_for(
                 .filter_map(|issue| {
                     let code = LEFT_OUT_CODES
                         .iter()
-                        .chain([&NULL_DATE_CALL])
+                        .chain(WAIVED_CODES.iter())
                         .find(|code| issue.code.as_deref() == Some(**code))
                         .copied();
                     mago_problem(issue).map(|problem| (problem, code))
@@ -494,7 +495,15 @@ fn analyse_for(
             };
             match code {
                 None => true,
-                Some(code) if *code == NULL_DATE_CALL => !within(&converter.thrown),
+                Some(code) if WAIVED_CODES.contains(code) => {
+                    let spans: Vec<Span> = converter
+                        .waived
+                        .iter()
+                        .filter(|(waived, _)| waived == code)
+                        .map(|(_, span)| *span)
+                        .collect();
+                    !within(&spans)
+                }
                 Some(_) => !within(&converter.left_out),
             }
         })
@@ -827,7 +836,15 @@ const LEFT_OUT_CODES: [&str; 4] = [
 
 /// Mago's finding at a call on a model's date that may be null, which the output makes throw
 /// where PHP throws (P2R-405).
-const NULL_DATE_CALL: &str = "possible-method-access-on-null";
+pub(super) const NULL_DATE_CALL: &str = "possible-method-access-on-null";
+
+/// Mago's finding at `Str::markdown()` of a value that may be null: the parameter's `string`
+/// is a docblock's, which PHP does not check, and the output reads null as Laravel's cast
+/// does (P2R-900).
+pub(super) const NULL_MARKDOWN: &str = "possibly-null-argument";
+
+/// The Mago findings that the converter waives inside the spans it records in `waived`.
+const WAIVED_CODES: [&str; 2] = [NULL_DATE_CALL, NULL_MARKDOWN];
 
 /// True for Mago's `incompatible-property-type` finding in the docblock of a configuration
 /// property of a model: PHP never checks a docblock, and the tool reads the property as a
@@ -1086,9 +1103,9 @@ struct Converter<'c> {
     /// The spans of the laravel-data hooks left out, inside which the Mago findings of
     /// `LEFT_OUT_CODES` go too (P2R-380).
     left_out: Vec<Span>,
-    /// The calls on a model's date that throw where PHP throws, inside which Mago's
-    /// `NULL_DATE_CALL` finding goes (P2R-405).
-    thrown: Vec<Span>,
+    /// The spans inside which a Mago finding of `WAIVED_CODES` goes, with its code
+    /// (P2R-405, P2R-900).
+    waived: Vec<(&'static str, Span)>,
     /// The foreach loops that iterate by `&mut` or over a copy (P2R-146).
     loops: modes::Loops,
     /// The variables of the body being converted: a function, or `fn main()`.
@@ -1205,7 +1222,7 @@ impl<'c> Converter<'c> {
             built_in_functions: HashSet::new(),
             dropped_defaults: Vec::new(),
             left_out: Vec::new(),
-            thrown: Vec::new(),
+            waived: Vec::new(),
             loops: modes::Loops::default(),
             variables: Variables::default(),
             helpers: BTreeSet::new(),

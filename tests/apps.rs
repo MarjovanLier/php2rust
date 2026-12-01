@@ -3547,6 +3547,206 @@ fn a_model_date_reads_as_laravel_does() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// The crate test that `markdown_writes_as_laravel_does` adds to the converted demo site:
+/// each text's HTML against Laravel's, where the Rust does not panic.
+const MARKDOWN_FUZZ_TEST: &str = r#"
+#[test]
+fn every_markdown_is_laravels() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("values.txt").expect("values.txt");
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    std::panic::set_hook(Box::new(|_| {}));
+    let (mut wrong, mut read) = (Vec::new(), 0);
+    for (value, php) in values.lines().zip(laravel.lines()) {
+        let value = unhex(value);
+        // The panics are the known differences of P2R-60.
+        let Ok(rust) = std::panic::catch_unwind(|| app::php2rust::markdown::markdown(&value)) else {
+            continue;
+        };
+        read += 1;
+        if rust != unhex(php) {
+            wrong.push(format!("{value:?}\n  PHP  {:?}\n  Rust {rust:?}", unhex(php)));
+        }
+    }
+    drop(std::panic::take_hook());
+    assert_eq!(values.lines().count(), laravel.lines().count());
+    assert!(read * 10 >= values.lines().count() * 9, "only {read} texts converted");
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+"#;
+
+/// P2R-900: `Str::markdown()` writes league/commonmark's HTML for seeded texts of every
+/// common Markdown construct, checked against Laravel on the demo site's vendor.
+#[test]
+fn markdown_writes_as_laravel_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-markdown-fuzz-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pieces = [
+        "# Heading",
+        "## Sub *heading*",
+        "Plain text",
+        "**bold**",
+        "*em*",
+        "_em_",
+        "~~gone~~",
+        "~one~",
+        "`code`",
+        "[link](https://example.test/a?b=1&c=2)",
+        "<https://example.test>",
+        "www.example.test",
+        "www.example.test/path)",
+        "https://example.test/path.",
+        "https://example.test/a_(b)?c=d#e",
+        "mail@example.test",
+        "x_y@example.test",
+        "![alt](/img.png \"title\")",
+        "- item",
+        "* item",
+        "+ plus",
+        "1. first",
+        "2) second",
+        "10. ten",
+        "- [ ] todo",
+        "- [x] done",
+        "- [X] upper",
+        "- [x]",
+        "- [x]tight",
+        "- item\n\n  [x] second",
+        "\\[x] escaped",
+        "> quote",
+        "> > nested",
+        "> - q\n> - r",
+        "```php\necho 1;\n```",
+        "~~~\nfence\n~~~",
+        "    indented code",
+        "---",
+        "***",
+        "* * *",
+        "| a | b |\n|---|:-:|\n| 1 | 2 |",
+        "|x|y|\n|:-|-:|\n|1|2|3|",
+        "<div>raw</div>",
+        "<span>inline</span>",
+        "<!-- c -->",
+        "<b>x</b>",
+        "<script>alert(1)</script>",
+        "<SCRIPT src=x>",
+        "a <iframe src=x> b",
+        "</textarea>",
+        "<scriptx>",
+        "&amp; &copy; &#35;",
+        "&nbsp;&lt;",
+        "a  \nb",
+        "line\\\nnext",
+        "\\*not em\\*",
+        "\u{e9} \u{fc} \u{4e2d}",
+        "Setext\n===",
+        "Setext\n---",
+        "[ref]\n\n[ref]: https://example.test",
+        "[x]: https://example.test/x",
+        "\"quotes\" & 'apos'",
+        "<",
+        "&",
+        "_a_b_",
+        "**a*b**",
+        "**strong**text",
+        "1. a\n   - b\n2. c",
+        "#5 not heading",
+        "\\# escaped",
+        "",
+        "",
+    ];
+    // A seeded generator, so a failure repeats.
+    let mut seed: u64 = 0x5851_f42d_4c95_7f2d;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let values: Vec<String> = (0..1500)
+        .map(|_| {
+            let parts: Vec<&str> = (0..1 + next(6))
+                .map(|_| pieces[next(pieces.len())])
+                .collect();
+            parts.join(["\n", "\n\n", " ", "\n\n"][next(4)])
+        })
+        .collect();
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    fs::write(
+        dir.join("out/values.txt"),
+        values
+            .iter()
+            .map(|value| hex(value) + "\n")
+            .collect::<String>(),
+    )
+    .expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { echo bin2hex(Illuminate\\Support\\Str::markdown(hex2bin($line))), \"\\n\"; }";
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/values.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/laravel.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/markdown.rs"), MARKDOWN_FUZZ_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-900: `Str::markdown()` with options, or of a value that is no string, stops.
+#[test]
+fn a_markdown_outside_its_form_stops() {
+    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n";
+    let Some(dir) = site("markdown-forms", |root| {
+        let demo =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+        fs::remove_dir_all(root.join("vendor")).expect("remove");
+        std::os::unix::fs::symlink(demo, root.join("vendor")).expect("link");
+        let file = root.join("resources/views/pages/marked.blade.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, view).expect("write");
+        fs::write(
+            root.join("routes/web.php"),
+            "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/marked', static fn() => view('pages.marked'));\n",
+        )
+        .expect("write");
+    }) else {
+        return;
+    };
+    let shown = "app/resources/views/pages/marked.blade.php";
+    let refused = "Str::markdown converts only with one string argument in a site (P2R-900)";
+    stops_first(
+        &dir,
+        &format!("{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n"),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-751: `site_config()` gives what Laravel's `config()` gives for each evaluated key, on
 /// a site whose own `config/session.php` sets two keys over Laravel's copy, for seeded
 /// values of the variables, checked against PHP.

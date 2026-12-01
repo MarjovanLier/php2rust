@@ -130,10 +130,24 @@ pub fn site_crate(
             text.push_str("\npub mod php2rust;\n");
         }
     }
+    // The Markdown module only where a converted file calls it (P2R-900).
+    let markdown = files
+        .iter()
+        .chain([(String::new(), views.to_owned())].iter())
+        .any(|(_, text)| text.contains(super::markdown::FUNCTION));
     files.push((
         "php2rust.rs".to_owned(),
-        format!("{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\npub mod http;\npub mod routes;\npub mod views;\npub mod web;\n"),
+        format!(
+            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\npub mod http;\n{}pub mod routes;\npub mod views;\npub mod web;\n",
+            if markdown { "pub mod markdown;\n" } else { "" }
+        ),
     ));
+    if markdown {
+        files.push((
+            "php2rust/markdown.rs".to_owned(),
+            super::markdown::MODULE.to_owned(),
+        ));
+    }
     let web = format!("{WEB}\n{COMPARE}");
     for (name, text) in [
         ("config", config),
@@ -1158,6 +1172,10 @@ pub fn cargo_toml(files: &[(String, String)]) -> String {
     }
     if names("fancy_regex") {
         dependencies.push("fancy-regex = \"=0.20.2\"".to_owned());
+    }
+    // `Str::markdown()` (P2R-900).
+    if names("comrak") {
+        dependencies.push("comrak = { version = \"=1.2.0\", default-features = false }".to_owned());
     }
     // The cookies of a site app: Laravel's `Encrypter` and the random ids (P2R-723).
     for (crate_name, line) in [

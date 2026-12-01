@@ -245,6 +245,9 @@ impl Converter<'_> {
             }
             Expression::Access(Access::Property(access)) => self.property(access, expression),
             Expression::Call(Call::StaticMethod(call)) => {
+                if let Some(converted) = self.markdown_call(call, expression) {
+                    return converted;
+                }
                 match self.static_call(call, expression)? {
                     (call, Some(ty)) => Some((call, ty)),
                     (_, None) => {

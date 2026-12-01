@@ -4944,6 +4944,17 @@ leaves out `casts()`, while every use of the relation keeps stopping.
       P2R-49) or `X::class` naming a class (`self::class`,
       `static::class`, `parent::class`, a constant and a call stop);
   12. each link meets P2R-481.
+- **P2R-473** A method of a model (P2R-401) whose only modifiers are
+  `public` and `static`, in any order, without attributes or `&`, whose
+  name does not start with `__`, whose declared return type is `?self` or
+  `?` with the model's own name, and whose body is one `return` statement,
+  is a finder: it keeps the struct and MUST convert, by the rules of the
+  rest of the spec, to an associated function of the model, `pub fn
+  <name>(..) -> Option<M>` in an `impl` block after the store of
+  P2R-410, called as `M::<name>(..)`. Its body converts like any
+  function's, so `return self::query()->where('<c>', $<p>)->first();`
+  converts by P2R-413 and any other form stops by its own rule. Every
+  other method keeps P2R-401's rule.
 - **P2R-471** A call of a relation method (`$m->journalLines()`), a read
   of a relation as a property (`$m->journalLines`, which has no field of
   the struct, P2R-134) and every other use of the relation MUST still
@@ -5393,7 +5404,14 @@ and whitespace do not matter and anything else is a stop.
   `vendor/` and `database/factories/`, when they exist, as `--include`
   paths beside those given (P2R-340), so a model's `@use
   HasFactory<XFactory>` finds its factory (P2R-401), and
-  `database/migrations/` as `--migrations` (P2R-400);
+  `database/migrations/` as `--migrations` (P2R-400). A file under
+  `vendor/` whose name starts with `.` (an IDE stub such as
+  `.stubs.php` or `.phpstorm.meta.php`, or a tool's config) is not read,
+  unless `vendor/composer/autoload_classmap.php` or
+  `vendor/composer/autoload_files.php` names it, because PHP loads it
+  only through those lists: no PSR-4 class name starts with `.`. A stub
+  of eloquent-power-joins declares a second `Eloquent\Builder` without
+  templates, which made Mago read every query chain as `mixed`;
   `--migrations` given with an app is a wrong argument (P2R-04). It reads
   `bootstrap/app.php` (P2R-701), each `.php` file directly in `config/`
   (P2R-702) and `public/index.php` (P2R-703) without converting them,

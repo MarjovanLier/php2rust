@@ -69,6 +69,15 @@
       }
     },
     {
+      "name": "a-server-error-shows-the-site-s-own-view",
+      "request": {"method": "GET", "path": "/pages/undated", "headers": {"Host": "localhost"}},
+      "response": {
+        "status": 500,
+        "headers": {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, private"},
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Something went wrong - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"http://localhost/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Something went wrong on our side.</h1>\n    <p>Try again later, or go back to the <a href=\"http://localhost\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
+      }
+    },
+    {
       "name": "a-call-on-a-null-date-is-a-server-error",
       "request": {"method": "GET", "path": "/pages/undated", "headers": {"Host": "localhost", "Accept": "application/json"}},
       "response": {"status": 500, "headers": {"Content-Type": "application/json"}, "body": "{\n    \"message\": \"Server Error\"\n}"}

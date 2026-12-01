@@ -833,8 +833,8 @@ fn lower_views(
     };
     let mut lowered = Vec::new();
     for (name, view, source) in &sources {
-        // The own error views of 404, which the site serves, and of 403, 429 and 503, which
-        // it never answers, lower; any other stops (P2R-760).
+        // The own error views of 404, 419 and 500, which the site serves, and of 403, 429
+        // and 503, which it never answers, lower; any other stops (P2R-760, P2R-788).
         let own_error = view
             .strip_prefix("errors.")
             .is_some_and(|status| OWN_ERROR_VIEWS.contains(&status));
@@ -957,21 +957,26 @@ fn view_problem(shown: String, source: &str, at: usize) -> String {
     problem_at(shown, source, at, convert::blade_lower::FORM)
 }
 
-/// The statuses whose own error view a site may hold: 404, which the converted site
-/// serves, and 403, 429 and 503, which it never answers (P2R-760).
-const OWN_ERROR_VIEWS: [&str; 4] = ["404", "403", "429", "503"];
+/// The statuses whose own error view a site may hold: 404, 419 and 500, which the converted
+/// site serves, and 403, 429 and 503, which it never answers (P2R-760, P2R-788).
+const OWN_ERROR_VIEWS: [&str; 6] = ["404", "419", "500", "403", "429", "503"];
+
+/// The statuses whose own error view the converted site serves (P2R-760, P2R-788).
+const SERVED_ERROR_VIEWS: [&str; 3] = ["404", "419", "500"];
 
 /// The `OWN_ERRORS` table of a site's routes module: each status whose own error view the
 /// converted site serves, with the view's function (P2R-760).
 fn own_errors(views: &[String]) -> String {
     let served: Vec<String> = views
         .iter()
-        .filter(|view| *view == "errors.404")
-        .map(|view| {
-            format!(
-                "    (404, crate::blade_views::{}),",
+        .filter_map(|view| {
+            let status = view
+                .strip_prefix("errors.")
+                .filter(|status| SERVED_ERROR_VIEWS.contains(status))?;
+            Some(format!(
+                "    ({status}, crate::blade_views::{}),",
                 convert::blade_lower::function_name(view)
-            )
+            ))
         })
         .collect();
     format!(

@@ -56,7 +56,7 @@
     },
     {
       "name": "forged-post",
-      "request": {"method": "POST", "path": "/blog", "headers": {"X-XSRF-TOKEN": "forged"}},
+      "request": {"method": "POST", "path": "/blog", "headers": {"Host": "localhost", "X-XSRF-TOKEN": "forged"}},
       "response": {
         "status": 419,
         "headers": {
@@ -64,7 +64,7 @@
           "Cache-Control": "no-cache, private",
           "Set-Cookie": "laravel_session=<value>; expires=<date>; Max-Age=7200; path=/; httponly; samesite=lax"
         },
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\n        <title>Page Expired</title>\n\n        <style>\n            <normalize.css>\n        </style>\n\n        <style>\n            body {\n                font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, \"Noto Sans\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", \"Noto Color Emoji\";\n            }\n        </style>\n    </head>\n    <body class=\"antialiased bg-white text-black\">\n        <div class=\"relative flex items-top justify-center min-h-screen bg-white text-black sm:items-center sm:pt-0\" role=\"main\">\n            <div class=\"max-w-xl mx-auto sm:px-6 lg:px-8\">\n                <div class=\"flex items-center pt-8 sm:justify-start sm:pt-0\">\n                    <h1 class=\"px-4 text-lg text-black border-r border-gray-400\">\n                        419                    </h1>\n\n                    <div class=\"ml-4 text-lg text-black\">\n                        Page Expired                    </div>\n                </div>\n            </div>\n        </div>\n    </body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>Session expired - Example</title>\n    <link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"preload\" as=\"style\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/app-Mv6wQ1eY.js\" /><link rel=\"modulepreload\" as=\"script\" href=\"http://localhost/build/assets/vendor-Bq7x2kLm.js\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-C4h8sTzR.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/vendor-Dk3n9pQa.css\" /><link rel=\"stylesheet\" href=\"http://localhost/build/assets/app-Rf2tYu8i.css\" /><script type=\"module\" src=\"http://localhost/build/assets/app-Mv6wQ1eY.js\"></script></head>\n<body>\n    \n    <nav>\n        <a href=\"http://localhost\">Home</a>\n        <a href=\"http://localhost/about\">About</a>\n    </nav>\n    <main>\n        <h1>Your session has expired.</h1>\n    <p>Load the page again, or go back to the <a href=\"http://localhost\">start</a>.</p>\n    </main>\n</body>\n</html>\n"
       }
     },
     {

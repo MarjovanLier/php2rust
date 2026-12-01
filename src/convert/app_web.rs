@@ -616,22 +616,24 @@ pub fn current_url(request: &http::Request) -> String {
 /// The class of Eloquent's exception for a missing model (P2R-783).
 const MODEL_NOT_FOUND: &str = "Illuminate\\Database\\Eloquent\\ModelNotFoundException";
 
-/// Laravel's answer to a missing model: the exception's message as JSON, the site's own
-/// 404 view, or Laravel's 404 page (P2R-783).
-fn missing_model(message: &str, json: bool, request: &http::Request) -> Response {
-    if let Some((_, view)) = routes::OWN_ERRORS.iter().find(|(status, _)| *status == 404)
+/// Laravel's answer of `status` inside the web group: `message` as JSON, the site's own
+/// error view of that status, or Laravel's page, which also answers where the own view
+/// itself fails (P2R-760, P2R-783, P2R-788).
+fn status_page(status: u16, message: &str, json: bool, request: &http::Request) -> Response {
+    if let Some((_, view)) = routes::OWN_ERRORS.iter().find(|(own, _)| *own == status)
         && !json
+        && let Ok(body) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| view(request)))
     {
         return Response {
-            status: 404,
+            status,
             headers: vec![
                 ("Cache-Control", b"no-cache, private".to_vec()),
                 ("Content-Type", b"text/html; charset=utf-8".to_vec()),
             ],
-            body: view(request),
+            body,
         };
     }
-    error(404, message, json)
+    error(status, message, json)
 }
 
 /// A route: the methods it serves, the pattern Laravel compiles from its path, and what it
@@ -1620,14 +1622,16 @@ fn web(
                 let mut request = request.clone().with_headers(headers, routes::TRUSTED);
                 request.token.clone_from(&token);
                 session.lend_to(&mut request);
-                let page = match route.action {
-                    Action::View(view) => Ok(view(&request)),
-                    Action::Page(page) => Ok(page(&request, values)),
-                    Action::Thrown(page) => page(&request, values),
-                    _ => Ok(String::new()),
-                };
+                let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    match route.action {
+                        Action::View(view) => Ok(view(&request)),
+                        Action::Page(page) => Ok(page(&request, values)),
+                        Action::Thrown(page) => page(&request, values),
+                        _ => Ok(String::new()),
+                    }
+                }));
                 match page {
-                    Ok(body) => Response {
+                    Ok(Ok(body)) => Response {
                         status: 200,
                         headers: vec![
                             ("Cache-Control", b"no-cache, private".to_vec()),
@@ -1637,9 +1641,16 @@ fn web(
                     },
                     // Laravel turns a missing model into its 404 inside the web group, so
                     // the session's cookies follow (P2R-783).
-                    Err((MODEL_NOT_FOUND, message)) => missing_model(&message, json, &request),
-                    // Any other exception is Laravel's 500, as a panic answers.
-                    Err((class, message)) => panic!("{class}: {message}"),
+                    Ok(Err((MODEL_NOT_FOUND, message))) => {
+                        status_page(404, &message, json, &request)
+                    }
+                    // Any other exception, and a panic, is Laravel's 500 inside the web
+                    // group, which the session's cookies follow too (P2R-788).
+                    Ok(Err((class, message))) => {
+                        eprintln!("{class}: {message}");
+                        status_page(500, "Server Error", json, &request)
+                    }
+                    Err(_) => status_page(500, "Server Error", json, &request),
                 }
             }
             _ => Response {
@@ -1662,7 +1673,12 @@ fn web(
         ));
         answer
     } else {
-        error(419, "CSRF token mismatch.", json)
+        // The site's own 419 view renders inside the web group, through the trusted
+        // proxies and with the session (P2R-788).
+        let mut request = request.clone().with_headers(headers, routes::TRUSTED);
+        request.token.clone_from(&token);
+        session.lend_to(&mut request);
+        status_page(419, "CSRF token mismatch.", json, &request)
     };
     let ajax = header("X-Requested-With") == Some(b"XMLHttpRequest".as_slice());
     let prefetch = ["X-Moz", "Purpose", "Sec-Purpose"]

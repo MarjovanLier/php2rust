@@ -1573,6 +1573,10 @@ pub(super) fn find(
                     for finder in &members.finders {
                         relations.insert(finder.clone(), Ok(()));
                     }
+                    // A local scope is left out of the output (P2R-474).
+                    for scope in &members.scopes {
+                        relations.insert(scope.clone(), Ok(()));
+                    }
                     relations
                 },
                 has_many: has_many(&members, names),
@@ -2116,6 +2120,8 @@ enum Member {
     ClearsCache,
     /// A `public static` finder that returns the model or null (P2R-473).
     Finder,
+    /// A local scope, left out of the output (P2R-474).
+    Scope,
     Other,
 }
 
@@ -2152,6 +2158,127 @@ fn finder_form(method: &Method<'_>, names: &ResolvedNames<'_>, model: &[u8]) -> 
             block.statements.as_slice(),
             [Statement::Return(Return { value: Some(_), .. })]
         )
+}
+
+/// The links of a local scope of P2R-474, joined by `->` and written from the syntax, which
+/// replace a call of the scope in a lowered controller; `None` outside the form.
+pub(crate) fn scope_links(method: &Method<'_>, names: &ResolvedNames<'_>) -> Option<String> {
+    const BUILDER: &[u8] = b"illuminate\\database\\eloquent\\builder";
+    let builder = |hint: &Hint<'_>| {
+        matches!(hint, Hint::Identifier(identifier)
+            if resolved(names, identifier, identifier.value()) == BUILDER)
+    };
+    let form = MemberForm::of_method(method, names);
+    let public = matches!(form.modifiers.as_slice(), [only] if only.kind == ModifierKind::Public);
+    if form.name.len() <= b"scope".len()
+        || !form.name.starts_with(b"scope")
+        || !public
+        || !form.attribute_groups.is_empty()
+        || form.by_reference
+        || !method
+            .return_type_hint
+            .as_ref()
+            .is_some_and(|hint| builder(&hint.hint))
+    {
+        return None;
+    }
+    let [parameter] = method.parameter_list.parameters.as_slice() else {
+        return None;
+    };
+    let shape = ParameterForm::of(parameter);
+    if shape.default != DefaultValue::None
+        || shape.ampersand.is_some()
+        || shape.ellipsis.is_some()
+        || !shape.modifiers.is_empty()
+        || shape.hooks
+        || !shape.attribute_groups.is_empty()
+        || !parameter.hint.as_ref().is_some_and(builder)
+    {
+        return None;
+    }
+    let MethodBody::Concrete(block) = &method.body else {
+        return None;
+    };
+    let [
+        Statement::Return(Return {
+            value: Some(value), ..
+        }),
+    ] = block.statements.as_slice()
+    else {
+        return None;
+    };
+    let mut links = Vec::new();
+    let mut at = *value;
+    loop {
+        match at {
+            Expression::Call(Call::Method(call)) => {
+                links.push(scope_link(call)?);
+                at = call.object;
+            }
+            Expression::Variable(Variable::Direct(variable))
+                if variable.name == parameter.variable.name && !links.is_empty() =>
+            {
+                break;
+            }
+            _ => return None,
+        }
+    }
+    links.reverse();
+    Some(links.join("->"))
+}
+
+/// One link of a scope of P2R-474, as written: `where` of a column and a value, or of a
+/// column, an operator and a value, `whereNull` or `whereNotNull` of a column.
+fn scope_link(call: &MethodCall<'_>) -> Option<String> {
+    let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+        return None;
+    };
+    let mut arguments = Vec::new();
+    for argument in call.argument_list.arguments.iter() {
+        let Argument::Positional(argument) = argument else {
+            return None;
+        };
+        if argument.ellipsis.is_some() {
+            return None;
+        }
+        arguments.push(&argument.value);
+    }
+    let column = |expression: &Expression<'_>| match expression {
+        Expression::Literal(Literal::String(string)) if plain_string(string) => {
+            Some(String::from_utf8_lossy(string.raw).into_owned())
+        }
+        _ => None,
+    };
+    let value = |expression: &Expression<'_>| match expression {
+        Expression::Literal(Literal::Integer(integer)) => {
+            Some(String::from_utf8_lossy(integer.raw).into_owned())
+        }
+        Expression::Literal(Literal::True(_)) => Some("true".to_owned()),
+        Expression::Literal(Literal::False(_)) => Some("false".to_owned()),
+        Expression::Call(Call::Function(call))
+            if call.argument_list.arguments.is_empty()
+                && matches!(call.function, Expression::Identifier(Identifier::Local(local))
+                    if local.value == b"now") =>
+        {
+            Some("now()".to_owned())
+        }
+        other => column(other),
+    };
+    const OPERATORS: [&str; 7] = ["'='", "'<'", "'>'", "'<='", "'>='", "'!='", "'<>'"];
+    let written = match (name.value, arguments.as_slice()) {
+        (b"where", [first, second]) => vec![column(first)?, value(second)?],
+        (b"where", [first, operator, third]) => {
+            let operator = column(operator).filter(|op| OPERATORS.contains(&op.as_str()))?;
+            vec![column(first)?, operator, value(third)?]
+        }
+        (b"whereNull" | b"whereNotNull", [first]) => vec![column(first)?],
+        _ => return None,
+    };
+    Some(format!(
+        "{}({})",
+        String::from_utf8_lossy(name.value),
+        written.join(", ")
+    ))
 }
 
 /// The model events after a write, whose hooks P2R-463 admits, lowercase.
@@ -2345,6 +2472,8 @@ struct ModelMembers<'c, 'a> {
     clears_cache: bool,
     /// The lowercase names of the finders of P2R-473.
     finders: Vec<Vec<u8>>,
+    /// The lowercase names of the local scopes of P2R-474.
+    scopes: Vec<Vec<u8>>,
     /// The gap before each configuration property that P2R-401 reads as a literal and
     /// leaves out, from the end of the member before it to its start, which holds its
     /// docblock (P2R-490).
@@ -2369,6 +2498,7 @@ fn model_members<'c, 'a>(
     let mut other = None;
     let mut clears_cache = false;
     let mut finders = Vec::new();
+    let mut scopes = Vec::new();
     let model = resolved(names, &class.name, class.name.value);
     let method_name = |member: &ClassLikeMember<'_>| match member {
         ClassLikeMember::Method(method) => method.name.value.to_ascii_lowercase(),
@@ -2399,6 +2529,13 @@ fn model_members<'c, 'a>(
         }
         let kind = match member {
             ClassLikeMember::Method(method) if finder_form(method, names, &model) => Member::Finder,
+            // A local scope, which a lowered controller inlines (P2R-474).
+            ClassLikeMember::Method(method)
+                if scope_links(method, names).is_some()
+                    && !overridden.contains(&method.name.value.to_ascii_lowercase()) =>
+            {
+                Member::Scope
+            }
             _ => model_member(member, names, overridden),
         };
         if matches!(member, ClassLikeMember::Property(_))
@@ -2415,6 +2552,7 @@ fn model_members<'c, 'a>(
             Member::LeftOut => {}
             Member::ClearsCache => clears_cache = true,
             Member::Finder => finders.push(method_name(member)),
+            Member::Scope => scopes.push(method_name(member)),
             Member::KeepsReads => {
                 if let ClassLikeMember::Method(method) = member {
                     let route_key = method.name.value.eq_ignore_ascii_case(b"getRouteKeyName");
@@ -2437,6 +2575,7 @@ fn model_members<'c, 'a>(
         other,
         clears_cache,
         finders,
+        scopes,
         configuration,
         kept,
     }

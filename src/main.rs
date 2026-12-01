@@ -923,9 +923,22 @@ fn lower_controllers(
     // The first pass reads each call's keys; a view's keys are all its calls pass, in the
     // order first passed.
     let mut calls: Vec<(String, Vec<String>, usize, String, String)> = Vec::new();
+    // The models' local scopes, which a lowered method's calls inline (P2R-474).
+    let texts: Vec<String> = inputs
+        .iter()
+        .map(|input| String::from_utf8_lossy(&input.source).into_owned())
+        .collect();
+    let scopes =
+        convert::controller_lower::scopes(&texts.iter().map(String::as_str).collect::<Vec<_>>());
     for input in inputs.iter() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
-        match convert::controller_lower::lower(&source, controllers, views, &|_| Vec::new()) {
+        match convert::controller_lower::lower(
+            &source,
+            controllers,
+            views,
+            &|_| Vec::new(),
+            &scopes,
+        ) {
             Ok(None) => {}
             Err(at) => problems.push_str(&problem_at(
                 input.shown.clone(),
@@ -988,7 +1001,7 @@ fn lower_controllers(
     for input in inputs.iter_mut() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
         if let Ok(Some(lowered)) =
-            convert::controller_lower::lower(&source, controllers, views, &every_key)
+            convert::controller_lower::lower(&source, controllers, views, &every_key, &scopes)
         {
             input.view = Some((input.source.clone(), lowered.map));
             input.source = lowered.php.into_bytes();

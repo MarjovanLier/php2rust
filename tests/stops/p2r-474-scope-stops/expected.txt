@@ -1,0 +1,6 @@
+input.php:18:21: a method of a model is not supported yet (P2R-401)
+input.php:24:21: a method of a model is not supported yet (P2R-401)
+input.php:30:21: a method of a model is not supported yet (P2R-401)
+input.php:36:24: a method of a model is not supported yet (P2R-401)
+input.php:42:21: a method of a model is not supported yet (P2R-401)
+input.php:49:21: a method of a model is not supported yet (P2R-401)

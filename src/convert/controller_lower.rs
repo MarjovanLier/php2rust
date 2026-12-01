@@ -8,9 +8,11 @@ use std::borrow::Cow;
 
 use mago_allocator::LocalArena;
 use mago_database::file::File;
+use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::*;
 use mago_syntax::parser::parse_file;
+use mago_syntax::walker::Walker;
 
 use super::ViewMap;
 
@@ -37,6 +39,74 @@ struct Piece {
     copied: Vec<(usize, usize, usize)>,
 }
 
+/// A local scope of P2R-474: the model's full name and the scope's name after `scope`, both
+/// in lower case, and the links that replace a call of it.
+pub type Scope = (String, String, String);
+
+/// The local scopes of the models in `sources` (P2R-474). A scope that holds `now()` is
+/// left out when a file declares a function `now`, which PHP could resolve the call to.
+pub fn scopes(sources: &[&str]) -> Vec<Scope> {
+    let mut found = Vec::new();
+    let mut own_now = false;
+    for source in sources {
+        let file = File::ephemeral(
+            Cow::Borrowed(b"model.php"),
+            Cow::Owned(source.as_bytes().to_vec()),
+        );
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &file);
+        if !program.errors.is_empty() {
+            continue;
+        }
+        let names = NameResolver::new(&arena).resolve(program);
+        let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
+        let mut space = String::new();
+        let mut at = 0;
+        while at < statements.len() {
+            match statements[at] {
+                Statement::Namespace(namespace) => {
+                    space = namespace
+                        .name
+                        .as_ref()
+                        .map(|name| {
+                            format!(
+                                "{}\\",
+                                String::from_utf8_lossy(name.value()).to_ascii_lowercase()
+                            )
+                        })
+                        .unwrap_or_default();
+                    statements.extend(namespace.statements().iter());
+                }
+                Statement::Function(function) => {
+                    own_now |= function.name.value.eq_ignore_ascii_case(b"now");
+                }
+                Statement::Class(class) => {
+                    let full = format!(
+                        "{space}{}",
+                        String::from_utf8_lossy(class.name.value).to_ascii_lowercase()
+                    );
+                    for member in class.members.iter() {
+                        let ClassLikeMember::Method(method) = member else {
+                            continue;
+                        };
+                        if let Some(links) = super::models::scope_links(method, &names) {
+                            let name = String::from_utf8_lossy(&method.name.value[5..])
+                                .to_ascii_lowercase();
+                            found.push((full.clone(), name, links));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    if own_now {
+        found.retain(|(_, _, links)| !links.contains("now()"));
+    }
+    found
+}
+
 /// Lowers the methods that `routed` names, as (class, method) with the class's full name
 /// in lower case and the method as declared, of the classes in `source`; `None` when the file declares none of
 /// them. `views` names the site's own views. `Err` holds the offset of the method's name
@@ -46,6 +116,7 @@ pub fn lower(
     routed: &[super::app::ControllerRoute],
     views: &[String],
     every_key: &dyn Fn(&str) -> Vec<String>,
+    scopes: &[Scope],
 ) -> Result<Option<Lowered>, usize> {
     let file = File::ephemeral(
         Cow::Borrowed(b"controller.php"),
@@ -127,16 +198,7 @@ pub fn lower(
     if methods.is_empty() {
         return Ok(None);
     }
-    let resolve = |written: &[u8]| -> String {
-        let written = String::from_utf8_lossy(written).to_ascii_lowercase();
-        match written.strip_prefix('\\') {
-            Some(full) => full.to_owned(),
-            None => imports
-                .iter()
-                .find(|(short, _)| *short == written)
-                .map_or(written.clone(), |(_, full)| full.clone()),
-        }
-    };
+    let resolve = |written: &[u8]| resolve_class(&imports, written);
     let mut pieces = Vec::new();
     let mut calls = Vec::new();
     for (method, parameters) in methods {
@@ -145,6 +207,35 @@ pub fn lower(
             method_pieces(method, parameters, source, &resolve, views, every_key).ok_or(name_at)?;
         pieces.extend(method_pieces);
         calls.push(call);
+        // A call of a model's local scope becomes the scope's links (P2R-474).
+        let mut found = Vec::new();
+        ScopeCalls {
+            imports: &imports,
+            scopes,
+        }
+        .walk_method(method, &mut found);
+        pieces.extend(found);
+        // A Mago suppression is blanked: Mago then reports what it hid (P2R-501).
+        let span = method.span();
+        for trivia in program.trivia.iter() {
+            let inside = trivia.span.start.offset >= span.start.offset
+                && trivia.span.end.offset <= span.end.offset;
+            let text = String::from_utf8_lossy(trivia.value);
+            if inside
+                && trivia.kind.is_comment()
+                && (text.contains("@mago-expect") || text.contains("@mago-ignore"))
+            {
+                pieces.push(Piece {
+                    start: trivia.span.start.offset as usize,
+                    end: trivia.span.end.offset as usize,
+                    text: text
+                        .chars()
+                        .map(|c| if c == '\n' { '\n' } else { ' ' })
+                        .collect(),
+                    copied: Vec::new(),
+                });
+            }
+        }
     }
     pieces.sort_by_key(|piece| piece.start);
     let mut php = String::new();
@@ -162,6 +253,67 @@ pub fn lower(
     map.push((php.len(), copied_to, source.len() - copied_to));
     php.push_str(&source[copied_to..]);
     Ok(Some(Lowered { php, map, calls }))
+}
+
+/// Finds each call `-><name>()` on a chain from `<M>::query()` where `<M>` is a model with
+/// the local scope `scope<Name>`, and replaces the call with the scope's links (P2R-474).
+struct ScopeCalls<'r, 's> {
+    imports: &'r [(String, String)],
+    scopes: &'s [Scope],
+}
+
+/// The full name in lower case of a class name as written, through the file's `use`
+/// statements, each as (short name, full name) in lower case.
+fn resolve_class(imports: &[(String, String)], written: &[u8]) -> String {
+    let written = String::from_utf8_lossy(written).to_ascii_lowercase();
+    match written.strip_prefix('\\') {
+        Some(full) => full.to_owned(),
+        None => imports
+            .iter()
+            .find(|(short, _)| *short == written)
+            .map_or(written.clone(), |(_, full)| full.clone()),
+    }
+}
+
+impl<'ast, 'arena> Walker<'ast, 'arena, Vec<Piece>> for ScopeCalls<'_, '_> {
+    fn walk_in_method_call(&self, call: &'ast MethodCall<'arena>, found: &mut Vec<Piece>) {
+        let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+            return;
+        };
+        if !call.argument_list.arguments.is_empty() {
+            return;
+        }
+        let mut root = call.object;
+        while let Expression::Call(Call::Method(inner)) = root {
+            root = inner.object;
+        }
+        let Expression::Call(Call::StaticMethod(query)) = root else {
+            return;
+        };
+        let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) =
+            (query.class, &query.method)
+        else {
+            return;
+        };
+        if !method.value.eq_ignore_ascii_case(b"query") || !query.argument_list.arguments.is_empty()
+        {
+            return;
+        }
+        let model = resolve_class(self.imports, class.value());
+        let wanted = String::from_utf8_lossy(name.value).to_ascii_lowercase();
+        if let Some((_, _, links)) = self
+            .scopes
+            .iter()
+            .find(|(owner, scope, _)| *owner == model && *scope == wanted)
+        {
+            found.push(Piece {
+                start: name.span().start.offset as usize,
+                end: call.argument_list.span().end.offset as usize,
+                text: links.clone(),
+                copied: Vec::new(),
+            });
+        }
+    }
 }
 
 /// The replacements of one routed method and the view it calls with its keys, or `None`
@@ -389,7 +541,7 @@ mod tests {
             (class.clone(), "hours".to_owned(), Vec::new()),
             (class, "prices".to_owned(), Vec::new()),
         ];
-        let lowered = lower(CONTROLLER, &routed, &views, &|_| Vec::new())
+        let lowered = lower(CONTROLLER, &routed, &views, &|_| Vec::new(), &[])
             .expect("form")
             .expect("lowered");
         assert!(
@@ -427,7 +579,7 @@ mod tests {
         assert_eq!(lowered.calls[0].2, first);
         // A key that another call passes is null where this one leaves it unset (P2R-782).
         let every = |_: &str| vec!["page".to_owned(), "note".to_owned()];
-        let noted = lower(CONTROLLER, &routed, &views, &every)
+        let noted = lower(CONTROLLER, &routed, &views, &every, &[])
             .expect("form")
             .expect("lowered");
         assert!(
@@ -457,17 +609,17 @@ mod tests {
         );
         let at = early.find("hours(").expect("name");
         assert_eq!(
-            lower(&early, &hours, &views, &|_| Vec::new()).err(),
+            lower(&early, &hours, &views, &|_| Vec::new(), &[]).err(),
             Some(at)
         );
         let unknown = CONTROLLER.replace("'pages.page', compact", "'pages.gone', compact");
         assert_eq!(
-            lower(&unknown, &hours, &views, &|_| Vec::new()).err(),
+            lower(&unknown, &hours, &views, &|_| Vec::new(), &[]).err(),
             Some(at)
         );
         let other = [(class.clone(), "other".to_owned(), Vec::new())];
         assert!(
-            lower(CONTROLLER, &other, &views, &|_| Vec::new())
+            lower(CONTROLLER, &other, &views, &|_| Vec::new(), &[])
                 .expect("form")
                 .is_none()
         );
@@ -478,8 +630,60 @@ mod tests {
         );
         let class_at = built.find("PageController").expect("class");
         assert_eq!(
-            lower(&built, &hours, &views, &|_| Vec::new()).err(),
+            lower(&built, &hours, &views, &|_| Vec::new(), &[]).err(),
             Some(class_at)
+        );
+    }
+
+    const MODEL: &str = "<?php\n\nnamespace App\\Models;\n\nuse Illuminate\\Database\\Eloquent\\Builder;\nuse Illuminate\\Database\\Eloquent\\Model;\n\nfinal class Page extends Model\n{\n    public function scopeWritten(Builder $query): Builder\n    {\n        return $query->whereNotNull('content')\n            ->where('created_at', '<=', now());\n    }\n\n    public function scopeEither(Builder $query): Builder\n    {\n        return $query->orWhere('slug', 'a');\n    }\n}\n";
+
+    #[test]
+    fn a_scope_gives_its_links_written_on_one_line() {
+        assert_eq!(
+            scopes(&[MODEL]),
+            [(
+                "app\\models\\page".to_owned(),
+                "written".to_owned(),
+                "whereNotNull('content')->where('created_at', '<=', now())".to_owned()
+            )]
+        );
+        // A function `now` in any file keeps a scope that calls now() out.
+        let own_now = "<?php\n\nnamespace App;\n\nfunction now(): int\n{\n    return 1;\n}\n";
+        assert_eq!(scopes(&[MODEL, own_now]), []);
+    }
+
+    #[test]
+    fn a_scope_call_inlines_and_a_suppression_blanks() {
+        let views = ["pages.page".to_owned()];
+        let class = "app\\http\\controllers\\pagecontroller".to_owned();
+        let routed = [(class, "show".to_owned(), vec!["slug".to_owned()])];
+        let comment = "// @mago-expect analysis:mixed-assignment -- a scope";
+        let source = format!(
+            "<?php\n\nnamespace App\\Http\\Controllers;\n\nuse App\\Models\\Page;\nuse Illuminate\\Contracts\\View\\View;\n\nfinal class PageController extends Controller\n{{\n    public function show(string $slug): View\n    {{\n        {comment}\n        $page = Page::query()->Written()->where('slug', $slug)->firstOrFail();\n        $other = Other::query()->written()->first();\n\n        return view('pages.page', compact('page'));\n    }}\n}}\n"
+        );
+        let lowered = lower(&source, &routed, &views, &|_| Vec::new(), &scopes(&[MODEL]))
+            .expect("form")
+            .expect("lowered");
+        assert!(
+            lowered.php.contains(
+                "Page::query()->whereNotNull('content')->where('created_at', '<=', now())->where('slug', $slug)"
+            ),
+            "{}",
+            lowered.php
+        );
+        // Only a model with the scope inlines it.
+        assert!(
+            lowered.php.contains("Other::query()->written()"),
+            "{}",
+            lowered.php
+        );
+        assert!(!lowered.php.contains("@mago-expect"), "{}", lowered.php);
+        assert!(
+            lowered
+                .php
+                .contains(&format!("\n        {}\n", " ".repeat(comment.len()))),
+            "{}",
+            lowered.php
         );
     }
 }

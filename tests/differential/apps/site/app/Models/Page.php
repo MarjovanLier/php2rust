@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Database\Factories\PageFactory;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -28,5 +29,17 @@ final class Page extends Model
     public static function findBySlug(string $slug): ?self
     {
         return self::query()->where('slug', $slug)->first();
+    }
+
+    /**
+     * Pages with content, written before now.
+     *
+     * @param Builder<Page> $query
+     * @return Builder<Page>
+     */
+    public function scopeWritten(Builder $query): Builder
+    {
+        return $query->whereNotNull('content')
+            ->where('created_at', '<=', now());
     }
 }

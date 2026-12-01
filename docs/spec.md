@@ -6881,9 +6881,16 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   with `this Blade form is outside the forms the tool lowers (P2R-760)` at
   the form's line and column in the view. A problem of the converter in
   an expression copied from a view MUST print at that expression's line
-  and column in the view. A view under `resources/views/errors/` replaces
-  Laravel's own error page, which the converted site does not serve from
-  the site's views yet, so it MUST stop with `a site's own error view
+  and column in the view. A view `resources/views/errors/<status>.blade.php`
+  replaces Laravel's own error page of that status. For 404 it MUST lower
+  as any view and the converted site MUST answer a path that no route
+  matches, other than with JSON, with that view's text, status 404,
+  `Cache-Control: no-cache, private`, `Content-Type: text/html;
+  charset=utf-8` and no cookie, through the appended middleware (measured
+  on the demo site on PHP 8.3 and 8.6 on 1 Dec 2026). For 403, 429 and 503
+  it MUST lower and is never shown, because no converted form answers 403
+  or 429 and the converted server does not serve the maintenance mode
+  (P2R-60). Any other status MUST stop with `a site's own error view
   replaces Laravel's, which the converted site does not serve yet
   (P2R-760)`; a view under `resources/views/vendor/` replaces a package's
   view and MUST stop with `a site's own view of a package replaces the

@@ -2671,6 +2671,34 @@ impl Converter<'_> {
         node: &Expression<'_>,
     ) -> Option<(RExpr, RustType)> {
         let (expr, ty) = self.property_target(access, node)?;
+        // A property of a class whose properties nothing can change keeps the value a check
+        // found, so where Mago types the read without null it is the value (P2R-748).
+        if let RustType::Option(inner) = &ty
+            && matches!(
+                **inner,
+                RustType::String | RustType::I64 | RustType::F64 | RustType::Bool
+            )
+            && self.unchanging_object(access)
+            && self.expression_type(node).is_some_and(|union| {
+                !union.has_nullish()
+                    && types::rust_type(union, &self.type_names).is_ok_and(|found| found == **inner)
+            })
+        {
+            let read = if **inner == RustType::String {
+                RExpr::Method(Box::new(expr), "clone")
+            } else {
+                expr
+            };
+            let reason = "a property that cannot change keeps the value its check found";
+            return Some((
+                RExpr::MethodCall(
+                    Box::new(read),
+                    "expect".into(),
+                    vec![RExpr::Str(reason.to_owned())],
+                ),
+                (**inner).clone(),
+            ));
+        }
         // Mago narrows a read after `instanceof Optional`, a null check or a write, and
         // PHP's type there is not the field's `PhpOptional` (P2R-360).
         if matches!(ty, RustType::Optional(_))
@@ -2682,6 +2710,32 @@ impl Converter<'_> {
             return None;
         }
         Some((expr, ty))
+    }
+
+    /// True when the object of `access` is of a class with no property that can change, a
+    /// readonly class (P2R-141, P2R-748).
+    fn unchanging_object(&self, access: &PropertyAccess<'_>) -> bool {
+        let unchanging = |index: usize| !self.classes[index].writable;
+        // Mago types `$this` as the class and `static`, so its class is the current one; a
+        // variable, also the binding of a null check, has the type the converter gave it.
+        if let Expression::Variable(Variable::Direct(variable)) =
+            super::lists::unparenthesized(access.object)
+        {
+            if variable.name == b"$this" {
+                return self.current_class.is_some_and(unchanging);
+            }
+            return match self.known_type(variable) {
+                Some(RustType::Class(class)) => self.class_named(&class).is_some_and(unchanging),
+                _ => false,
+            };
+        }
+        let Some(union) = self.expression_type(access.object) else {
+            return false;
+        };
+        match types::rust_type(union, &self.type_names) {
+            Ok(RustType::Class(class)) => self.class_named(&class).is_some_and(unchanging),
+            _ => false,
+        }
     }
 
     /// `$o->p` as `property` gives it, also where it is the target of a write, which Mago's

@@ -6862,7 +6862,7 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   serve (P2R-752)`, where `<value>` is `a value that is set` for
   `app.previous_keys` and `sentry.dsn`, whose values are secrets, unless: `app.cipher` is `AES-256-CBC`;
   `app.previous_keys` is empty; `app.debug` is false; `app.asset_url` is
-  null; `session.driver` is
+  null; `app.timezone` is `UTC` (P2R-754); `session.driver` is
   `database`, `lifetime` 120, `expire_on_close`, `encrypt` and
   `partitioned` false, `connection` and `store` null, `table` `sessions`,
   `lottery` `[2, 100]`, `path` `/`, `domain` and `secure` null,
@@ -6891,6 +6891,14 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   of P2R-750, or any other call of `config()` in a view MUST stop with
   `config() in a view converts only as config('<file>.<key>') of a
   string, int, bool or null value (P2R-753)`.
+- **P2R-754** In a site, `date('<format>')` of one string literal whose
+  letters `format()` converts (P2R-332, P2R-592) MUST convert to the
+  current time in UTC written in that format, because Laravel sets PHP's
+  default time zone from `app.timezone`, measured on the demo site on PHP
+  8.3 and 8.6 on 1 Dec 2026 with `date.timezone=Europe/Amsterdam`, where
+  `date('Y-m-d H')` still gave the UTC hour. P2R-752's start check then
+  also requires `app.timezone` to be `UTC`. Any other `date()` stops by
+  P2R-48.
 
 ## 76. A site's own Blade views (ADR 0018, decision 5)
 

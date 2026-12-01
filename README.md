@@ -775,6 +775,10 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - A model's date stored as text other than `Y-m-d H:i:s` or `Y-m-d`: Laravel reads a
   number as a Unix time and other text with `Carbon::parse`, the Rust panics and the site
   answers 500.
+- `Str::markdown()` on a text with a link reference definition followed by a line or holding
+  more than a destination and one title, or with an HTML line of CommonMark's seventh kind
+  right after a paragraph or a table inside a list or a quote: league writes its HTML, the
+  Rust panics and the site answers 500.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

@@ -708,6 +708,11 @@ requirement IDs.
   - A model's date of P2R-405 stored as text other than `Y-m-d H:i:s` or
     `Y-m-d`: Laravel reads a number as a Unix time and other text with
     `Carbon::parse`, the Rust panics and the site answers 500.
+  - `Str::markdown()` of P2R-900 on a text with a link reference
+    definition followed by a line or holding more than a destination and
+    one title, or with an HTML line of CommonMark's seventh kind right
+    after a paragraph or a table inside a list or a quote: league writes
+    its HTML, the Rust panics and the site answers 500.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -7398,6 +7403,57 @@ arrays (ADR 0015).
   allows. Any other use of a document variable stops by the rule of that
   use. Checked by a case folder against PHP with the seo component's
   forms, written in neutral words.
+
+## 81. Markdown (ADR 0018, decision 10)
+
+A site's pages and posts hold Markdown, which their views write with
+`{!! Str::markdown($page->content) !!}`. Laravel's `Str::markdown()`
+runs league/commonmark's `GithubFlavoredMarkdownConverter` with its
+default options: raw HTML and unsafe links allowed, GitHub's autolinks,
+strikethrough, tables, task lists and its filter of raw HTML tags. The
+output writes the same HTML through the crate comrak at version 1.2.0
+(ADR 0018, decision 10), with the differences that a fuzz against
+league/commonmark 2.10.7 and 2.10.10 found closed in php2rust's own code.
+
+- **P2R-900** In a site, `Str::markdown(<value>)`, where `Str` resolves
+  to `Illuminate\Support\Str` and `<value>` is one positional argument of
+  type `string` or `?string`, MUST convert to
+  `crate::php2rust::markdown::markdown(<text>)`, of type `String`, with
+  null as the empty text, as Laravel's `(string)` cast reads it. The
+  module, which the site crate holds only when a converted file calls
+  it, MUST give league's HTML: comrak's CommonMark with the GFM
+  strikethrough, table and autolink extensions and raw HTML kept; a
+  final newline added to a text without one, where league ends an
+  unclosed fenced block's last line with a newline; league's task list
+  marker, `[ ]`, `[x]` or `[X]` written at the start of a paragraph of a
+  list item (not `\[`), also where a reference defines `[x]`, followed
+  by whitespace and then by more than spaces, as `<input disabled=""
+  type="checkbox">` with `checked=""` first for a ticked one, inside the
+  paragraph; and league's raw HTML filter, which writes `&lt;` for the
+  `<` of `title`, `textarea`, `style`, `xmp`, `iframe`, `noembed`,
+  `noframes`, `script` and `plaintext`, opening or closing, in any letter
+  case, before whitespace, `/`, `>` or the end. It MUST panic, as a
+  known difference (P2R-60), at a line that starts a link reference
+  definition outside a code or HTML block unless the line holds one
+  destination and at most one title in quotes or parentheses and the
+  next line is blank, and at an HTML block of CommonMark's seventh kind
+  that starts on the line after a paragraph or a table inside a list or
+  a quote, which league joins to that paragraph or table. Any other
+  argument, a named or unpacked one, a second argument (options) and a
+  `Str::markdown` outside a site stop with `Str::markdown converts only
+  with one string argument in a site (P2R-900)`. Checked by a crate test
+  that fuzzes seeded Markdown of every common construct against Laravel's
+  `Str::markdown` on the demo site's vendor, and by the demo site's pages
+  (measured on PHP 8.3 to 8.6 on 1 Dec 2026). The fuzz of 1 Dec 2026
+  found no difference in 21,000 seeded texts against 2.10.7 and 2.10.10,
+  apart from the two panics.
+- **P2R-901** A site whose converted files call P2R-900's module MUST
+  stop with `<vendor/composer/installed.php>:1:1: Str::markdown converts
+  only with league/commonmark 2.10.7 or 2.10.10, which the fuzz of
+  P2R-900 compares, and the site has <version> (P2R-901)` when Composer's
+  `vendor/composer/installed.php` gives another `pretty_version` for
+  `league/commonmark`, or none, because league's parsers change between
+  releases (32 files differ between those two).
 
 ## Spec checklist
 

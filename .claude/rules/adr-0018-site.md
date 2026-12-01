@@ -18,4 +18,5 @@ Accepted on 30 Nov 2026 without the owner present; the final report lists each d
 - Mail goes to a local SMTP sink and outgoing HTTP to a local stub in tests; never a real server.
 - `$request->validate([..])` converts only when its rules fix each key's type (`string`, `nullable` with `string`, `in:..`); every other untyped flow still stops (ADR 0015).
 - Each new part is measured against PHP 8.3 to 8.6 on the site demo app before its requirement is written.
+- `Str::markdown` goes through comrak `=1.2.0` and php2rust's fixes in `src/convert/helper_code/markdown.rs`, for league/commonmark 2.10.7 and 2.10.10 only (P2R-900, P2R-901). Before another comrak or league release enters, run the date-style fuzz in `tests/apps.rs` against it; a new difference is fixed or listed under P2R-60.
 - An array built only for `json_encode()` is a document of two static kinds, a list or a map of literal string keys (P2R-890); never add a general PHP-array value to the output, and stop every use outside the closed list.

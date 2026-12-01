@@ -425,6 +425,16 @@ pub fn declared_type(union: &TUnion, enums: &TypeNames) -> Result<RustType, Stri
         Ok(ty) => return Ok(ty),
         Err(error) => error,
     };
+    // A list whose element is a union enum (P2R-797).
+    if let [TAtomic::Array(TArray::List(list))] = union.types.as_ref() {
+        let members = element_members(list);
+        if !members.is_empty()
+            && let Ok(element @ RustType::Union(_)) =
+                declared_type(&TUnion::from_vec(members), enums)
+        {
+            return Ok(RustType::Vec(Box::new(element)));
+        }
+    }
     let mut nullable = false;
     let mut members: Vec<RustType> = Vec::new();
     for atomic in union.types.iter() {
@@ -446,7 +456,8 @@ pub fn declared_type(union: &TUnion, enums: &TypeNames) -> Result<RustType, Stri
             TAtomic::Array(TArray::Keyed(keyed)) if is_map(keyed) => {
                 vec![declared_map(keyed, enums)?]
             }
-            // A list of a union fails here, and a union stays out of lists (P2R-230). A shape
+            // A list of a union as a member of another union fails here; alone it maps above
+            // (P2R-230, P2R-797). A shape
             // member, also inside a list, is a declared shape (P2R-430).
             _ => vec![
                 typed(&TUnion::from_vec(vec![atomic.clone()]), enums, true)

@@ -29,6 +29,10 @@ pub(super) enum Test {
     Text,
 }
 
+/// The problem of a list element that is no member of the list's union (P2R-797).
+pub(super) const UNION_ELEMENT: &str =
+    "an element of a list of a union must have the union's type or a member type (P2R-797)";
+
 /// The problem of a union value where another type is needed (P2R-231).
 pub(super) const UNION_PLACE: &str =
     "a value of a union type goes only into a place of the same union type (P2R-231)";
@@ -102,20 +106,40 @@ impl Converter<'_> {
             .is_some_and(|members| types::within(site, &members, nullable, &self.type_names))
     }
 
-    /// The type test `call` names and the member type it accepts (P2R-251).
+    /// The type test `call` names and the member type it accepts, `None` for `is_array`,
+    /// whose member depends on the union (P2R-251, P2R-797).
     pub(super) fn member_test_of(
         &self,
         call: &FunctionCall<'_>,
-    ) -> Option<(&'static str, RustType)> {
+    ) -> Option<(&'static str, Option<RustType>)> {
+        if self.calls_built_in(call, b"is_array") {
+            return Some(("is_array", None));
+        }
         MEMBER_TESTS
             .iter()
             .find(|(name, _)| self.calls_built_in(call, name))
             .map(|(name, member)| {
                 (
                     std::str::from_utf8(name).unwrap_or_default(),
-                    member.clone(),
+                    Some(member.clone()),
                 )
             })
+    }
+
+    /// The member of the union `name` that a test accepts: its fixed member, or for
+    /// `is_array` the union's one list or map member (P2R-251, P2R-797).
+    pub(super) fn accepted(&self, name: &str, member: Option<&RustType>) -> Option<RustType> {
+        let members = self.type_names.union(name)?;
+        match member {
+            Some(member) => members.contains(member).then(|| member.clone()),
+            None => {
+                let mut arrays = members
+                    .iter()
+                    .filter(|member| matches!(member, RustType::Vec(_) | RustType::Map(..)));
+                let one = arrays.next()?;
+                arrays.next().is_none().then(|| one.clone())
+            }
+        }
     }
 
     /// `is_int($v)`, `is_float($v)`, `is_bool($v)` or `is_string($v)` on a value of a union
@@ -124,7 +148,7 @@ impl Converter<'_> {
         &mut self,
         call: &FunctionCall<'_>,
         node: &Expression<'_>,
-        (function, member): (&str, RustType),
+        (function, member): (&str, Option<RustType>),
     ) -> Option<(RExpr, RustType)> {
         let arguments = self.built_in_arguments(
             call,
@@ -140,17 +164,17 @@ impl Converter<'_> {
             );
             return None;
         };
-        if !self
-            .type_names
-            .union(name)
-            .is_some_and(|members| members.contains(&member))
-        {
-            self.refuse(
-                node,
-                format!("the union {name} has no member that {function}() accepts (P2R-251)"),
-            );
+        let Some(member) = self.accepted(name, member.as_ref()) else {
+            let message = if member.is_none() {
+                format!(
+                    "is_array() converts only on a union with one list or map member, which {name} does not have (P2R-797)"
+                )
+            } else {
+                format!("the union {name} has no member that {function}() accepts (P2R-251)")
+            };
+            self.refuse(node, message);
             return None;
-        }
+        };
         let mut pattern = format!("{name}::{}(_)", types::variant(&member));
         if matches!(ty, RustType::Option(_)) {
             pattern = format!("Some({pattern})");
@@ -196,13 +220,7 @@ impl Converter<'_> {
         let RustType::Union(union) = ty.inner() else {
             return None;
         };
-        if !self
-            .type_names
-            .union(union)
-            .is_some_and(|members| members.contains(&member))
-        {
-            return None;
-        }
+        let member = self.accepted(union, member.as_ref())?;
         let nullable = matches!(ty, RustType::Option(_));
         let name = self.variables.name_of(outer);
         let path = format!("{union}::{}", types::variant(&member));

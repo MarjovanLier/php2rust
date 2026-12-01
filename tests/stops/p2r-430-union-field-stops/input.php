@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App;
 
-// A union as a list element type still stops (P2R-230).
+// A nullable union as a list element type still stops (P2R-230, P2R-797).
 /**
- * @param list<int|string> $values
+ * @param list<int|string|null> $values
  */
 function count2(array $values): int
 {

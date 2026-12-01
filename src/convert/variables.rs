@@ -1973,6 +1973,17 @@ impl Converter<'_> {
         {
             return Ok(known.clone());
         }
+        // A list of a union keeps its type where each element Mago knows fits the union
+        // (P2R-797).
+        if let RustType::Vec(element) = known
+            && matches!(**element, RustType::Union(_))
+            && self
+                .expression_type(node)
+                .and_then(types::list_elements)
+                .is_some_and(|elements| types::fits_type(&elements, element, &self.type_names))
+        {
+            return Ok(known.clone());
+        }
         // Mago records no type for a variable read again after a property read, as in
         // `$e->name . $e->name` or `$xs[$i]->n + $xs[$i]->n` (the `$i` too), nor for `$this`
         // as the object of a property read; every write keeps the one type (P2R-34,

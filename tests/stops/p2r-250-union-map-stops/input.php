@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 /**
- * A union stays out of lists (section 44 lets it into shape fields).
+ * A list of a union converts (P2R-797), so this function adds no problem.
  *
  * @param list<int|string> $l
  */

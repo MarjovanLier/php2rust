@@ -286,6 +286,18 @@ impl Converter<'_> {
             {
                 self.json_literal(expression, map)
             }
+            // A literal goes into the union's one list or map member, where no shape member
+            // could take it too (P2R-797).
+            (Expression::Array(_), Some(ty))
+                if let RustType::Union(name) = ty.inner()
+                    && let Some(member) = self.accepted(name, None)
+                    && !self.type_names.union(name).is_some_and(|members| {
+                        members.iter().any(|m| matches!(m, RustType::Shape(_)))
+                    }) =>
+            {
+                let (expr, found) = self.value(expression, Some(&member))?;
+                Some((super::nulls::wrapped(expr, &found, ty), ty.clone()))
+            }
             (Expression::Array(array), Some(ty)) if matches!(ty.inner(), RustType::Union(_)) => {
                 self.refuse(
                     array,
@@ -397,6 +409,11 @@ impl Converter<'_> {
             {
                 Ok(expected.clone())
             }
+            // Each element goes into the union, as a member value or the union's one list
+            // or map member (P2R-797).
+            Some(expected @ RustType::Vec(element)) if matches!(**element, RustType::Union(_)) => {
+                Ok(expected.clone())
+            }
             _ => self.site_type(array),
         };
         let ty = match found {
@@ -411,7 +428,7 @@ impl Converter<'_> {
         // element is `Some(..)` (P2R-102).
         let wanted = match &ty {
             RustType::Vec(element)
-                if matches!(**element, RustType::Option(_))
+                if matches!(**element, RustType::Option(_) | RustType::Union(_))
                     || matches!(element.inner(), RustType::Map(..)) =>
             {
                 Some((**element).clone())
@@ -439,6 +456,17 @@ impl Converter<'_> {
                     && unions::misplaced(&element, target)
                 {
                     self.refuse(value, unions::UNION_PLACE);
+                    return None;
+                }
+                if let RustType::Vec(target) = &ty
+                    && let RustType::Union(name) = &**target
+                    && element != **target
+                    && !self
+                        .type_names
+                        .union(name)
+                        .is_some_and(|members| members.contains(&element))
+                {
+                    self.refuse(value, unions::UNION_ELEMENT);
                     return None;
                 }
                 let expr = self.stored(value, expr, &element, array.span())?;

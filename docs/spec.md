@@ -960,6 +960,8 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
   binding of type `T`. The binding has the Rust name of `$v` and is a new
   variable, as a `foreach` value is (P2R-41).
   - `$v !== null` (or `null !== $v`), where `$v` is a variable or parameter,
+    and `$v` alone where its type is `Option` of a class, which PHP reads as
+    true whenever it holds an object (and `!$v` as `$v === null` below),
     as the condition of an `if` or `elseif` or as an operand of the
     top-level `&&` chain of that condition, becomes `let Some(v) = ...` in an
     `if let` or `else if let` (a let chain when the condition has other
@@ -984,7 +986,9 @@ Sections 3 to 9 apply to nullable values unless this section says otherwise.
   inner type after a top-level `if ($v === null) { $v = x; }`.
 - **P2R-105** `$a ?? $b` MUST convert when `$a` is a variable, parameter,
   function call, static method call (P2R-153), `E::tryFrom()` call
-  (P2R-114), `?->` (P2R-234) or array shape element (P2R-203) of Rust type `Option<T>` and
+  (P2R-114), `?->` (P2R-234), array shape element (P2R-203), or read
+  `$o->p` of a property of an object that is not null (a model's nullable
+  column included, P2R-782), of Rust type `Option<T>` and
   `$b` has the type `T`. `$b` MUST
   be evaluated only when `$a` is null, as in PHP, and P2R-26 applies to
   `$a`. These stop the conversion: `??` whose left side has a Rust type that
@@ -7040,8 +7044,11 @@ view's variables; a null model takes the view's `@else`.
   [<class>::class, '<method>'])`, also with `->name('<name>')` and inside
   the group of P2R-770, where `<class>` resolves through the `use`
   statements to a class of `app/`, MUST read as a route of P2R-721 whose
-  action is that method, run through the `web` group. Any other array
-  stops by P2R-721.
+  action is that method, run through the `web` group; such a path holds
+  no parameter. Any other array stops by P2R-721. Once the app converts,
+  a class whose struct not exactly one module declares MUST stop with
+  `<routes/web.php>:1:1: the class <class> of a route converts to no one
+  struct (P2R-780)`.
 - **P2R-781** Such a method MUST be public, not static, without
   attributes, `&` or parameters other than one `Request $request`, with
   the return type `Illuminate\Contracts\View\View`, and its body's last

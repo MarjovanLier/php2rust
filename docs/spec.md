@@ -282,7 +282,8 @@ requirement IDs.
   constants, and section 17 two casts):
   `exit` and `die`, `print`, `printf`, casts, heredoc and nowdoc,
   `namespace`, `use`, `global`, `static` variables, `const` and `define()`,
-  constants other than `true` and `false` (`PHP_EOL`, `PHP_INT_MAX`),
+  constants other than `true`, `false` and `PHP_EOL` (P2R-790)
+  (`PHP_INT_MAX`),
   `return` outside a function, and interpolation forms other than those in
   P2R-45.
 
@@ -7544,6 +7545,27 @@ league/commonmark 2.10.7 and 2.10.10 found closed in php2rust's own code.
   `vendor/composer/installed.php` gives another `pretty_version` for
   `league/commonmark`, or none, because league's parsers change between
   releases (32 files differ between those two).
+
+## 82. A site's map (ADR 0018, decision 1)
+
+A site writes its map for search engines in a controller that builds a
+list of entries, writes them as XML text and answers it with
+`response(..)`. These rules take its parts one at a time.
+
+- **P2R-789** `htmlspecialchars(<string>, ENT_XML1)` and
+  `htmlspecialchars(<string>, ENT_XML1, encoding: 'UTF-8')` (the
+  encoding also positional), where `ENT_XML1` is PHP's constant alone,
+  MUST convert to the text with `&` written `&amp;`, `<` written `&lt;`
+  and `>` written `&gt;`, `&` first, so `&amp;` becomes `&amp;amp;`; both
+  quotes stay, because the flags hold no quote style (measured on PHP
+  8.3 to 8.6 on 1 Dec 2026). PHP gives the empty string for text that is
+  not valid UTF-8, which a Rust `String` never holds (P2R-60). Any other
+  flags, encoding or argument stop with `htmlspecialchars converts only
+  with ENT_XML1 and the encoding UTF-8 (P2R-789)`.
+- **P2R-790** The constant `PHP_EOL` MUST convert to `"\n"`, its value
+  on the Unix systems that php2rust's output runs on (measured on PHP
+  8.3 to 8.6 on 1 Dec 2026). A file of the input that declares a
+  constant `PHP_EOL` in its namespace stops by P2R-07.
 
 ## Spec checklist
 

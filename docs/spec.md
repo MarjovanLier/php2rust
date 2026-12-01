@@ -6704,8 +6704,11 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   `?string` that the first arm reads, MUST convert to `if let Some(v) =
   v.as_deref() && !v.is_empty() && v != "0" { a } else { b }`: PHP's
   truthiness of a string that may be null, where `null`, `""` and `"0"`
-  are false, with `$v` read as a `string` in the first arm. Any other
-  condition that may be null still stops (P2R-106).
+  are false, with `$v` read as a `string` in the first arm. A condition of
+  `if`, `while`, `for`, `&&`, `||` or `!` of any expression of type
+  `?string` MUST convert to `<value>.is_some_and(|text| !text.is_empty()
+  && text != "0")` by the same truthiness. Any other condition that may be
+  null still stops (P2R-106).
 - **P2R-746** In a `?:` of strings (P2R-180), an arm that joins strings
   (`.` or an interpolated string) MUST convert to an owned `String`, and
   then the other arm, lent as P2R-180 lends it, is copied with
@@ -6748,7 +6751,8 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   API app keeps the stop of P2R-702.
 - **P2R-751** The converted site MUST evaluate, at start and as PHP does,
   `app.name`, `app.env`, `app.debug`, `app.key`, `app.cipher`,
-  `app.previous_keys` and the keys of `session` that P2R-752 names, where
+  `app.previous_keys`, `app.asset_url` and the keys of `session` that
+  P2R-752 names, where
   `config/app.php`
   and `config/session.php` exist, and Laravel's own copies of those files
   (`vendor/laravel/framework/config`) where they do not. Such a key MUST
@@ -6766,7 +6770,8 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   `config <file>.<key> gives <value>, which a converted site does not
   serve (P2R-752)`, where `<value>` is `a value that is set` for
   `app.previous_keys` and `sentry.dsn`, whose values are secrets, unless: `app.cipher` is `AES-256-CBC`;
-  `app.previous_keys` is empty; `app.debug` is false; `session.driver` is
+  `app.previous_keys` is empty; `app.debug` is false; `app.asset_url` is
+  null; `session.driver` is
   `database`, `lifetime` 120, `expire_on_close`, `encrypt` and
   `partitioned` false, `connection` and `store` null, `table` `sessions`,
   `lottery` `[2, 100]`, `path` `/`, `domain` and `secure` null,
@@ -6819,7 +6824,13 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   Laravel's own error page, which the converted site does not serve from
   the site's views yet, so it MUST stop with `a site's own error view
   replaces Laravel's, which the converted site does not serve yet
-  (P2R-760)`.
+  (P2R-760)`; a view under `resources/views/vendor/` replaces a package's
+  view and MUST stop with `a site's own view of a package replaces the
+  package's, which the converted site does not serve yet (P2R-760)`.
+  Laravel renders a view only by its name, so a view whose name stands in
+  quotes in none of the site's PHP under `app/` and `routes/` or its views,
+  nor as an `<x-..>` tag for a component, is never rendered and MUST NOT
+  be lowered.
 - **P2R-761** In `routes/web.php`, `Route::get('<path>', fn () =>
   view('<name>'))`, also as `static fn` or `function () { return ..; }`,
   where `<name>` is a view of P2R-760, MUST answer 200 with the view's
@@ -6835,6 +6846,49 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   `e()` of another type and `route()` of anything but a string literal
   MUST stop with `a view converts e() only of a string and route() only
   of a route's name (P2R-761)`.
+- **P2R-762** A component's prop MUST take the type that Mago gives its
+  arguments at every call in the site's views, joined with its default's
+  type: the conversion lowers the views once to learn those types, and
+  again, while a type changes, because a layout passes its own props on.
+  A string, int, float or bool of any refinement gives that type; arrays
+  give `array` with Mago's type in a docblock; one class gives that class;
+  `null` makes it nullable. Types of more than one kind, `mixed`, or a
+  class inside a generic type leave the prop without a type, which stops
+  by P2R-23. An attribute `:<name>="<PHP>"` gives the prop its PHP, copied
+  from the view. `@props` defaults MAY also be `[]`, `null`, `true`,
+  `false` or a decimal integer. An attribute that is no prop goes to
+  Laravel's `$attributes`, whose variable Laravel unsets, so the call
+  leaves it out and its PHP does not run; a component that reads
+  `$attributes` stops in the converter.
+- **P2R-763** `@csrf` MUST write Laravel's `csrf_field()` with the
+  session's token; `@production` .. `@endproduction` MUST lower to `if
+  (app()->isProduction())` (P2R-734); `@error('<key>')` .. `@enderror`
+  MUST write its body with `$message` set when the session's error bag has
+  a message for the key. In a view, `old('<key>')` MUST give the flashed
+  old input's string of the key and `session('<key>')` the session's
+  string of the key, each or null. The lowering reads these names as
+  typed functions of the namespace `BladeViews` (P2R-340), in place of
+  Laravel's untyped helpers. The converted site flashes no old input and
+  no error bag before its form converts, so a page it serves shows them
+  empty, as PHP shows a page that no form sent.
+- **P2R-764** In a view, `$<name> ?? <right>`, where every use of
+  `$<name>` in the view is such a `??` and nothing sets it, MUST convert
+  to `<right>`: PHP reads the unset variable as null. The lowering blanks
+  `$<name> ??` to spaces, so every offset stays.
+- **P2R-765** `@vite(<entries>)`, a string literal or a list of them,
+  MUST write Laravel's tags from the build's `public/build/manifest.json`
+  under the server's working directory, read at each request as Laravel
+  reads it: for each entry its file, its imports' files and their style
+  sheets, and its own style sheets, each URL once, as `asset('build/<file>')`
+  writes it (the request's root of P2R-761); first the style sheets'
+  `<link rel="preload" as="style" href=".." />`, then the scripts'
+  `<link rel="modulepreload" as="script" href=".." />`, then `<link
+  rel="stylesheet" href=".." />` and `<script type="module" src=".."></script>`.
+  A missing manifest or entry answers 500 (`Server Error`), as Laravel
+  does. A `public/hot` file, with which Laravel serves Vite's development
+  server, and a set `app.asset_url` end the server at start (P2R-752).
+  Any other argument MUST stop with `@vite converts only with a string
+  literal or a list of them (P2R-765)`.
 
 ## Spec checklist
 

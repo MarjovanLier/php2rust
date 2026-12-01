@@ -243,13 +243,34 @@ impl Converter<'_> {
     /// The current time in UTC written in `format`: `createFromFormat()` gives it for an
     /// empty format and an empty text (P2R-754, P2R-475).
     pub(super) fn current_time(&mut self, format: RExpr) -> RExpr {
+        let now = self.now_date();
+        self.helper_call(Helper::PhpDateFormat, vec![now, format])
+    }
+
+    /// The current time in UTC as a `PhpDateTime` (P2R-754, P2R-791).
+    fn now_date(&mut self) -> RExpr {
         let empty = || RExpr::Raw("\"\"".to_owned());
         let now = self.helper_call(Helper::PhpDateCreateFromFormat, vec![empty(), empty()]);
-        let now = RExpr::Raw(format!(
+        RExpr::Raw(format!(
             "{}.expect(\"an empty format gives the current time\")",
             printer::expr(&now, false)
-        ));
-        self.helper_call(Helper::PhpDateFormat, vec![now, format])
+        ))
+    }
+
+    /// `now()` in a site: Laravel's current time in UTC (P2R-791).
+    pub(super) fn site_now(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        if !call.argument_list.arguments.is_empty() {
+            self.refuse_expression(
+                node,
+                "now() converts only without arguments in a site (P2R-791)",
+            );
+            return None;
+        }
+        Some((self.now_date(), RustType::DateTime))
     }
 
     /// False, with a problem recorded, for a literal format that holds a byte the helper

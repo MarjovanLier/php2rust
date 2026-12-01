@@ -480,7 +480,7 @@ fn a_route_outside_its_forms_stops() {
 /// that is no literal, stops.
 #[test]
 fn a_site_date_outside_its_form_stops() {
-    let view = "<p>{{ date('D') }}</p>\n@php\n    $format = 'Y';\n@endphp\n<p>{{ date($format) }}</p>\n<p>{{ date('Y', 0) }}</p>\n";
+    let view = "<p>{{ date('D') }}</p>\n@php\n    $format = 'Y';\n@endphp\n<p>{{ date($format) }}</p>\n<p>{{ date('Y', 0) }}</p>\n<p>{{ now('UTC')->toW3cString() }}</p>\n";
     let Some(dir) = site("date-forms", |root| {
         let demo =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
@@ -502,7 +502,7 @@ fn a_site_date_outside_its_form_stops() {
     stops_first(
         &dir,
         &format!(
-            "{shown}:1:12: the date format character D is not supported (P2R-332)\n{shown}:5:7: {refused}\n{shown}:6:7: {refused}\n"
+            "{shown}:1:12: the date format character D is not supported (P2R-332)\n{shown}:5:7: {refused}\n{shown}:6:7: {refused}\n{shown}:7:7: now() converts only without arguments in a site (P2R-791)\n"
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");

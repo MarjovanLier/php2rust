@@ -102,6 +102,12 @@ impl Converter<'_> {
             {
                 self.site_date(call, expression)
             }
+            // Laravel's current time, in UTC (P2R-791).
+            Expression::Call(Call::Function(call))
+                if self.site && self.calls_built_in(call, b"now") =>
+            {
+                self.site_now(call, expression)
+            }
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"is_scalar") => {
                 self.type_test(call, expression, true)
             }

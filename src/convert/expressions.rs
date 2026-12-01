@@ -86,6 +86,12 @@ impl Converter<'_> {
                 self.refuse_expression(expression, super::middleware::CONFIG);
                 None
             }
+            // The current time in UTC, which Laravel sets from `app.timezone` (P2R-754).
+            Expression::Call(Call::Function(call))
+                if self.site && self.calls_built_in(call, b"date") =>
+            {
+                self.site_date(call, expression)
+            }
             Expression::Call(Call::Function(call)) if self.calls_built_in(call, b"is_scalar") => {
                 self.type_test(call, expression, true)
             }

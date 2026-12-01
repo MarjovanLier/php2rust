@@ -744,6 +744,8 @@ fn served() -> Vec<(&'static str, setting::Value)> {
         ("app.debug", Value::Bool(false)),
         ("app.previous_keys", Value::List(Vec::new())),
         ("app.asset_url", Value::Null),
+        // `date()` writes UTC (P2R-754).
+        ("app.timezone", text("UTC")),
         ("session.driver", text("database")),
         ("session.lifetime", Value::Int(120)),
         ("session.expire_on_close", Value::Bool(false)),

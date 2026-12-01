@@ -25,6 +25,7 @@ pub const EVALUATED: [(&str, &[&str]); 2] = [
             "cipher",
             "previous_keys",
             "asset_url",
+            "timezone",
         ],
     ),
     (

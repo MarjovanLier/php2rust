@@ -10,6 +10,7 @@
     @if (config('services.example.flag'))
     <meta name="flag">
     @endif
+    <meta name="year" content="{{ date('Y') }}" data-hour="{{ date('Y-m-d H') }}">
 </head>
 <body>
     {{ $slot }}

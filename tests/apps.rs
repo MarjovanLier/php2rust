@@ -446,6 +446,38 @@ fn a_view_config_outside_its_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-754: a site's `date()` of a letter that `format()` does not convert, or of a format
+/// that is no literal, stops.
+#[test]
+fn a_site_date_outside_its_form_stops() {
+    let view = "<p>{{ date('F') }}</p>\n@php\n    $format = 'Y';\n@endphp\n<p>{{ date($format) }}</p>\n<p>{{ date('Y', 0) }}</p>\n";
+    let Some(dir) = site("date-forms", |root| {
+        let demo =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
+        fs::remove_dir_all(root.join("vendor")).expect("remove");
+        std::os::unix::fs::symlink(demo, root.join("vendor")).expect("link");
+        let file = root.join("resources/views/pages/dated.blade.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, view).expect("write");
+        fs::write(
+            root.join("routes/web.php"),
+            "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nRoute::get('/dated', static fn() => view('pages.dated'));\n",
+        )
+        .expect("write");
+    }) else {
+        return;
+    };
+    let shown = "app/resources/views/pages/dated.blade.php";
+    let refused = "calls to date are not supported (P2R-48)";
+    stops_first(
+        &dir,
+        &format!(
+            "{shown}:1:12: the date format character F is not supported (P2R-332)\n{shown}:5:7: {refused}\n{shown}:6:7: {refused}\n"
+        ),
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-781: a controller method outside the form stops at its name.
 #[test]
 fn a_controller_page_outside_the_form_stops() {
@@ -2934,6 +2966,12 @@ fn a_site_config_is_evaluated_at_start() {
             "<?php\n\nreturn [\n    'dsn' => env('SENTRY_LARAVEL_DSN', env('SENTRY_DSN')),\n    'sample_rate' => env('SENTRY_SAMPLE_RATE') === null ? 1.0 : (float) env('SENTRY_SAMPLE_RATE'),\n];\n",
         )
         .expect("write");
+        // A zone other than UTC, which `date()` would write in (P2R-754).
+        fs::write(
+            root.join("config/app.php"),
+            "<?php\n\nreturn [\n    'timezone' => env('APP_TIMEZONE', 'UTC'),\n];\n",
+        )
+        .expect("write");
     }) else {
         return;
     };
@@ -3044,7 +3082,7 @@ fn a_name_is_slugged_as_laravel_does() {
 }
 
 /// The keys of P2R-751, in the order `site_config()` gives them.
-const EVALUATED_KEYS: [&str; 22] = [
+const EVALUATED_KEYS: [&str; 23] = [
     "app.name",
     "app.env",
     "app.debug",
@@ -3052,6 +3090,7 @@ const EVALUATED_KEYS: [&str; 22] = [
     "app.cipher",
     "app.previous_keys",
     "app.asset_url",
+    "app.timezone",
     "session.driver",
     "session.lifetime",
     "session.expire_on_close",
@@ -3277,7 +3316,15 @@ fn the_config_names_the_cookie_and_refuses_a_driver() {
         app::php2rust::web::start(),
         Err("config sentry.dsn gives a value that is set, which a converted site does not serve (P2R-752)".to_owned())
     );
-    unsafe { std::env::remove_var("SENTRY_DSN") };
+    unsafe {
+        std::env::remove_var("SENTRY_DSN");
+        std::env::set_var("APP_TIMEZONE", "Europe/Amsterdam");
+    }
+    assert_eq!(
+        app::php2rust::web::start(),
+        Err("config app.timezone gives 'Europe/Amsterdam', which a converted site does not serve (P2R-752)".to_owned())
+    );
+    unsafe { std::env::remove_var("APP_TIMEZONE") };
     assert_eq!(app::php2rust::web::start(), Ok(()));
     let values = app::php2rust::routes::site_config().expect("the config");
     let cookie = values.iter().find(|(key, _)| *key == "session.cookie").map(|(_, value)| value.clone());

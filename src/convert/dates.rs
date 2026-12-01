@@ -1,5 +1,6 @@
 //! PHP's `DateTime` read from a format, written back with a format, tested with
-//! `instanceof`, and the text of a date read back by `date_parse()` (P2R-330 to P2R-335).
+//! `instanceof`, and the text of a date read back by `date_parse()` (P2R-330 to P2R-335);
+//! a site's `date()` (P2R-754).
 
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::object::TObject;
@@ -9,7 +10,7 @@ use super::Converter;
 use super::flow::Var;
 use super::helpers::Helper;
 use super::lists::unparenthesized;
-use crate::printer::RExpr;
+use crate::printer::{self, RExpr};
 use crate::types::{RustType, ShapeField};
 
 /// The problem of an `instanceof` that P2R-333 does not convert.
@@ -188,6 +189,37 @@ impl Converter<'_> {
         let format = self.borrowed(format, &RustType::String);
         Some((
             self.helper_call(Helper::PhpDateFormat, vec![object, format]),
+            RustType::String,
+        ))
+    }
+
+    /// `date('<format>')` in a site: the current time, which `createFromFormat()` gives for an
+    /// empty format and an empty text, written by `format()` (P2R-754).
+    pub(super) fn site_date(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        const REFUSED: &str = "calls to date are not supported (P2R-48)";
+        let arguments = self.list_arguments(&call.argument_list, node, (1, 1), REFUSED)?;
+        let format = arguments[0];
+        if self.literal_text(format).is_none() {
+            self.refuse_expression(node, REFUSED);
+            return None;
+        }
+        if !self.date_format_checked(format, false) {
+            return None;
+        }
+        let (text, _) = self.expression(format)?;
+        let empty = || RExpr::Raw("\"\"".to_owned());
+        let now = self.helper_call(Helper::PhpDateCreateFromFormat, vec![empty(), empty()]);
+        let now = RExpr::Raw(format!(
+            "{}.expect(\"an empty format gives the current time\")",
+            printer::expr(&now, false)
+        ));
+        let text = self.borrowed(text, &RustType::String);
+        Some((
+            self.helper_call(Helper::PhpDateFormat, vec![now, text]),
             RustType::String,
         ))
     }

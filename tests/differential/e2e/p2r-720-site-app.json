@@ -5,6 +5,7 @@
     {"pattern": "expires=[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", "with": "expires=<date>"},
     {"pattern": "Max-Age=7199;", "with": "Max-Age=7200;"},
     {"pattern": "rendered in [0-9]+ms", "with": "rendered in <n>ms"},
+    {"pattern": "content=\"[0-9]{4}\" data-hour=\"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}\"", "with": "content=\"<year>\" data-hour=\"<hour>\""},
     {"pattern": "/\\*! normalize\\.css v8\\.0\\.1 [^\\n]*", "with": "<normalize.css>"},
     {"pattern": "name=\"_token\" value=\"[A-Za-z0-9]{40}\"", "with": "name=\"_token\" value=\"<token>\""}
   ],
@@ -265,7 +266,7 @@
       "response": {
         "status": 200,
         "headers": {"Content-Type": "text/html; charset=utf-8"},
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n        <meta name=\"example\" content=\"Example\" data-flag=\"1\" data-none=\"\">\n        <meta name=\"flag\">\n    </head>\n<body>\n    <p>A page in the plain layout.</p>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n        <meta name=\"example\" content=\"Example\" data-flag=\"1\" data-none=\"\">\n        <meta name=\"flag\">\n        <meta name=\"year\" content=\"<year>\" data-hour=\"<hour>\">\n</head>\n<body>\n    <p>A page in the plain layout.</p>\n</body>\n</html>\n"
       }
     },
     {
@@ -274,7 +275,7 @@
       "response": {
         "status": 200,
         "headers": {"Content-Type": "text/html; charset=utf-8"},
-        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n    <link rel=\"crumb\" href=\"http://localhost\" title=\"Home\">\n    <link rel=\"crumb\" href=\"http://localhost/trail\" title=\"Trail\">\n        <meta name=\"example\" content=\"Example\" data-flag=\"1\" data-none=\"\">\n        <meta name=\"flag\">\n    </head>\n<body>\n    <p>A page with a trail.</p>\n</body>\n</html>\n"
+        "body": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <title>Example</title>\n    <link rel=\"crumb\" href=\"http://localhost\" title=\"Home\">\n    <link rel=\"crumb\" href=\"http://localhost/trail\" title=\"Trail\">\n        <meta name=\"example\" content=\"Example\" data-flag=\"1\" data-none=\"\">\n        <meta name=\"flag\">\n        <meta name=\"year\" content=\"<year>\" data-hour=\"<hour>\">\n</head>\n<body>\n    <p>A page with a trail.</p>\n</body>\n</html>\n"
       }
     },
     {

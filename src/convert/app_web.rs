@@ -513,7 +513,8 @@ pub fn cache_query(query: &str, ignored: &[String]) -> String {
 
 /// The file of a cache entry, in the server's working directory (P2R-771).
 fn cache_file(key: &str) -> std::path::PathBuf {
-    std::path::Path::new("storage/framework/cache/php2rust-responsecache").join(key)
+    // Inside Laravel's file store, which PHP's `ResponseCache::clear()` empties.
+    std::path::Path::new("storage/framework/cache/data/php2rust-responsecache").join(key)
 }
 
 /// A stored answer younger than the lifetime, with the session's token in place of the
@@ -786,6 +787,11 @@ pub fn start() -> Result<(), String> {
             Value::Bool(enabled) => enabled,
             other => return Err(refused("responsecache.enabled", &other)),
         };
+        // The entries live in Laravel's file store, which PHP's clear() empties.
+        let store = value("responsecache.cache.store");
+        if store != Value::Text("file".to_owned()) {
+            return Err(refused("responsecache.cache.store", &store));
+        }
         let lifetime = match value("responsecache.cache.lifetime_in_seconds") {
             Value::Int(seconds) if seconds > 0 => seconds.unsigned_abs(),
             other => return Err(refused("responsecache.cache.lifetime_in_seconds", &other)),

@@ -853,6 +853,11 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                         "{shown}:1:1: a route group behind CacheResponse needs spatie/laravel-responsecache in vendor/, which the site does not hold (P2R-772)\n"
                     ));
                 }
+                if text.contains("cached: true")
+                    && let Some(lines) = convert::app::moved_cache_store(app.input, &below)
+                {
+                    problems.push_str(&lines);
+                }
                 routes_text = Some(text);
             }
             Err(lines) => problems.push_str(&lines),

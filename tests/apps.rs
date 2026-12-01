@@ -405,6 +405,34 @@ fn a_published_response_cache_config_converts() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-772: the response cache keeps its entries in Laravel's file store, so a site that
+/// moves that store stops.
+#[test]
+fn a_moved_file_store_stops_a_cached_site() {
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "tests/differential/apps/site-cache/vendor/spatie/laravel-responsecache/config/responsecache.php",
+    );
+    let Ok(config) = fs::read_to_string(&package) else {
+        return;
+    };
+    let cache = "<?php\n\nreturn [\n    'stores' => [\n        'file' => [\n            'driver' => 'file',\n            'path' => storage_path('cache'),\n        ],\n    ],\n];\n";
+    let Some(dir) = site("cache-moved", |root| {
+        fs::write(root.join("routes/web.php"), CACHED_WEB).expect("write");
+        let file = root.join("vendor/spatie/laravel-responsecache/config/responsecache.php");
+        fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+        fs::write(file, &config).expect("write");
+        fs::create_dir_all(root.join("config")).expect("mkdir");
+        fs::write(root.join("config/cache.php"), cache).expect("write");
+    }) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/config/cache.php:7:23: the response cache converts only with Laravel's file store at storage_path('framework/cache/data') (P2R-772)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-772: the response cache converts only with the package's own classes.
 #[test]
 fn a_response_cache_of_another_hasher_stops() {

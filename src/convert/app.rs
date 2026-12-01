@@ -884,6 +884,29 @@ pub fn site_config(
     ))
 }
 
+/// The stop of a cached site whose `config/cache.php` moves Laravel's file store, where the
+/// response cache keeps its entries (P2R-772); `None` without such a file or move.
+pub fn moved_cache_store(
+    input: &std::path::Path,
+    shown: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let path = "config/cache.php";
+    let source = std::fs::read(input.join(path)).ok()?;
+    let file = File::ephemeral(Cow::Borrowed(path.as_bytes()), Cow::Owned(source));
+    let span = super::laravel_config::moved_file_store(&file)?;
+    let problem = Problem {
+        file: file.id,
+        start: span.start.offset,
+        end: span.end.offset,
+        origin: Origin::Tool,
+        message: "the response cache converts only with Laravel's file store at storage_path('framework/cache/data') (P2R-772)".to_owned(),
+    };
+    Some(problem::render_files(
+        &[(shown(path).as_str(), &file)],
+        vec![problem],
+    ))
+}
+
 /// True for a service provider whose only members are `register(): void {}` and `boot():
 /// void {}` with empty bodies: Laravel runs it and nothing changes, so it is read, not
 /// converted (P2R-766).

@@ -137,6 +137,7 @@ pub const PACKAGES: [(&str, &str, &[&str]); 1] = [(
     "vendor/spatie/laravel-responsecache/config/responsecache.php",
     &[
         "enabled",
+        "cache.store",
         "cache.lifetime_in_seconds",
         "minimum_requests.count",
         "bypass.header_name",
@@ -179,6 +180,36 @@ pub fn top_keys(file: &File) -> Vec<String> {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+/// The span of `stores.file.path` in a site's `config/cache.php` when it is anything but
+/// `storage_path('framework/cache/data')`, where the response cache keeps its entries
+/// (P2R-772). A file without the key keeps Laravel's own path.
+pub fn moved_file_store(file: &File) -> Option<Span> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let array = program
+        .statements
+        .iter()
+        .find_map(|statement| match statement {
+            Statement::Return(Return {
+                value: Some(value), ..
+            }) => match unparenthesized(value) {
+                Expression::Array(array) => Some(array),
+                _ => None,
+            },
+            _ => None,
+        })?;
+    let path = entry(array, "stores.file.path")?;
+    let stock = match unparenthesized(path) {
+        Expression::Call(Call::Function(call)) => {
+            matches!(call.function, Expression::Identifier(name) if name_of(name) == "storage_path")
+                && matches!(arguments(&call.argument_list).as_deref(), Some([argument])
+                    if literal_text(argument) == Some(b"framework/cache/data".as_slice()))
+        }
+        _ => false,
+    };
+    (!stock).then(|| path.span())
 }
 
 /// The value of the dotted key `key` in `array`, through nested arrays.

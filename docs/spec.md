@@ -5370,8 +5370,10 @@ and whitespace do not matter and anything else is a stop.
 
 - **P2R-700** A directory input of P2R-170 that holds a file `artisan` and
   a file `bootstrap/app.php` is a Laravel app. The tool MUST then read
-  `vendor/`, when it exists, as an `--include` path beside those given
-  (P2R-340), and `database/migrations/` as `--migrations` (P2R-400);
+  `vendor/` and `database/factories/`, when they exist, as `--include`
+  paths beside those given (P2R-340), so a model's `@use
+  HasFactory<XFactory>` finds its factory (P2R-401), and
+  `database/migrations/` as `--migrations` (P2R-400);
   `--migrations` given with an app is a wrong argument (P2R-04). It reads
   `bootstrap/app.php` (P2R-701), each `.php` file directly in `config/`
   (P2R-702) and `public/index.php` (P2R-703) without converting them,

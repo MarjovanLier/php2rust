@@ -198,6 +198,36 @@ pub fn mergeable(name: &str) -> &'static [&'static str] {
 }
 
 /// True when the config file's array holds the dotted `key`, at any value (P2R-753).
+/// The string keys of the array under the top-level `key` of a config file, in order, such
+/// as the disks of `filesystems.php` (P2R-785).
+pub fn nested_keys(file: &File, key: &str) -> Vec<String> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let mut keys = Vec::new();
+    for statement in program.statements.iter() {
+        let Statement::Return(Return {
+            value: Some(value), ..
+        }) = statement
+        else {
+            continue;
+        };
+        let Expression::Array(array) = unparenthesized(value) else {
+            continue;
+        };
+        let Some(Expression::Array(inner)) = entry(array, key).map(unparenthesized) else {
+            continue;
+        };
+        for element in inner.elements.iter() {
+            if let ArrayElement::KeyValue(pair) = element
+                && let Some(name) = literal_text(pair.key)
+            {
+                keys.push(String::from_utf8_lossy(name).into_owned());
+            }
+        }
+    }
+    keys
+}
+
 /// True when the site keeps Laravel's default class aliases: its `config/app.php` is
 /// missing or sets no `aliases` key (P2R-784).
 pub fn default_aliases(input: &std::path::Path) -> bool {
@@ -726,6 +756,20 @@ fn evaluated(expression: &Expression<'_>) -> Result<String, Span> {
                 }
                 ("array_filter", [list]) => {
                     format!("{web}::array_filter({}?)", evaluated(list)?)
+                }
+                // Laravel's own `config/filesystems.php` trims `APP_URL` (P2R-785).
+                ("rtrim", [value, characters]) => {
+                    // PHP reads the characters as bytes, and `..` as a range.
+                    let Some(characters) =
+                        text(characters).filter(|text| text.is_ascii() && !text.contains(".."))
+                    else {
+                        return fault();
+                    };
+                    format!(
+                        "{web}::rtrim({}?, {})",
+                        evaluated(value)?,
+                        printer::quote(characters)
+                    )
                 }
                 _ => return fault(),
             }

@@ -248,6 +248,9 @@ impl Converter<'_> {
                 if let Some(converted) = self.markdown_call(call, expression) {
                     return converted;
                 }
+                if let Some(converted) = self.storage_call(call, expression) {
+                    return converted;
+                }
                 match self.static_call(call, expression)? {
                     (call, Some(ty)) => Some((call, ty)),
                     (_, None) => {

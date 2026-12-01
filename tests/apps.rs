@@ -3721,7 +3721,7 @@ fn markdown_writes_as_laravel_does() {
 /// P2R-900: `Str::markdown()` with options, or of a value that is no string, stops.
 #[test]
 fn a_markdown_outside_its_form_stops() {
-    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n";
+    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n<p>{{ Storage::url('a', 'b') }}</p>\n";
     let Some(dir) = site("markdown-forms", |root| {
         let demo =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
@@ -3742,8 +3742,141 @@ fn a_markdown_outside_its_form_stops() {
     let refused = "Str::markdown converts only with one string argument in a site (P2R-900)";
     stops_first(
         &dir,
-        &format!("{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n"),
+        &format!(
+            "{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n{shown}:6:7: Storage::url converts only with one string argument in a site (P2R-785)\n"
+        ),
     );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The crate test that `storage_urls_are_laravels` adds to the converted demo site: each
+/// path's URL under each disk and `APP_URL`, against Laravel's, and the start check.
+const STORAGE_FUZZ_TEST: &str = r#"
+#[test]
+fn every_storage_url_is_laravels() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("values.txt").expect("values.txt");
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    let mut answers = laravel.lines();
+    let mut wrong = Vec::new();
+    for disk in ["local", "public"] {
+        for url in ["", "https://example.test", "https://example.test/sub/"] {
+            // SAFETY: the test runs alone in its process, so no thread reads the environment.
+            unsafe {
+                std::env::set_var("FILESYSTEM_DISK", disk);
+                if url.is_empty() {
+                    std::env::remove_var("APP_URL");
+                } else {
+                    std::env::set_var("APP_URL", url);
+                }
+            }
+            for value in values.lines() {
+                let path = unhex(value);
+                let php = unhex(answers.next().expect("an answer"));
+                let rust = app::php2rust::web::storage_url(&path);
+                if rust != php {
+                    wrong.push(format!("{disk} {url:?} {path:?}\n  PHP  {php:?}\n  Rust {rust:?}"));
+                }
+            }
+        }
+    }
+    assert!(answers.next().is_none());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("FILESYSTEM_DISK", "s3");
+        std::env::set_var("APP_KEY", "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=");
+    }
+    let refused = app::php2rust::web::start().expect_err("an s3 disk");
+    assert!(refused.contains("config filesystems.default gives"), "{refused}");
+}
+"#;
+
+/// P2R-785: `Storage::url()` gives Laravel's URL for seeded paths under the `local` and
+/// `public` disks and three values of `APP_URL`, checked against PHP, and the server ends
+/// at start on a disk that is not local.
+#[test]
+fn storage_urls_are_laravels() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-storage-fuzz-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pieces = [
+        "a", "posts", "/", "//", "public", "public/", "storage", ".", "..", " ", "%", "?", "#",
+        "\u{e9}", "x.png", "-", "_",
+    ];
+    let mut seed: u64 = 0x2f69_3c1e_8d54_b7a3;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let mut values: Vec<String> =
+        vec![String::new(), "public/x".to_owned(), "/public/x".to_owned()];
+    values.extend((0..150).map(|_| {
+        (0..1 + next(5))
+            .map(|_| pieces[next(pieces.len())])
+            .collect::<String>()
+    }));
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    fs::write(
+        dir.join("out/values.txt"),
+        values
+            .iter()
+            .map(|value| hex(value) + "\n")
+            .collect::<String>(),
+    )
+    .expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; $app = require $argv[1] . '/bootstrap/app.php'; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { echo bin2hex(Illuminate\\Support\\Facades\\Storage::url(hex2bin($line))), \"\\n\"; }";
+    let mut laravel = Vec::new();
+    for disk in ["local", "public"] {
+        for url in ["", "https://example.test", "https://example.test/sub/"] {
+            let mut command = Command::new(&php);
+            command
+                .arg("-r")
+                .arg(script)
+                .arg(&demo)
+                .arg(dir.join("out/values.txt"))
+                .env(
+                    "APP_KEY",
+                    "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=",
+                )
+                .env("APP_ENV", "testing")
+                .env("FILESYSTEM_DISK", disk)
+                .env_remove("APP_URL");
+            if !url.is_empty() {
+                command.env("APP_URL", url);
+            }
+            let run = command.output().expect("PHP runs");
+            assert!(
+                run.status.success(),
+                "{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            laravel.extend(run.stdout);
+        }
+    }
+    fs::write(dir.join("out/laravel.txt"), &laravel).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/storage.rs"), STORAGE_FUZZ_TEST).expect("write");
+    cargo_test(&dir);
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

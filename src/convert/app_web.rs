@@ -212,6 +212,16 @@ pub fn explode(separator: &str, value: Value) -> Result<Value, String> {
     ))
 }
 
+/// `rtrim($value, '<characters>')` of text, which strips each of the characters from the
+/// end (P2R-785).
+pub fn rtrim(value: Value, characters: &str) -> Result<Value, String> {
+    let Value::Text(text) = value else {
+        return Err(format!("rtrim is given {} (P2R-751)", value.shown()));
+    };
+    let trimmed = text.trim_end_matches(|c: char| characters.contains(c));
+    Ok(Value::Text(trimmed.to_owned()))
+}
+
 /// `array_filter($list)`: the items PHP reads as true.
 pub fn array_filter(value: Value) -> Result<Value, String> {
     let Value::List(items) = value else {
@@ -571,6 +581,27 @@ pub fn current_url_now() -> String {
     current_request(current_url)
 }
 
+/// `Storage::url($path)` on the default disk, which `start` checks is local without a
+/// prefix: Laravel's `getLocalUrl` (P2R-785).
+pub fn storage_url(path: &str) -> String {
+    let disk = config_text("filesystems.default").unwrap_or_default();
+    match config_text(&format!("filesystems.disks.{disk}.url")) {
+        Some(url) => format!(
+            "{}/{}",
+            url.trim_end_matches('/'),
+            path.trim_start_matches('/')
+        ),
+        None => {
+            let path = format!("/storage/{path}");
+            if path.contains("/storage/public/") {
+                path.replacen("/public/", "/", 1)
+            } else {
+                path
+            }
+        }
+    }
+}
+
 /// `url()->current()`: Laravel's `Request::url()`, the request's root and its path as sent,
 /// without the query and without trailing `/` (P2R-767).
 pub fn current_url(request: &http::Request) -> String {
@@ -920,6 +951,20 @@ pub fn start() -> Result<(), String> {
         let given = value(key);
         if given != wanted {
             return Err(refused(key, &given));
+        }
+    }
+    // `Storage::url()` writes the URL of a local disk without a prefix (P2R-785).
+    if values.iter().any(|(key, _)| *key == "filesystems.default") {
+        let disk = value("filesystems.default");
+        let local = match &disk {
+            Value::Text(name) => {
+                value(&format!("filesystems.disks.{name}.driver")) == Value::Text("local".to_owned())
+                    && value(&format!("filesystems.disks.{name}.prefix")) == Value::Null
+            }
+            _ => false,
+        };
+        if !local {
+            return Err(refused("filesystems.default", &disk));
         }
     }
     // Sentry reports nothing without a DSN; the converted server reports to none.

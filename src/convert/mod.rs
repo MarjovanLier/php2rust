@@ -77,6 +77,7 @@ mod resources;
 mod responses;
 mod shapes;
 mod statements;
+mod storage;
 mod strings;
 mod throws;
 mod unions;
@@ -838,9 +839,9 @@ const LEFT_OUT_CODES: [&str; 4] = [
 /// where PHP throws (P2R-405).
 pub(super) const NULL_DATE_CALL: &str = "possible-method-access-on-null";
 
-/// Mago's finding at `Str::markdown()` of a value that may be null: the parameter's `string`
-/// is a docblock's, which PHP does not check, and the output reads null as Laravel's cast
-/// does (P2R-900).
+/// Mago's finding at `Str::markdown()` or `Storage::url()` of a value that may be null: the
+/// parameter's `string` is a docblock's, which PHP does not check, and the output reads
+/// null as the empty text, as PHP does there (P2R-785, P2R-900).
 pub(super) const NULL_MARKDOWN: &str = "possibly-null-argument";
 
 /// The Mago findings that the converter waives inside the spans it records in `waived`.

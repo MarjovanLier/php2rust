@@ -8,6 +8,7 @@
         <time datetime="{{ $page->created_at->toIso8601String() }}">{{ $page->created_at->format('j F Y \a\t H:i') }}</time>
         <p>{{ $page->updated_at?->toW3cString() ?? 'never' }}</p>
         <div>{!! Str::markdown($page->content) !!}</div>
+        <img src="{{ Storage::url('pages/' . $page->slug . '.png') }}" alt="">
     @else
         <p>This page is not written yet.</p>
     @endif

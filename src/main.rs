@@ -641,6 +641,45 @@ fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
     keys
 }
 
+/// The config keys that `Storage::url()` reads, where a view or a file under `app/` calls
+/// it: the default disk, and the driver, URL and prefix of each disk that the site's or
+/// Laravel's `config/filesystems.php` names (P2R-785).
+fn storage_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
+    let mut texts: Vec<String> = views
+        .iter()
+        .filter_map(|view| fs::read_to_string(input.join(view)).ok())
+        .collect();
+    texts.extend(php_texts(&input.join("app")));
+    if !texts.iter().any(|text| text.contains("Storage::url(")) {
+        return Vec::new();
+    }
+    let mut disks: Vec<String> = Vec::new();
+    for path in [
+        "config/filesystems.php",
+        "vendor/laravel/framework/config/filesystems.php",
+    ] {
+        let Ok(source) = fs::read(input.join(path)) else {
+            continue;
+        };
+        let file = mago_database::file::File::ephemeral(
+            std::borrow::Cow::Borrowed(b"filesystems.php"),
+            std::borrow::Cow::Owned(source),
+        );
+        for disk in convert::laravel_config::nested_keys(&file, "disks") {
+            if !disks.contains(&disk) {
+                disks.push(disk);
+            }
+        }
+    }
+    let mut keys = vec!["filesystems.default".to_owned()];
+    for disk in disks {
+        for part in ["driver", "url", "prefix"] {
+            keys.push(format!("filesystems.disks.{disk}.{part}"));
+        }
+    }
+    keys
+}
+
 /// The full name of the one class that a view tests `$<prop> instanceof` against, through
 /// the view's own `use` lines; a view's code runs in the global namespace (P2R-762).
 fn instanceof_class(source: &str, prop: &str) -> Option<String> {
@@ -854,16 +893,26 @@ fn lower_views(
                     header.push_str(statement);
                     header.push('\n');
                 }
-                // Laravel's default class alias `Str`, for a view that imports no `Str`
+                // Laravel's default class aliases, for a view that imports no such name
                 // (P2R-784).
-                let imports_str = done.uses.iter().any(|(statement, _)| {
-                    let name = statement.trim_end_matches(';');
-                    let last = name.rsplit([' ', '\\']).next().unwrap_or_default();
-                    last.eq_ignore_ascii_case("str")
-                });
-                let aliased = source.contains("Str::") && !imports_str && default_aliases;
-                if aliased {
-                    header.push_str("use Illuminate\\Support\\Str;\n");
+                let mut aliased = false;
+                for (alias, class) in [
+                    ("Str", "Illuminate\\Support\\Str"),
+                    ("Storage", "Illuminate\\Support\\Facades\\Storage"),
+                ] {
+                    let imported = done.uses.iter().any(|(statement, _)| {
+                        let name = statement.trim_end_matches(';');
+                        let last = name.rsplit([' ', '\\']).next().unwrap_or_default();
+                        last.eq_ignore_ascii_case(alias)
+                    });
+                    let written = source.match_indices(&format!("{alias}::")).any(|(at, _)| {
+                        !source[..at]
+                            .ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '\\')
+                    });
+                    if written && !imported && default_aliases {
+                        header.push_str(&format!("use {class};\n"));
+                        aliased = true;
+                    }
                 }
                 if !done.uses.is_empty() || aliased {
                     header.push('\n');
@@ -1276,16 +1325,22 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     };
     // The app and session values the server evaluates at start (P2R-751), and the keys the
     // views read through `config()` (P2R-753).
-    let (settings, view_config) = convert::app::site_config(
-        app.input,
-        &below,
-        &app.read.laravel,
-        &view_config_keys(app.input, app.views),
-    )
-    .unwrap_or_else(|lines| {
-        problems.push_str(&lines);
-        (String::new(), Vec::new())
-    });
+    let storage = storage_keys(app.input, app.views);
+    let mut config_keys = view_config_keys(app.input, app.views);
+    config_keys.extend(storage.iter().cloned());
+    let (settings, view_config) =
+        convert::app::site_config(app.input, &below, &app.read.laravel, &config_keys)
+            .unwrap_or_else(|lines| {
+                problems.push_str(&lines);
+                (String::new(), Vec::new())
+            });
+    // Every key of `Storage::url()` needs a value in the evaluated forms (P2R-785).
+    if let Some(key) = storage.iter().find(|key| !view_config.contains(key)) {
+        problems.push_str(&format!(
+            "{}:1:1: the config key {key}, which Storage::url reads, is outside the forms the server evaluates (P2R-785)\n",
+            below("config/filesystems.php")
+        ));
+    }
     let mut inputs = match read_inputs(app.input, shown, &converted) {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),

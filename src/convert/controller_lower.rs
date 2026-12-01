@@ -105,6 +105,19 @@ pub fn lower(
                         }
                     }
                 }
+                // The route builds the controller with no arguments, so a routed class
+                // holds no constructor and no property (P2R-781).
+                let routed_here = routed.iter().any(|(class, _)| *class == full);
+                let built = class.members.iter().any(|member| match member {
+                    ClassLikeMember::Property(_) => true,
+                    ClassLikeMember::Method(method) => {
+                        method.name.value.eq_ignore_ascii_case(b"__construct")
+                    }
+                    _ => false,
+                });
+                if routed_here && built {
+                    return Err(class.name.span().start.offset as usize);
+                }
             }
             _ => {}
         }
@@ -402,7 +415,14 @@ mod tests {
         assert_eq!(lower(&early, &hours, &views).err(), Some(at));
         let unknown = CONTROLLER.replace("'pages.page', compact", "'pages.gone', compact");
         assert_eq!(lower(&unknown, &hours, &views).err(), Some(at));
-        let other = [(class, "other".to_owned())];
+        let other = [(class.clone(), "other".to_owned())];
         assert!(lower(CONTROLLER, &other, &views).expect("form").is_none());
+        // The route builds the class with no arguments (P2R-781).
+        let built = CONTROLLER.replace(
+            "{\n    public function hours",
+            "{\n    public function __construct(private int $n) {}\n\n    public function hours",
+        );
+        let class_at = built.find("PageController").expect("class");
+        assert_eq!(lower(&built, &hours, &views).err(), Some(class_at));
     }
 }

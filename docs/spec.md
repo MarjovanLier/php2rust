@@ -4873,6 +4873,20 @@ run an observer method stopped.
   concern of P2R-410; the top-level code of an included observer's file,
   and an included observer that PHP refuses to declare for a reason
   other than a missing name, are review concerns of P2R-460.
+- **P2R-463** A model's method `protected static function booted(): void`,
+  its name in any letter case, without parameters or attributes, whose
+  body is one or more statements `static::<event>(static fn() =>
+  ResponseCache::clear());`, where `<event>` is `created`, `updated`,
+  `saved`, `deleted`, `restored` or `forceDeleted` and `ResponseCache`
+  resolves to `\Spatie\ResponseCache\Facades\ResponseCache`, MUST keep
+  the struct of P2R-401 and be left out of the output, as `casts()` is.
+  Laravel runs such a hook only after a write, and the hook only empties
+  the response cache, which PHP's admin shares with the converted site
+  (P2R-771), so no read changes. Every form of sections 42 to 47 that
+  writes such a model (`create`, `update`, `delete`, `save`) MUST stop
+  with `this model empties the response cache in booted() after a write,
+  which the store does not do (P2R-463)`. Any other `booted()` keeps
+  P2R-401's stop.
 
 ## 48. Relation methods on models (milestone 2, slice 38)
 

@@ -6836,8 +6836,9 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
 - **P2R-748** A read `$o-><p>` of a property of type `?T`, where `T` is
   `string`, `int`, `float` or `bool`, `$o` is `$this` in a class, or a
   variable or other value of a class, with no property that can change
-  (a readonly class, P2R-141), and Mago types the read as `T` because a
-  check earlier narrowed it, MUST convert to the value:
+  (a readonly class, P2R-141), Mago's declared type of the property, its
+  docblock included, may be null, and Mago types the read as `T`, which
+  then only a check earlier can have narrowed, MUST convert to the value:
   `<o>.<p>.clone().expect("a property that cannot change keeps the value
   its check found")` for a string and the same without `.clone()` for
   the others. Nothing can change such a property after the constructor,

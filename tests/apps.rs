@@ -284,6 +284,50 @@ fn a_config_file_outside_its_form_stops() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-766: a site reads an empty service provider, `bootstrap/providers.php` and a preload
+/// script without converting them, and stops on a preload script that declares a class.
+#[test]
+fn a_site_reads_its_providers_and_preload() {
+    let provider = "<?php\n\ndeclare(strict_types=1);\n\nnamespace App\\Providers;\n\nuse Illuminate\\Support\\ServiceProvider;\n\nclass AppServiceProvider extends ServiceProvider\n{\n    public function register(): void {}\n\n    public function boot(): void {}\n}\n";
+    let files = |preload: &'static str| {
+        move |root: &Path| {
+            for (path, text) in [
+                ("app/Providers/AppServiceProvider.php", provider),
+                (
+                    "bootstrap/providers.php",
+                    "<?php\n\nreturn [\n    App\\Providers\\AppServiceProvider::class,\n];\n",
+                ),
+                ("preload.php", preload),
+            ] {
+                let file = root.join(path);
+                fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+                fs::write(file, text).expect("write");
+            }
+        }
+    };
+    let plain = "<?php\n\nfunction preloadFile(string $path): void\n{\n    opcache_compile_file($path);\n}\n";
+    let Some(dir) = site("providers", files(plain)) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+    let Some(dir) = site("preload-class", files("<?php\n\nfinal class Warm {}\n")) else {
+        return;
+    };
+    stops(
+        &dir,
+        "app/preload.php:1:1: this is outside the form of preload.php that the tool reads (P2R-766)\n",
+    );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-702: an API app stops on a config file of Laravel's own name, even in the form of
 /// literals; a site reads it by P2R-750.
 #[test]

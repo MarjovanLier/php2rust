@@ -823,6 +823,105 @@ pub fn site_config(
     ))
 }
 
+/// True for a service provider whose only members are `register(): void {}` and `boot():
+/// void {}` with empty bodies: Laravel runs it and nothing changes, so it is read, not
+/// converted (P2R-766).
+pub fn empty_provider(source: &[u8]) -> bool {
+    use mago_allocator::LocalArena;
+    use mago_span::HasSpan;
+    use mago_syntax::cst::*;
+    let file = File::ephemeral(Cow::Borrowed(b"provider.php"), Cow::Owned(source.to_vec()));
+    let arena = LocalArena::new();
+    let program = mago_syntax::parser::parse_file(&arena, &file);
+    if !program.errors.is_empty() {
+        return false;
+    }
+    let mut provider = false;
+    let mut imports_provider = false;
+    let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
+    let mut at = 0;
+    while at < statements.len() {
+        match statements[at] {
+            Statement::OpeningTag(_) | Statement::Declare(_) => {}
+            Statement::Namespace(namespace) => statements.extend(namespace.statements().iter()),
+            Statement::Use(using) => {
+                let text =
+                    &source[using.span().start.offset as usize..using.span().end.offset as usize];
+                imports_provider |= text == b"use Illuminate\\Support\\ServiceProvider;";
+            }
+            Statement::Class(class) => {
+                let parent = class
+                    .extends
+                    .as_ref()
+                    .and_then(|extends| extends.types.iter().next());
+                let parent_ok = matches!(parent, Some(Identifier::Local(name)) if name.value == b"ServiceProvider")
+                    || matches!(parent, Some(Identifier::FullyQualified(name)) if name.value == b"\\Illuminate\\Support\\ServiceProvider");
+                let members_ok = class.members.iter().all(|member| match member {
+                    ClassLikeMember::Method(method) => {
+                        matches!(method.name.value, b"register" | b"boot")
+                            && method.parameter_list.parameters.is_empty()
+                            && matches!(method.return_type_hint.as_ref().map(|hint| &hint.hint), Some(Hint::Void(_)))
+                            && matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty())
+                    }
+                    _ => false,
+                });
+                if provider || !parent_ok || !members_ok || class.implements.is_some() {
+                    return false;
+                }
+                provider = true;
+            }
+            _ => return false,
+        }
+        at += 1;
+    }
+    provider && imports_provider
+}
+
+/// True for `bootstrap/providers.php` in Laravel's form, `return [<Class>::class, ..];`:
+/// each provider converts as a class of the app, or is read when it is empty (P2R-766).
+pub fn providers_list(source: &[u8]) -> bool {
+    use mago_allocator::LocalArena;
+    use mago_syntax::cst::*;
+    let file = File::ephemeral(Cow::Borrowed(b"providers.php"), Cow::Owned(source.to_vec()));
+    let arena = LocalArena::new();
+    let program = mago_syntax::parser::parse_file(&arena, &file);
+    program.errors.is_empty()
+        && program.statements.iter().all(|statement| match statement {
+            Statement::OpeningTag(_) | Statement::Declare(_) => true,
+            Statement::Return(Return {
+                value: Some(Expression::Array(array)),
+                ..
+            }) => array.elements.iter().all(|element| {
+                matches!(element, ArrayElement::Value(value)
+                    if matches!(value.value, Expression::Access(Access::ClassConstant(access))
+                        if matches!(&access.constant, ClassLikeConstantSelector::Identifier(name)
+                            if name.value.eq_ignore_ascii_case(b"class"))))
+            }),
+            _ => false,
+        })
+}
+
+/// True for a preload script that declares no class, interface, trait or enum: opcache
+/// compiles files ahead and nothing it declares reaches the app (P2R-766).
+pub fn plain_preload(source: &[u8]) -> bool {
+    use mago_allocator::LocalArena;
+    use mago_syntax::cst::*;
+    let file = File::ephemeral(Cow::Borrowed(b"preload.php"), Cow::Owned(source.to_vec()));
+    let arena = LocalArena::new();
+    let program = mago_syntax::parser::parse_file(&arena, &file);
+    program.errors.is_empty()
+        && program.statements.iter().all(|statement| {
+            !matches!(
+                statement,
+                Statement::Class(_)
+                    | Statement::Interface(_)
+                    | Statement::Trait(_)
+                    | Statement::Enum(_)
+                    | Statement::Namespace(_)
+            )
+        })
+}
+
 /// `response('', 410)`, the answer of a closure route of P2R-721.
 fn gone(cursor: &mut Cursor<'_>) -> Result<(), usize> {
     cursor.expect_all("response ( '' , 410")?;

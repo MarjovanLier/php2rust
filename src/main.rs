@@ -269,6 +269,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
     // The route files of a site app, which an API app does not read (P2R-720).
     let mut site_paths = Vec::new();
     let mut views = Vec::new();
+    let mut provided = Vec::new();
     for path in relative {
         let parts: Vec<String> = path
             .components()
@@ -286,6 +287,8 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             ["resources", "views", .., last] if last.ends_with(".blade.php") => {
                 views.push(path);
             }
+            // A site reads its providers list and a preload script (P2R-766).
+            ["bootstrap", "providers.php"] | ["preload.php"] => provided.push(path),
             ["app", ..] => converted.push(path),
             _ => stray.push(path),
         }
@@ -319,6 +322,26 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
             Ok(files) => files,
             Err(reason) => return invalid(reason),
         };
+        // The providers list and a preload script are read in their forms (P2R-766).
+        for path in &provided {
+            let source = fs::read(input.join(path)).unwrap_or_default();
+            let name = path.to_string_lossy().replace('\\', "/");
+            let in_form = if name == "preload.php" {
+                convert::app::plain_preload(&source)
+            } else {
+                convert::app::providers_list(&source)
+            };
+            if !in_form {
+                let at = if shown.ends_with('/') {
+                    format!("{shown}{name}")
+                } else {
+                    format!("{shown}/{name}")
+                };
+                read.problems.push_str(&format!(
+                    "{at}:1:1: this is outside the form of {name} that the tool reads (P2R-766)\n"
+                ));
+            }
+        }
         let app = SiteApp {
             shown: &shown,
             input,
@@ -339,6 +362,7 @@ fn convert_app(cli: &Cli, targets: &[mago_php_version::PHPVersion]) -> ExitCode 
     let mut problems = read.problems.clone();
     stray.extend(site_paths);
     stray.extend(views);
+    stray.extend(provided);
     stray.sort_by(|a, b| {
         a.as_os_str()
             .as_encoded_bytes()
@@ -905,6 +929,8 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         Ok(inputs) => inputs,
         Err(reason) => return invalid(reason),
     };
+    // An empty service provider changes nothing, so it is read, not converted (P2R-766).
+    inputs.retain(|input| !convert::app::empty_provider(&input.source));
     let types = component_types(
         (app.input, app.views, app.read),
         (app.targets, &app.included, &app.migrations),

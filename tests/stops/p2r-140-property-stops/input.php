@@ -18,7 +18,7 @@ final class Bad
 }
 
 abstract class Shape
-{
+{   public const SIDES = 4;
 }
 
 final class Defaults

@@ -636,6 +636,22 @@ impl Converter<'_> {
         self.classes.iter().position(|c| c.key == key)
     }
 
+    /// True for an abstract class of the input with no members, parent, interfaces or
+    /// traits, such as Laravel's base `Controller`: a class may extend it as if it had no
+    /// parent (P2R-766).
+    pub(super) fn empty_abstract(&self, key: &[u8]) -> bool {
+        self.classes.iter().any(|class| class.key == key)
+            && self.codebase.get_class_like(key).is_some_and(|class| {
+                class.flags.is_abstract()
+                    && class.methods.is_empty()
+                    && class.properties.is_empty()
+                    && class.constants.is_empty()
+                    && class.direct_parent_class.is_none()
+                    && class.direct_parent_interfaces.is_empty()
+                    && class.used_traits.is_empty()
+            })
+    }
+
     pub(super) fn class_named(&self, rust_name: &str) -> Option<usize> {
         self.classes.iter().position(|c| c.rust_name == rust_name)
     }
@@ -768,11 +784,14 @@ impl Converter<'_> {
             self.refuse(attributes, "attributes are not supported (P2R-07)");
         }
         let readonly = is_readonly(declaration);
-        if let Some(modifier) = declaration
-            .modifiers
-            .iter()
-            .find(|m| !matches!(m, Modifier::Readonly(_) | Modifier::Final(_)))
-        {
+        // An empty abstract class converts as an empty class, which nothing makes (P2R-766).
+        let empty = declaration.members.is_empty()
+            && declaration.extends.is_none()
+            && declaration.implements.is_none();
+        if let Some(modifier) = declaration.modifiers.iter().find(|m| {
+            !matches!(m, Modifier::Readonly(_) | Modifier::Final(_))
+                && !(empty && matches!(m, Modifier::Abstract(_)))
+        }) {
             self.refuse(
                 modifier,
                 "only readonly and final may stand on a class (P2R-130)",
@@ -780,8 +799,16 @@ impl Converter<'_> {
         } else if let Some(modifier) = doubled_modifier(&declaration.modifiers) {
             self.refuse(modifier, DOUBLED_MODIFIER);
         }
+        let empty_parent = declaration.extends.as_ref().is_some_and(|extends| {
+            extends.types.len() == 1
+                && extends
+                    .types
+                    .iter()
+                    .all(|parent| self.empty_abstract(&self.identifier_key(parent)))
+        });
         if let Some(extends) = &declaration.extends
             && !data
+            && !empty_parent
         {
             self.refuse(
                 extends,

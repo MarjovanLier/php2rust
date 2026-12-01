@@ -426,6 +426,19 @@ impl Converter<'_> {
             return None;
         }
         match types::declared_type(union, &self.type_names) {
+            // A class that is only a parent holds no value of its own (P2R-766).
+            Ok(RustType::Class(name))
+                if self
+                    .classes
+                    .iter()
+                    .any(|class| class.rust_name == name && self.empty_abstract(&class.key)) =>
+            {
+                self.refuse(
+                    node,
+                    "an empty abstract class converts only as the parent of a class (P2R-766)",
+                );
+                None
+            }
             Ok(ty) => Some(ty),
             Err(message) => {
                 self.refuse(node, message);

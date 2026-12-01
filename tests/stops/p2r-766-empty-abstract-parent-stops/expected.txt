@@ -1,0 +1,2 @@
+input.php:9:18: an empty abstract class converts only as the parent of a class (P2R-766)
+input.php:14:16: an empty abstract class converts only as the parent of a class (P2R-766)

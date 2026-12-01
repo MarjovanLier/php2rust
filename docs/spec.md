@@ -4284,7 +4284,15 @@ and its gain is typed attribute reads.
   `\Illuminate\Database\Eloquent\Factories\HasFactory` and
   `\Illuminate\Database\Eloquent\SoftDeletes`), and `public $timestamps
   = true;` or `false`, which decides whether `created_at` and
-  `updated_at` read as dates (P2R-402); these are left out. A method stops the conversion and still leaves the struct to the
+  `updated_at` read as dates (P2R-402); these are left out. A method
+  that keeps the struct and that no file of the input names, in any
+  letter case, after `->`, `?->` or `::` or as a whole string literal
+  (a callable or a relation's name), where a method `scope<Name>` is
+  also named by `<name>`, which Laravel's `__call` runs, is left out
+  too, because no
+  converted code can run it and Laravel calls no such method by name
+  (measured on the demo site on 1 Dec 2026: a page model with an unused
+  method answers as before on PHP 8.3 and 8.6). A method stops the conversion and still leaves the struct to the
   code that reads the model, with or without `#[\Override]` on it,
   because it does not change what an attribute read gives, unless it is
   an accessor or mutator (a name `get<Name>Attribute` or

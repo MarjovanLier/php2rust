@@ -173,7 +173,15 @@ impl Converter<'_> {
             self.refuse(attributes, "attributes are not supported (P2R-07)");
             return None;
         }
-        if !form.typed {
+        // A docblock that names one class stands in for the type: Mago checks every call
+        // against it at error level (P2R-23).
+        let documented = declared.is_some_and(|union| {
+            matches!(
+                types::declared_type(union, &self.type_names),
+                Ok(RustType::Class(_))
+            )
+        });
+        if !form.typed && !documented {
             self.refuse(&form, "a parameter needs a declared type (P2R-23)");
             return None;
         }

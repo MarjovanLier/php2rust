@@ -6875,6 +6875,22 @@ key of `config()` with the converted server's value, on PHP 8.3 to 8.6 on
   name of P2R-723, and `app()->isProduction()` (P2R-734) reads `app.env`.
   P2R-723's refusal of a set `SESSION_*` variable is replaced by this
   check, which reads them through the file.
+- **P2R-753** In a site's view, `config('<file>.<key>')` of one
+  single-quoted literal, where `<key>` may hold dots for nested arrays,
+  MUST read as a typed function of the namespace `BladeViews` (P2R-763)
+  that gives `?string`: the value as PHP's `(string)` writes it, or null
+  for null. Inside `{{ }}` and as a condition this gives what Laravel
+  gives (`e()` writes `true` as `1` and `false` and null as nothing; `''`,
+  `'0'`, `false` and null are false), measured on the demo site on PHP
+  8.3 and 8.6 on 1 Dec 2026 with a key unset, `a<b`, `0` and `true`. The
+  value is evaluated at start as P2R-751 evaluates a key: from the site's
+  own `config/<file>.php` when its top-level key is there, else from
+  Laravel's own `config/<file>.php`, and null when neither holds the key,
+  because Laravel merges its own config files with the site's by
+  top-level key. A key whose value is an array, a file outside the forms
+  of P2R-750, or any other call of `config()` in a view MUST stop with
+  `config() in a view converts only as config('<file>.<key>') of a
+  string, int, bool or null value (P2R-753)`.
 
 ## 76. A site's own Blade views (ADR 0018, decision 5)
 

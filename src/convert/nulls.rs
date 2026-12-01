@@ -347,6 +347,28 @@ impl Converter<'_> {
         if let Some(found) = self.date_checked(operand, negated) {
             return Some(found);
         }
+        // An object is always true in PHP, so `$v` of a class that may be null is
+        // `$v !== null` and `!$v` is `$v === null` (P2R-104).
+        let bare = match lists::unparenthesized(operand) {
+            Expression::Variable(Variable::Direct(variable)) if negated => Some(variable),
+            Expression::UnaryPrefix(unary)
+                if !negated && matches!(unary.operator, UnaryPrefixOperator::Not(_)) =>
+            {
+                match lists::unparenthesized(unary.operand) {
+                    Expression::Variable(Variable::Direct(variable)) => Some(variable),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(variable) = bare {
+            let outer = self.lookup(variable)?;
+            let RustType::Option(inner) = self.variables.ty(outer)? else {
+                return None;
+            };
+            return matches!(**inner, RustType::Class(_))
+                .then(|| (variable, outer, (**inner).clone()));
+        }
         let Expression::Binary(binary) = lists::unparenthesized(operand) else {
             return None;
         };
@@ -414,12 +436,12 @@ impl Converter<'_> {
                     )
                     // `?->` gives an owned `Option`, as a call does (P2R-234).
                     | Expression::Access(Access::NullSafeProperty(_))
+                    // A property of an object that is not null; `property` stops a read
+                    // on one that may be (P2R-105, P2R-106).
+                    | Expression::Access(Access::Property(_))
             )
         {
-            let message = if matches!(
-                left_node,
-                Expression::Access(Access::Property(_)) | Expression::Call(Call::Method(_))
-            ) {
+            let message = if matches!(left_node, Expression::Call(Call::Method(_))) {
                 "?? on a property read or a method call is not supported yet (P2R-134)"
             } else if shape {
                 "?? on an array shape element converts only when no list element is read on the way to it (P2R-203)"

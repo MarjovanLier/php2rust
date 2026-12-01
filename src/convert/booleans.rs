@@ -26,6 +26,15 @@ impl Converter<'_> {
                 vec![test],
             ));
         }
+        // An object is always true, so an object that may be null is true when it is set
+        // (P2R-104).
+        if matches!(&ty, RustType::Option(inner) if matches!(**inner, RustType::Class(_))) {
+            return Some(RExpr::MethodCall(
+                Box::new(expr),
+                "is_some".to_owned(),
+                Vec::new(),
+            ));
+        }
         if matches!(ty, RustType::Option(_)) {
             self.refuse(
                 expression,

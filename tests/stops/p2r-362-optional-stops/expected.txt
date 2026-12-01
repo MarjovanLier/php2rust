@@ -1,5 +1,5 @@
 input.php:26:12: a value that may be Spatie's Optional converts only in instanceof Optional until a later slice (P2R-362)
-input.php:31:12: ?? on a property read or a method call is not supported yet (P2R-134)
+input.php:31:12: a value that may be Spatie's Optional converts only in instanceof Optional until a later slice (P2R-362)
 input.php:36:24: a value that may be Spatie's Optional converts only in instanceof Optional until a later slice (P2R-362)
 input.php:41:19: a value that may be Spatie's Optional converts only in instanceof Optional until a later slice (P2R-362)
 input.php:46:10: a value that may be Spatie's Optional converts only in instanceof Optional until a later slice (P2R-362)

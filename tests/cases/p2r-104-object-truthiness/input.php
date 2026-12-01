@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+// An object is always true in PHP, so `$v` of a class that may be null narrows as
+// `$v !== null` does, and `!$v` as `$v === null` (P2R-104). A property of an object
+// that is not null takes ?? (P2R-105).
+final class Note
+{
+    public function __construct(
+        public readonly ?string $text,
+        public readonly string $title,
+    ) {
+    }
+}
+
+function show(?Note $note): string
+{
+    if ($note) {
+        return $note->title . ':' . ($note->text ?? 'empty');
+    }
+
+    return 'none';
+}
+
+function first(?Note $note): string
+{
+    if (!$note) {
+        return 'missing';
+    }
+
+    return $note->text ?? 'blank';
+}
+
+echo show(new Note('a', 'x')), ' ', show(new Note(null, 'y')), ' ', show(null), "\n";
+echo first(null), ' ', first(new Note('b', 'z')), ' ', first(new Note(null, 'z')), "\n";

@@ -357,7 +357,7 @@ fn a_cached_group_without_the_package_stops() {
     };
     stops(
         &dir,
-        "app/routes/web.php: a route group behind CacheResponse needs spatie/laravel-responsecache in vendor/, which the site does not hold (P2R-772)\n",
+        "app/routes/web.php:1:1: a route group behind CacheResponse needs spatie/laravel-responsecache in vendor/, which the site does not hold (P2R-772)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }

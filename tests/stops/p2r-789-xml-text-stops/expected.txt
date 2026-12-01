@@ -1,0 +1,4 @@
+input.php:8:12: htmlspecialchars converts only with ENT_XML1 and the encoding UTF-8 (P2R-789)
+input.php:13:12: htmlspecialchars converts only with ENT_XML1 and the encoding UTF-8 (P2R-789)
+input.php:18:12: htmlspecialchars converts only with ENT_XML1 and the encoding UTF-8 (P2R-789)
+input.php:23:12: htmlspecialchars converts only with ENT_XML1 and the encoding UTF-8 (P2R-789)

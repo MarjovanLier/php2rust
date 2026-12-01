@@ -225,6 +225,17 @@ impl Converter<'_> {
             other if changes_variable(other) => self.change_as_value(other),
             Expression::Literal(Literal::True(_)) => Some((RExpr::Bool(true), RustType::Bool)),
             Expression::Literal(Literal::False(_)) => Some((RExpr::Bool(false), RustType::Bool)),
+            // Its value on the Unix systems the output runs on (P2R-790).
+            Expression::ConstantAccess(access)
+                if access
+                    .name
+                    .value()
+                    .strip_prefix(b"\\")
+                    .unwrap_or(access.name.value())
+                    == b"PHP_EOL" =>
+            {
+                Some((RExpr::Str("\n".to_owned()), RustType::String))
+            }
             Expression::UnaryPrefix(unary)
                 if matches!(unary.operator, UnaryPrefixOperator::Not(_)) =>
             {

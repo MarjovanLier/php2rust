@@ -274,7 +274,8 @@ impl Converter<'_> {
     /// The name of the section 19 built-in function a call runs, when it runs one, or
     /// `strrev` (P2R-800).
     pub(super) fn string_function_name(&self, call: &FunctionCall<'_>) -> Option<&'static str> {
-        const NAMES: [&str; 14] = [
+        const NAMES: [&str; 15] = [
+            "htmlspecialchars",
             "trim",
             "ltrim",
             "rtrim",
@@ -325,8 +326,58 @@ impl Converter<'_> {
             "str_replace" => self.str_replace(call, node),
             "implode" => self.implode(call, node),
             "explode" => self.explode(call, node),
+            "htmlspecialchars" => self.xml_escaped(call, node),
             _ => self.sprintf(call, node),
         }
+    }
+
+    /// `htmlspecialchars($text, ENT_XML1)` with the encoding `UTF-8` or none: `&`, `<` and
+    /// `>` as entities, `&` first (P2R-789).
+    fn xml_escaped(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        const FORM: &str =
+            "htmlspecialchars converts only with ENT_XML1 and the encoding UTF-8 (P2R-789)";
+        let flag = |argument: &Argument<'_>| {
+            matches!(argument, Argument::Positional(positional)
+                if positional.ellipsis.is_none()
+                    && matches!(positional.value, Expression::ConstantAccess(access)
+                        if access.name.value().strip_prefix(b"\\").unwrap_or(access.name.value()) == b"ENT_XML1"))
+        };
+        let utf8 = |value: &Expression<'_>| matches!(value, Expression::Literal(Literal::String(text)) if text.value == Some(b"UTF-8".as_slice()));
+        let encoding = |argument: &Argument<'_>| match argument {
+            Argument::Positional(positional) => {
+                positional.ellipsis.is_none() && utf8(positional.value)
+            }
+            Argument::Named(named) => named.name.value == b"encoding" && utf8(named.value),
+        };
+        let text = match call.argument_list.arguments.as_slice() {
+            [Argument::Positional(text), flags] if text.ellipsis.is_none() && flag(flags) => {
+                text.value
+            }
+            [Argument::Positional(text), flags, third]
+                if text.ellipsis.is_none() && flag(flags) && encoding(third) =>
+            {
+                text.value
+            }
+            _ => {
+                self.refuse_expression(node, FORM);
+                return None;
+            }
+        };
+        let text = self.typed_argument(text, &RustType::String, FORM)?;
+        let replaced = [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;")]
+            .into_iter()
+            .fold(text, |text, (from, to)| {
+                RExpr::MethodCall(
+                    Box::new(text),
+                    "replace".to_owned(),
+                    vec![RExpr::Str(from.to_owned()), RExpr::Str(to.to_owned())],
+                )
+            });
+        Some((replaced, RustType::String))
     }
 
     /// A built-in function of one `string` argument that converts to a helper call, of

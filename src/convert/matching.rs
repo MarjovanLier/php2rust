@@ -485,6 +485,17 @@ impl Converter<'_> {
                 Some((expr @ RExpr::Format(..), RustType::String)) => {
                     Some((expr, RustType::String))
                 }
+                // A call gives its string owned or lent; `String::from` takes either and
+                // makes the `?:` owned (P2R-746).
+                Some((expr, RustType::String))
+                    if matches!(unparenthesized(arm), Expression::Call(_))
+                        && !self.outlives_arm(&expr) =>
+                {
+                    Some((
+                        RExpr::Call("String::from".to_owned(), vec![expr]),
+                        RustType::String,
+                    ))
+                }
                 Some((expr, RustType::String)) => self
                     .lent_arm(arm, expr)
                     .map(|expr| (expr, RustType::String)),
@@ -512,7 +523,10 @@ impl Converter<'_> {
             );
             return None;
         }
-        let owned = |expr: &RExpr| matches!(expr, RExpr::Format(..));
+        let owned = |expr: &RExpr| {
+            matches!(expr, RExpr::Format(..))
+                || matches!(expr, RExpr::Call(name, _) if name == "String::from")
+        };
         let (then_expr, else_expr) = match (owned(&then_expr), owned(&else_expr)) {
             (true, false) => (then_expr, RExpr::Method(Box::new(else_expr), "to_owned")),
             (false, true) => (RExpr::Method(Box::new(then_expr), "to_owned"), else_expr),

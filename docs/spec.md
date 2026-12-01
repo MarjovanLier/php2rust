@@ -1954,7 +1954,7 @@ converts those forms.
   arm or a condition that is itself a `?:`, with or without parentheses,
   because Mago reads an unparenthesized nested `?:` from the left where PHP
   rejects it; an arm that assigns, `++` or `--`; a string arm of any other
-  form, such as a call, `??` on a call, or a property read,
+  form than a call (P2R-746), such as `??` on a call, or a property read,
   list element or shape element on a call or `new`, because Rust drops that
   string at the
   end of the arm; an `if` of lists, or of strings or lists that may be null
@@ -6803,7 +6803,10 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
 - **P2R-746** In a `?:` of strings (P2R-180), an arm that joins strings
   (`.` or an interpolated string) MUST convert to an owned `String`, and
   then the other arm, lent as P2R-180 lends it, is copied with
-  `.to_owned()`; the `if` is an owned `String`, not a `&str`.
+  `.to_owned()`; the `if` is an owned `String`, not a `&str`. An arm that
+  is a call of a function, a method or a static method MUST convert the
+  same way, as `String::from(<call>)`, which takes the call's string
+  whether the call gives it owned or lent.
 
 ## 75. Laravel's own config files in a site (ADR 0018, decision 11)
 

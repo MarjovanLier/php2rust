@@ -4966,6 +4966,31 @@ leaves out `casts()`, while every use of the relation keeps stopping.
   function's, so `return self::query()->where('<c>', $<p>)->first();`
   converts by P2R-413 and any other form stops by its own rule. Every
   other method keeps P2R-401's rule.
+- **P2R-474** A method of a model (P2R-401) that P2R-401 lets keep the
+  struct is a local scope and MUST be left out of the output when its
+  name is `scope` followed by at least one character, its only modifier
+  is `public`, it has no attribute and does not return by reference, it
+  has one parameter without a default, `&`, `...`, a modifier or an
+  attribute whose type and the method's return type both resolve to
+  `\Illuminate\Database\Eloquent\Builder`, and its body is one statement
+  `return $<parameter>-><link>(..)-><link>(..);` of one or more links,
+  each `where('<column>', <value>)`, `where('<column>', '<operator>',
+  <value>)`, `whereNull('<column>')` or `whereNotNull('<column>')`,
+  written in that letter case, with positional arguments that are not
+  unpacked, where `<column>` is a string literal, `<operator>` one of
+  `=`, `<`, `>`, `<=`, `>=`, `!=` and `<>`, and `<value>` a string or
+  integer literal, `true`, `false` or `now()`. Laravel's `Builder`
+  reaches a scope through `__call`, which Mago types as `mixed`, and it
+  groups the wheres a scope adds, which equals the links in place only
+  because each link joins with `and`. So in a controller method that
+  P2R-781 lowers, a call `-><name>()` without arguments on a chain that
+  starts with `<M>::query()`, where `<M>` resolves through the `use`
+  statements to a model with the scope `scope<Name>` (`<Name>` equal to
+  `<name>` in any letter case, as PHP finds a method), MUST be replaced by
+  the scope's links in the lowered text, so Mago types the chain and the
+  links convert by their own rules. A scope that holds `now()` is not
+  inlined when a file of the input declares a function `now`, so its
+  call stays Mago's finding. Every other method keeps P2R-401's rule.
 - **P2R-471** A call of a relation method (`$m->journalLines()`), a read
   of a relation as a property (`$m->journalLines`, which has no field of
   the struct, P2R-134) and every other use of the relation MUST still
@@ -5100,7 +5125,10 @@ input: a comparison chained to another of its level, and a float such as
   the analyser neither obeys it nor reports it unmet (checked on Mago
   1.61 with `lint:prefer-first-class-callable` on 1 Dec 2026). Such a
   comment in an included file is not read
-  (P2R-340). Mago 1.61's analyser obeys no other suppression from the
+  (P2R-340). Inside a controller method that P2R-781 lowers, such a
+  comment is blanked in the lowered text instead, with spaces of the
+  same length: without it Mago reports what it would hide, which then
+  stops by P2R-11, so blanking hides nothing. Mago 1.61's analyser obeys no other suppression from the
   input: `@ignore-nullable-return`, `@ignore-falsable-return` and an
   inline `@var` change the types it infers, and the tool tracks null and
   false itself (P2R-106).

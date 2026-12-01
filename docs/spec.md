@@ -705,6 +705,9 @@ requirement IDs.
   - `json_encode()` of P2R-890 with a string that is not valid UTF-8 in
     PHP: PHP gives `false`, which prints nothing; the Rust string holds
     U+FFFD there and encodes.
+  - A model's date of P2R-405 stored as text other than `Y-m-d H:i:s` or
+    `Y-m-d`: Laravel reads a number as a Unix time and other text with
+    `Carbon::parse`, the Rust panics and the site answers 500.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -3507,8 +3510,10 @@ read takes the current date or time.
   of the year by 100 in two digits (`-1` for the year -1, as PHP gives),
   the byte after `\` as it is, a NUL byte for a `\` that ends the format,
   as PHP writes the end of its format string, and every other byte that
-  is not an ASCII letter as it is (`*` and `+` too), and the 12-hour
-  letters of P2R-592. It panics at another
+  is not an ASCII letter as it is (`*` and `+` too), the 12-hour
+  letters of P2R-592, `F` as the month's English name and `P` as
+  `+00:00`, the offset of UTC, the time zone of every date that
+  P2R-330 reads (P2R-405). It panics at another
   ASCII letter (P2R-60); where the
   format is a string literal or a constant as in P2R-260, such a letter
   stops the conversion instead. `format()` on `Option<PhpDateTime>`
@@ -4345,6 +4350,29 @@ and its gain is typed attribute reads.
   model or static call of a model class (`$m->save()`, `M::create(..)`,
   `M::query()`), by P2R-135 and P2R-153, other than the forms of sections
   42, 43 and 45.
+- **P2R-405** A column that Laravel reads as a date, a `'datetime'` cast
+  or `created_at` and `updated_at` of a model that keeps timestamps, MUST
+  be a field of the struct when the model's own `@property` tag types it
+  as `Illuminate\Support\Carbon` or `Carbon\Carbon`, with or without
+  `null`; otherwise it is left out, as before. The field holds the text
+  the database stores (`String`, or `Option<String>` for a nullable
+  column), and P2R-403 keeps the model's own tag, so Mago types each read
+  as `Carbon`. A read of the field MUST give a `PhpDateTime` (P2R-330),
+  parsed as Laravel's `asDateTime` parses the stored text: `Y-m-d H:i:s`,
+  or `Y-m-d` at the start of the day for text that matches
+  `^\d{4}-\d{1,2}-\d{1,2}$`; any other text panics, where Laravel reads a
+  Unix time or calls `Carbon::parse` (P2R-60). A read that may be null gives
+  `Option<PhpDateTime>`, and `?->` on it converts. On a date these
+  methods convert: `format()` with the letters of P2R-332 (`P` is
+  Laravel's offset too, because a site serves `app.timezone` `UTC` only,
+  P2R-752), and
+  `toIso8601String()` and `toW3cString()`, which both write
+  `Y-m-d\TH:i:sP`. A method call with `->` on a read that the tag types
+  without `null` panics when the stored value is null, where PHP throws
+  and Laravel answers 500. These stop: another method of a date; `save()`
+  of a model whose struct keeps `updated_at`, where Laravel writes the
+  time of the save; and `create` of a model whose struct keeps a date,
+  where Laravel stores the date in its own format.
 
 ## 42. Creating and finding models (milestone 2, slice 32)
 

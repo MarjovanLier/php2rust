@@ -772,6 +772,9 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   fallback page with the view's status, the converted site its 500.
 - `json_encode()` of a string that is not valid UTF-8 in PHP: PHP gives `false`, the
   Rust encodes the string with U+FFFD in place of each byte that does not decode.
+- A model's date stored as text other than `Y-m-d H:i:s` or `Y-m-d`: Laravel reads a
+  number as a Unix time and other text with `Carbon::parse`, the Rust panics and the site
+  answers 500.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

@@ -441,6 +441,23 @@ impl Converter<'_> {
             .as_ref()
             .map_or((then, node.r#else), |&(_, bound, other)| (bound, other));
         let null_checked = checked.is_some();
+        // Where nothing else types the `?:`, a `null` arm beside an arm of type T makes it
+        // `?T`, read from Mago's type of that arm (P2R-747).
+        let is_null = |arm: &Expression<'_>| {
+            matches!(unparenthesized(arm), Expression::Literal(Literal::Null(_)))
+        };
+        let from_arm = match (expected, is_null(then), is_null(otherwise)) {
+            (None, true, false) => Some(otherwise),
+            (None, false, true) => Some(then),
+            _ => None,
+        };
+        let nullable = from_arm
+            .and_then(|arm| self.site_type(arm).ok())
+            .map(|ty| match ty {
+                RustType::Option(_) => ty,
+                ty => RustType::Option(Box::new(ty)),
+            });
+        let expected = expected.or(nullable.as_ref());
         // The arms convert even when the condition does not, so their problems are reported.
         let mut binding = None;
         let condition = match checked {
@@ -516,13 +533,35 @@ impl Converter<'_> {
             );
             return None;
         }
-        if !ty.is_copy() && ty != RustType::String && !ty.inner().is_struct() {
+        // A string that may be null is owned: an arm that reads a place copies it (P2R-747).
+        let nullable_string = ty == RustType::Option(Box::new(RustType::String));
+        if !ty.is_copy() && ty != RustType::String && !ty.inner().is_struct() && !nullable_string {
             self.refuse(
                 node,
-                "a ?: of lists, or of strings or lists that may be null, is not supported yet (P2R-180)",
+                "a ?: of lists, or of lists that may be null, is not supported yet (P2R-180)",
             );
             return None;
         }
+        let (then_expr, else_expr) = if nullable_string {
+            let copied = |expr: RExpr| match expr {
+                expr if variables::chain_root(&expr).is_some() => {
+                    RExpr::Method(Box::new(expr), "clone")
+                }
+                // A `string` arm, wrapped where `?string` is due (P2R-102), owned: a place
+                // copied, any other string, lent or owned, through `String::from`.
+                RExpr::Some(inner) if variables::chain_root(&inner).is_some() => {
+                    RExpr::Some(Box::new(RExpr::Method(inner, "clone")))
+                }
+                RExpr::Some(inner) => RExpr::Some(Box::new(RExpr::Call(
+                    "String::from".to_owned(),
+                    vec![*inner],
+                ))),
+                expr => expr,
+            };
+            (copied(then_expr), copied(else_expr))
+        } else {
+            (then_expr, else_expr)
+        };
         let owned = |expr: &RExpr| {
             matches!(expr, RExpr::Format(..))
                 || matches!(expr, RExpr::Call(name, _) if name == "String::from")

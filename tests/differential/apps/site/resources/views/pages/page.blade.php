@@ -1,6 +1,5 @@
 @php
     use App\Models\Page;
-    use Illuminate\Support\Str;
 @endphp
 <x-layouts.site title="Page">
     @if ($page instanceof Page)

@@ -198,6 +198,18 @@ pub fn mergeable(name: &str) -> &'static [&'static str] {
 }
 
 /// True when the config file's array holds the dotted `key`, at any value (P2R-753).
+/// True when the site keeps Laravel's default class aliases: its `config/app.php` is
+/// missing or sets no `aliases` key (P2R-784).
+pub fn default_aliases(input: &std::path::Path) -> bool {
+    std::fs::read(input.join("config/app.php")).map_or(true, |source| {
+        let file = File::ephemeral(
+            std::borrow::Cow::Borrowed(b"app.php"),
+            std::borrow::Cow::Owned(source),
+        );
+        !has_key(&file, "aliases")
+    })
+}
+
 pub fn has_key(file: &File, key: &str) -> bool {
     let arena = LocalArena::new();
     let program = parse_file(&arena, file);

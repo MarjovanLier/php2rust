@@ -749,6 +749,7 @@ fn lower_views(
     types: &PropTypes,
     data: &[(String, Vec<String>)],
 ) -> (Vec<convert::Input>, String) {
+    let default_aliases = convert::laravel_config::default_aliases(input);
     let mut sources = Vec::new();
     for path in views {
         let name = path.to_string_lossy().replace('\\', "/");
@@ -853,7 +854,18 @@ fn lower_views(
                     header.push_str(statement);
                     header.push('\n');
                 }
-                if !done.uses.is_empty() {
+                // Laravel's default class alias `Str`, for a view that imports no `Str`
+                // (P2R-784).
+                let imports_str = done.uses.iter().any(|(statement, _)| {
+                    let name = statement.trim_end_matches(';');
+                    let last = name.rsplit([' ', '\\']).next().unwrap_or_default();
+                    last.eq_ignore_ascii_case("str")
+                });
+                let aliased = source.contains("Str::") && !imports_str && default_aliases;
+                if aliased {
+                    header.push_str("use Illuminate\\Support\\Str;\n");
+                }
+                if !done.uses.is_empty() || aliased {
                     header.push('\n');
                 }
                 map.extend(

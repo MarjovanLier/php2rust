@@ -1184,7 +1184,14 @@ fn http(fixture: &Fixture) -> Result<(), String> {
         let _held = ONE_BUILD
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let target = root().join("target/differential-apps");
+        // One target directory per app: a crate that cargo finds fresh is not built again,
+        // so its `debug/app` would still be the last app's binary in a shared directory.
+        let app_name = fixture
+            .subject
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let target = root().join("target/differential-apps").join(app_name);
         let build = Command::new("cargo")
             .args(["build", "--quiet", "--bin", "app", "--manifest-path"])
             .arg(crate_dir.join("Cargo.toml"))

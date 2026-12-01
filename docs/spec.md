@@ -5001,7 +5001,12 @@ leaves out `casts()`, while every use of the relation keeps stopping.
   the scope's links in the lowered text, so Mago types the chain and the
   links convert by their own rules. A scope that holds `now()` is not
   inlined when a file of the input declares a function `now`, so its
-  call stays Mago's finding. Every other method keeps P2R-401's rule.
+  call stays Mago's finding. PHP calls a method that Eloquent's `Builder`
+  or one of its traits declares itself and never reaches `__call`, so a
+  scope of such a name is never inlined; the names are read from the
+  site's `vendor/laravel/framework` (measured on PHP 8.3 and 8.6 on 1 Dec
+  2026: with `scopeLatest` on the model, `->latest()` still ordered by
+  `created_at`). Every other method keeps P2R-401's rule.
 - **P2R-471** A call of a relation method (`$m->journalLines()`), a read
   of a relation as a property (`$m->journalLines`, which has no field of
   the struct, P2R-134) and every other use of the relation MUST still

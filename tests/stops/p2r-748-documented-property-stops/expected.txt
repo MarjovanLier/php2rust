@@ -1,0 +1,2 @@
+input.php:21:29: a value that may be null cannot be joined into a string (P2R-106)
+input.php:26:28: a value that may be null cannot be joined into a string (P2R-106)

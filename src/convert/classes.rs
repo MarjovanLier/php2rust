@@ -2713,9 +2713,22 @@ impl Converter<'_> {
     }
 
     /// True when the object of `access` is of a class with no property that can change, a
-    /// readonly class (P2R-141, P2R-748).
+    /// readonly class, and Mago's declared type of the property, its docblock included, may
+    /// be null, so a read without null comes from a check (P2R-141, P2R-748).
     fn unchanging_object(&self, access: &PropertyAccess<'_>) -> bool {
-        let unchanging = |index: usize| !self.classes[index].writable;
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return false;
+        };
+        let unchanging = |index: usize| {
+            let mut property = b"$".to_vec();
+            property.extend_from_slice(name.value);
+            !self.classes[index].writable
+                && self
+                    .codebase
+                    .get_property(&self.classes[index].key, &property)
+                    .and_then(|found| found.type_metadata.as_ref())
+                    .is_some_and(|declared| declared.type_union.has_nullish())
+        };
         // Mago types `$this` as the class and `static`, so its class is the current one; a
         // variable, also the binding of a null check, has the type the converter gave it.
         if let Expression::Variable(Variable::Direct(variable)) =

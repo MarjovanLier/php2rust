@@ -366,7 +366,7 @@ fn controller_site(test: &str, web: &'static str, class: &'static str) -> Option
             ("app/Http/Controllers/PageController.php", controller),
             (
                 "resources/views/pages/page.blade.php",
-                "<p>{{ $title }}</p>\n<p>{{ $extra ?? 'none' }}</p>\n<p>{{ $extra }}</p>\n"
+                "<p>{{ $title }}</p>\n<p>{{ $extra ?? 'none' }}</p>\n<p>{{ isset($extra) ? $extra : 'none' }}</p>\n<p>{{ isset($extra) ? 'a' : $extra }}</p>\n<p>{{ $extra }}</p>\n"
                     .to_owned(),
             ),
         ] {
@@ -589,10 +589,11 @@ fn two_calls_of_a_view_with_other_keys_stop() {
     let Some(dir) = controller_site("controller-keys", web, class) else {
         return;
     };
-    // The read under `??` takes null as unset; the plain read on line 3 does not.
+    // The reads under `??` and in the true branch of `isset(..) ?` take null as unset; the
+    // read in the false branch on line 4 does not.
     stops_first(
         &dir,
-        "app/resources/views/pages/page.blade.php:3:7: the view pages.page reads $extra, which a call leaves unset, outside isset($extra) (P2R-782)\n",
+        "app/resources/views/pages/page.blade.php:4:29: the view pages.page reads $extra, which a call leaves unset, outside isset($extra) (P2R-782)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }

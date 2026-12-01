@@ -1227,7 +1227,17 @@ fn unguarded_read(source: &str, key: &str) -> Option<usize> {
                 .trim_start_matches([' ', '\t'])
                 .starts_with("??");
             let in_block = guarded.iter().any(|&(start, end)| start < at && at < end);
-            !in_isset && !coalesced && !in_block
+            // The true branch of `isset($key) ? .. : ..`, which PHP runs only where the key
+            // is set: no `:` but `::` lies between the `?` and the read.
+            let line = &source[source[..at].rfind('\n').map_or(0, |n| n + 1)..at];
+            let in_true_branch = line
+                .rfind(&format!("isset({variable})"))
+                .map(|test| &line[test + "isset()".len() + variable.len()..])
+                .and_then(|rest| rest.trim_start().strip_prefix('?'))
+                .is_some_and(|branch| {
+                    !branch.starts_with([':', '?']) && !branch.replace("::", "").contains(':')
+                });
+            !in_isset && !coalesced && !in_block && !in_true_branch
         })
 }
 

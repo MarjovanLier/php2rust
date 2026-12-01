@@ -21,6 +21,7 @@ const VIEW: &str =
 const VITE: &str = "@vite converts only with a string literal or a list of them (P2R-765)";
 const URL: &str =
     "url() converts only as url('<path>') of a literal path or url()->current() (P2R-767)";
+const ASSET: &str = "asset() converts only as asset('<path>') of a literal path (P2R-768)";
 const BARE: &str = "a middleware answers only with response('', <status>) or new RedirectResponse(<url>, <status>) (P2R-742)";
 const ANSWER: &str = "an answer of a site's middleware converts only in headers->set('<name>', <string>) and headers->remove('<name>') (P2R-734)";
 
@@ -298,8 +299,10 @@ impl Converter<'_> {
         };
         let current = matches!(&call.method, ClassLikeMemberSelector::Identifier(method)
             if method.value.eq_ignore_ascii_case(b"current"));
+        let key = self.identifier_key(name);
+        let in_view = key == b"bladeviews\\url";
         if !self.site
-            || self.identifier_key(name) != b"bladeviews\\url"
+            || !(in_view || self.names_built_in(name, b"url"))
             || !inner.argument_list.arguments.is_empty()
             || !call.argument_list.arguments.is_empty()
         {
@@ -309,8 +312,13 @@ impl Converter<'_> {
             self.refuse_expression(node, URL);
             return Some(None);
         }
-        self.read_named(b"request", node.span());
-        let text = "crate::php2rust::web::current_url(request)".to_owned();
+        // Outside a view, the request the server answers (P2R-767).
+        let text = if in_view {
+            self.read_named(b"request", node.span());
+            "crate::php2rust::web::current_url(request)".to_owned()
+        } else {
+            "crate::php2rust::web::current_url_now()".to_owned()
+        };
         Some(Some((RExpr::Raw(text), Some(RustType::String))))
     }
 
@@ -335,6 +343,11 @@ impl Converter<'_> {
             b"bladeviews\\error_first" => "error_first",
             b"bladeviews\\vite" => "vite",
             b"bladeviews\\url" => "url",
+            b"bladeviews\\asset" => "asset",
+            // Outside a view, Laravel's global helper, with the request the server answers
+            // (P2R-767, P2R-768).
+            _ if self.site && self.calls_built_in(call, b"url") => "url_now",
+            _ if self.site && self.calls_built_in(call, b"asset") => "asset_now",
             _ => return None,
         };
         if !self.site || self.functions.contains_key(&key) {
@@ -351,8 +364,9 @@ impl Converter<'_> {
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
         // `url('<path>')` of a path, not a URL of its own, which Laravel returns as it is
-        // (P2R-767).
-        if helper == "url" {
+        // (P2R-767), and `asset('<path>')` (P2R-768); in a view with the view's request,
+        // elsewhere with the request the server answers.
+        if matches!(helper, "url" | "asset" | "url_now" | "asset_now") {
             let path = match positional(&call.argument_list).unwrap_or_default()[..] {
                 [argument] => match unparenthesized(argument) {
                     Expression::Literal(Literal::String(text)) => {
@@ -362,17 +376,22 @@ impl Converter<'_> {
                 },
                 _ => None,
             };
+            let asset = helper.starts_with("asset");
             let Some(path) = path.filter(|path| {
                 !path.contains(':') && !path.starts_with('#') && !path.starts_with("//")
             }) else {
-                self.refuse_expression(node, URL);
+                self.refuse_expression(node, if asset { ASSET } else { URL });
                 return Some(None);
             };
-            self.read_named(b"request", node.span());
-            let text = format!(
-                "crate::php2rust::web::url(request, {})",
-                printer::quote(path)
-            );
+            let text = if helper.ends_with("_now") {
+                format!("crate::php2rust::web::{helper}({})", printer::quote(path))
+            } else {
+                self.read_named(b"request", node.span());
+                format!(
+                    "crate::php2rust::web::{helper}(request, {})",
+                    printer::quote(path)
+                )
+            };
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
         let [argument] = positional(&call.argument_list).unwrap_or_default()[..] else {

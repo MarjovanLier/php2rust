@@ -22,7 +22,7 @@ final class PageController extends Controller
     public function noted(): View
     {
         $page = Page::findBySlug('opening-hours');
-        $note = 'Closed on public holidays.';
+        $note = 'Closed on public holidays, see ' . url('/hours') . ' and ' . asset('images/map.png') . '.';
 
         return view('pages.page', compact('page', 'note'));
     }

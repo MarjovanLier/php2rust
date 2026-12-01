@@ -423,6 +423,49 @@ pub fn url(request: &http::Request, path: &str) -> String {
     format!("{}{}{tail}", origin.scheme_and_host(), origin.prefix)
 }
 
+/// `asset('<path>')`: the request's root, `/` and the path trimmed of `/`, which keeps the
+/// `/` for an empty path; the server refuses a set `app.asset_url` at start (P2R-768).
+pub fn asset(request: &http::Request, path: &str) -> String {
+    let lookup = |key: &str| header_of(request, key);
+    let origin = Origin::of(&lookup, "", request.trusted);
+    format!(
+        "{}{}/{}",
+        origin.scheme_and_host(),
+        origin.prefix,
+        path.trim_matches('/')
+    )
+}
+
+thread_local! {
+    /// The request the server answers on this thread, which Laravel's container gives
+    /// `url()` and `asset()` outside a view (P2R-767, P2R-768).
+    static CURRENT: std::cell::RefCell<Option<http::Request>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The request the server answers on this thread; the pipeline sets it before any code of
+/// the site runs.
+fn current_request<T>(read: impl FnOnce(&http::Request) -> T) -> T {
+    CURRENT.with(|current| {
+        let current = current.borrow();
+        read(current.as_ref().expect("the pipeline sets the request first"))
+    })
+}
+
+/// `url('<path>')` outside a view (P2R-767).
+pub fn url_now(path: &str) -> String {
+    current_request(|request| url(request, path))
+}
+
+/// `asset('<path>')` outside a view (P2R-768).
+pub fn asset_now(path: &str) -> String {
+    current_request(|request| asset(request, path))
+}
+
+/// `url()->current()` outside a view (P2R-767).
+pub fn current_url_now() -> String {
+    current_request(current_url)
+}
+
 /// `url()->current()`: Laravel's `Request::url()`, the request's root and its path as sent,
 /// without the query and without trailing `/` (P2R-767).
 pub fn current_url(request: &http::Request) -> String {
@@ -893,6 +936,8 @@ pub fn handle(
     // on to the next request.
     // An entry that an earlier request left pending, after a panic, is no entry of this one.
     PENDING_CACHE.with(|pending| pending.borrow_mut().take());
+    // Before `TrustProxies`, a prepended middleware reads the request as sent (P2R-767).
+    CURRENT.with(|current| *current.borrow_mut() = Some(request.clone()));
     let pipeline = || {
         routes::prepended(&request, &|request: &http::Request| {
             let origin = Origin::of(&header, peer, routes::TRUSTED);
@@ -917,12 +962,14 @@ pub fn handle(
                 None => error(413, "The POST data is too large.", json),
                 // The appended middleware wrap the router, inside Laravel's CORS (P2R-731).
                 // From `TrustProxies` on, the request reads through the trusted proxies.
-                Some(body) => routes::appended(
-                    &request.clone().with_headers(headers, routes::TRUSTED),
-                    &|request: &http::Request| {
+                Some(body) => {
+                    let trusted = request.clone().with_headers(headers, routes::TRUSTED);
+                    // `url()` and `asset()` outside a view read it from here on (P2R-767).
+                    CURRENT.with(|current| *current.borrow_mut() = Some(trusted.clone()));
+                    routes::appended(&trusted, &|request: &http::Request| {
                         routed(request, method, target, headers, body, &origin, arrived, json)
-                    },
-                ),
+                    })
+                }
             };
             let answer = http::with_cors(answer, method, &shown);
             // The package stores the final answer in `terminate()`, after the appended

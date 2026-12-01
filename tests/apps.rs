@@ -380,7 +380,7 @@ fn controller_site(test: &str, web: &'static str, class: &'static str) -> Option
 /// P2R-767: `url()` converts only of a literal path or as `url()->current()`.
 #[test]
 fn a_url_outside_its_forms_stops() {
-    let view = "<p>{{ url('https://example.test') }}</p>\n<p>{{ url()->previous() }}</p>\n";
+    let view = "<p>{{ url('https://example.test') }}</p>\n<p>{{ url()->previous() }}</p>\n<p>{{ asset('//cdn.example.test/a.css') }}</p>\n";
     let Some(dir) = site("url-forms", |root| {
         // Laravel's own helpers type `url()`, so the demo site's whole vendor/ is read.
         let demo =
@@ -403,7 +403,7 @@ fn a_url_outside_its_forms_stops() {
     stops_first(
         &dir,
         &format!(
-            "app/resources/views/pages/links.blade.php:1:7: {message}\napp/resources/views/pages/links.blade.php:2:7: {message}\n"
+            "app/resources/views/pages/links.blade.php:1:7: {message}\napp/resources/views/pages/links.blade.php:2:7: {message}\napp/resources/views/pages/links.blade.php:3:7: asset() converts only as asset('<path>') of a literal path (P2R-768)\n"
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");

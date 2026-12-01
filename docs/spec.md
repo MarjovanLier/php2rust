@@ -6951,19 +6951,27 @@ cookies of the later request are written over the stored ones.
   query: the query string as `normalizeQueryString` writes it (P2R-723)
   and, when `ignored_query_parameters` names keys, the list that
   `parse_str` gives of it without those keys, so `a.b` and `a_b` share
-  one. The cache lives under `storage/framework/cache/php2rust-responsecache`
-  in the server's working directory, so it outlives a restart, as
-  Laravel's file store does.
+  one. The cache lives under
+  `storage/framework/cache/data/php2rust-responsecache` in the server's
+  working directory, inside Laravel's file store, so it outlives a restart,
+  and PHP's `ResponseCache::clear()` (from a model event of an admin that
+  PHP still serves) and `artisan cache:clear`, which empty
+  `storage/framework/cache/data` with its subdirectories, clear it too
+  (measured on PHP 8.4 and 8.6).
 - **P2R-772** A site with a route of P2R-770 MUST stop with
   `<routes/web.php>:1:1: a route group behind CacheResponse needs
   spatie/laravel-responsecache in vendor/, which the site does not hold
   (P2R-772)` when `vendor/spatie/laravel-responsecache/config/responsecache.php`
-  is missing. The server MUST read the package's copy by P2R-751, with
+  is missing, and with `<config/cache.php>:<line>:<column>: the response
+  cache converts only with Laravel's file store at
+  storage_path('framework/cache/data') (P2R-772)` at the value when the
+  site's `config/cache.php` gives `stores.file.path` another value. The
+  server MUST read the package's copy by P2R-751, with
   each top-level key of `config/responsecache.php` in place of the
   package's whole entry of that key, as Laravel's `mergeConfigFrom` does
   (so a site's `cache` without `lifetime_in_seconds` gives null). It MUST
   end at start with the line of P2R-752 unless `enabled` is true or false,
-  `cache.lifetime_in_seconds` is a positive integer,
+  `cache.store` is `file`, `cache.lifetime_in_seconds` is a positive integer,
   `minimum_requests.count` is at most 1 and `debug.enabled` is false. A
   `cache_profile` other than `CacheAllSuccessfulGetRequests`, a `hasher`
   other than `DefaultHasher`, a `serializer` other than `JsonSerializer`

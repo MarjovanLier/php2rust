@@ -136,6 +136,8 @@ struct Fixture {
     // (P2R-610).
     app: bool,
     masks: Vec<(Regex, String)>,
+    // A seeder class that `artisan db:seed` runs after the migration (P2R-611).
+    seed: Option<String>,
     cases: Vec<Map<String, Value>>,
 }
 
@@ -184,7 +186,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let app = tier == "e2e" && object.contains_key("app");
     let mut top = if app {
         // A site app's answers carry random cookies, which masks replace (P2R-611).
-        vec!["app", "php", "cases", "masks"]
+        vec!["app", "php", "cases", "masks", "seed"]
     } else {
         vec!["subject", "php", "laravel", "cases"]
     };
@@ -243,6 +245,11 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         Some(flag) => flag.as_bool().ok_or("laravel is not a boolean")?,
     };
     let masks = masks(object.get("masks"))?;
+    // The seeder of rows that no route writes (P2R-611).
+    let seed = match object.get("seed") {
+        None => None,
+        Some(seed) => Some(seed.as_str().ok_or("seed is not a string")?.to_owned()),
+    };
     let cases = cases(if app { "http" } else { tier }, object.get("cases"))?;
     Ok(Fixture {
         tier: tier.to_owned(),
@@ -253,6 +260,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         laravel,
         app,
         masks,
+        seed,
         cases,
     })
 }
@@ -1258,6 +1266,22 @@ fn migrated(fixture: &Fixture, work: &Path, side: &str) -> Result<PathBuf, Strin
             text(&migrate.stdout),
             text(&migrate.stderr)
         ));
+    }
+    if let Some(seed) = &fixture.seed {
+        let seeded = Command::new(php())
+            .args(php_flags())
+            .args(["artisan", "db:seed", "--force", "--class", seed])
+            .current_dir(&fixture.subject)
+            .envs(app_env(&database))
+            .output()
+            .map_err(|err| err.to_string())?;
+        if !seeded.status.success() {
+            return Err(format!(
+                "artisan db:seed fails (P2R-611):\n{}{}",
+                text(&seeded.stdout),
+                text(&seeded.stderr)
+            ));
+        }
     }
     Ok(database)
 }

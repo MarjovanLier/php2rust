@@ -6983,8 +6983,13 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   the request's root as `route()` writes it, `/` and the path trimmed of
   `/`, so `asset('')` keeps the `/` (measured on the demo site on PHP 8.3
   and 8.6 on 1 Dec 2026); a set `app.asset_url` ends the server at start
-  (P2R-752). Any other `asset()` MUST stop with `asset() converts only as
-  asset('<path>') of a literal path (P2R-768)`.
+  (P2R-752). Both `url('<path>')` and `asset('<path>')` MUST also convert
+  a string concatenation whose first operand is a string literal other
+  than `/` that starts with neither `#` nor `//` and holds a `/` before
+  any `:`: no scheme can come before that `/`, so Laravel reads the value
+  as a path (measured on PHP 8.3 and 8.6: `asset('images/' . $file)` and
+  `url('pages/' . $file . '/')`). Any other `asset()` MUST stop with
+  `asset() converts only as asset('<path>') of a literal path (P2R-768)`.
 
 ## 77. The files of a site that change no answer (ADR 0018, decision 11)
 

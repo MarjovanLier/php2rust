@@ -7349,6 +7349,16 @@ view's variables; a null model takes the view's `@else`.
   1 Dec 2026: `firstOrFail()` without a match answers 404 with the own
   404 view and `Set-Cookie` for `XSRF-TOKEN` and the session, and with
   JSON `No query results for model [App\Models\Page].`
+- **P2R-784** A site's own view that writes `Str::` and whose `@php`
+  blocks import no name `Str` MUST read `Str` as `Illuminate\Support\Str`
+  when the site's `config/app.php` is missing or sets no `aliases` key:
+  Laravel's compiled view runs in the global namespace, where its default
+  class alias `Str` (`Facade::defaultAliases()`, which Laravel's own
+  `config/app.php` gives) names that class. The lowered view's head
+  gains `use Illuminate\Support\Str;`. With an `aliases` key the name
+  keeps its plain meaning in the namespace `BladeViews`. Measured on the
+  demo site on PHP 8.3 and 8.6 on 1 Dec 2026: the page view writes
+  `Str::markdown(..)` without a `use` and answers 200.
 
 ## 80. JSON documents (ADR 0018, decision 14)
 

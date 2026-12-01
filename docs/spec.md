@@ -5071,7 +5071,13 @@ input: a comparison chained to another of its level, and a float such as
 - **P2R-501** A comment in the input whose text contains `@mago-expect`
   or `@mago-ignore` MUST stop the conversion with a message that says it
   would hide a Mago finding, because the tool cannot tell which hidden
-  finding PHP enforces. Such a comment in an included file is not read
+  finding PHP enforces. A comment in which each `@mago-expect` and
+  `@mago-ignore` is followed by whitespace and a word that starts with
+  `lint:` does not stop, because it names only rules of Mago's linter,
+  which the tool does not run and whose style checks PHP never enforces;
+  the analyser neither obeys it nor reports it unmet (checked on Mago
+  1.61 with `lint:prefer-first-class-callable` on 1 Dec 2026). Such a
+  comment in an included file is not read
   (P2R-340). Mago 1.61's analyser obeys no other suppression from the
   input: `@ignore-nullable-return`, `@ignore-falsable-return` and an
   inline `@var` change the types it infers, and the tool tracks null and

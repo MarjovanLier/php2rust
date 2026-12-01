@@ -7614,6 +7614,23 @@ list of entries, writes them as XML text and answers it with
   names a belongsToMany relation of P2R-786, in an app (P2R-795)`.
   Measured on the demo site's map on PHP 8.3 and 8.6 on 1 Dec 2026: the
   tags that a page has, in id order, without the deleted one.
+- **P2R-796** In a site's view, `__('<key>')` and `__('<key>', ['<name>'
+  => <int>, ..])`, with `<key>` a single-quoted literal, MUST convert to
+  the line Laravel's translator gives a site without a `lang` directory
+  (P2R-727): for a key `<group>.<item>` whose group is lower-case letters
+  and `_`, the string that Laravel's own
+  `src/Illuminate/Translation/lang/en/<group>.php` holds under the item,
+  and otherwise the key itself; then `makeReplacements` of each name, by
+  `strtr`, the longest match first, of `:<Name>` (the first letter upper
+  case), `:<NAME>` and `:<name>` with the value written as PHP writes an
+  int. The tool reads the lines when it converts, and a view gives
+  `__()` the type `string`, which Mago otherwise types as
+  `array|string|null`. Any other argument stops with `__() converts only
+  of a single-quoted literal key, with a literal array of int
+  replacements (P2R-796)`. Measured on the demo site's 404 view on PHP
+  8.3 and 8.6 on 1 Dec 2026: `pagination.next` and `pagination.previous`
+  give Laravel's lines, `Go to page :page` with 3 gives `Go to page 3`,
+  and `Pagination Navigation` gives itself.
 
 ## Spec checklist
 

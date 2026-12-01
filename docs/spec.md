@@ -7349,16 +7349,42 @@ view's variables; a null model takes the view's `@else`.
   1 Dec 2026: `firstOrFail()` without a match answers 404 with the own
   404 view and `Set-Cookie` for `XSRF-TOKEN` and the session, and with
   JSON `No query results for model [App\Models\Page].`
-- **P2R-784** A site's own view that writes `Str::` and whose `@php`
-  blocks import no name `Str` MUST read `Str` as `Illuminate\Support\Str`
-  when the site's `config/app.php` is missing or sets no `aliases` key:
-  Laravel's compiled view runs in the global namespace, where its default
-  class alias `Str` (`Facade::defaultAliases()`, which Laravel's own
-  `config/app.php` gives) names that class. The lowered view's head
-  gains `use Illuminate\Support\Str;`. With an `aliases` key the name
-  keeps its plain meaning in the namespace `BladeViews`. Measured on the
-  demo site on PHP 8.3 and 8.6 on 1 Dec 2026: the page view writes
-  `Str::markdown(..)` without a `use` and answers 200.
+- **P2R-784** A site's own view that writes `Str::` or `Storage::` and
+  whose `@php` blocks import no such name MUST read `Str` as
+  `Illuminate\Support\Str` and `Storage` as
+  `Illuminate\Support\Facades\Storage` when the site's `config/app.php`
+  is missing or sets no `aliases` key: Laravel's compiled view runs in
+  the global namespace, where its default class aliases
+  (`Facade::defaultAliases()`, which Laravel's own `config/app.php`
+  gives) name those classes. The lowered view's head gains the `use`
+  line. With an `aliases` key the names keep their plain meaning in the
+  namespace `BladeViews`. Measured on the demo site on PHP 8.3 and 8.6
+  on 1 Dec 2026: the page view writes `Str::markdown(..)` and
+  `Storage::url(..)` without a `use` and answers 200.
+- **P2R-785** In a site, `Storage::url(<path>)`, where `Storage` resolves
+  to `Illuminate\Support\Facades\Storage` and `<path>` is one positional
+  argument of type `string` or `?string` (null as the empty text, as
+  PHP's string operations read it; Mago's `possibly-null-argument` there
+  is not reported, P2R-11, because the facade's `string` is a docblock's),
+  MUST convert to `crate::php2rust::web::storage_url(<text>)`, of type
+  `String`: Laravel's `getLocalUrl` on the default disk, which is the
+  disk's `url` without its trailing `/`, then `/`, then the path without
+  its leading `/`, where the disk sets a `url` that is not null, and
+  otherwise `/storage/` and the path, with the first `/public/` written
+  `/` where the result holds `/storage/public/`. The site's
+  `config/filesystems.php` merges over Laravel's own by `default` and
+  per disk under `disks` (P2R-753), and the server evaluates
+  `filesystems.default` and the `driver`, `url` and `prefix` of each
+  disk that either file names at start (P2R-751), with `rtrim(<text>,
+  '<characters>')` among the evaluated forms; it MUST end at start with
+  the line of P2R-752 for `filesystems.default` unless that disk's
+  `driver` is `local` and its `prefix` null. Any other argument stops
+  with `Storage::url converts only with one string argument in a site
+  (P2R-785)`, and any other method of `Storage` stops as a static call
+  does. Measured on PHP 8.3 and 8.6 on 1 Dec 2026 for the `local` and
+  `public` disks with `APP_URL` unset, without and with a path: paths
+  with a leading `/`, with `public/`, with non-ASCII and `?#%`, and the
+  empty path.
 
 ## 80. JSON documents (ADR 0018, decision 14)
 

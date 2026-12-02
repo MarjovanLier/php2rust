@@ -7335,7 +7335,8 @@ view's variables; a null model takes the view's `@else`.
   property, because the route builds it with no arguments. Otherwise it
   MUST stop with `a page of a
   controller converts only as one return of view('<name>', compact(..)) or
-  view('<name>', ['<key>' => ..]) (P2R-781)` at the method's name, or at
+  view('<name>', ['<key>' => ..]), or as returns of
+  redirect()->route('<name>') (P2R-781, P2R-903)` at the method's name, or at
   the class's name for a constructor or property. The tool
   lowers the method in its file, keeping the offset of each piece it keeps,
   as P2R-760 does: the request becomes its parameter, the return type
@@ -7792,6 +7793,48 @@ list of entries, writes them as XML text and answers it with
   answers 500 (`ambiguous column name: created_at`); ordered by a title
   that three pages share, the ties come in the order of the pivot's rows
   (11, 10, 9 for rows attached from the last id down).
+
+## 83. A form that redirects (ADR 0018, decisions 4 and 13)
+
+A site's form posts to a controller that answers with a redirect and
+puts a message into the session's flash data, which the next page shows
+once. Measured on the demo site's note form under `php -S` on PHP 8.3,
+8.4, 8.5 and 8.6 on 2 Dec 2026, all four byte for byte apart from the
+random token.
+
+- **P2R-902** In `routes/web.php` of a site, `Route::post('<path>',
+  [<class>::class, '<method>'])`, also with `->name('<name>')`, MUST read
+  as a controller route of P2R-780 for the method `POST` only, run
+  through the `web` group with its request-forgery check (P2R-723).
+  Laravel keys a route by its methods and path, so a route of other
+  methods on the same path (`GET` and `HEAD`) MUST stay beside it, and
+  one that shares some but not all of its methods stops by P2R-721. Any
+  other `Route::post` stops by P2R-721.
+- **P2R-903** A method of such a route MAY instead have the return type
+  `Illuminate\Http\RedirectResponse`, any number of `return` statements,
+  in blocks too, and the rules of P2R-781 for its parameters. Each
+  `return` MUST give `redirect()->route('<name>')` with any number of
+  `->with('<key>', <value>)` after it, where `<name>` is a named route
+  without parameters (P2R-769), `<key>` a string literal and `<value>` a
+  string; any other `return` leaves the method outside the form, which
+  stops by P2R-781, and another `with` stops with `->with() on a
+  redirect converts only of a string literal key and a string value
+  (P2R-903)`. The answer MUST be Laravel's `RedirectResponse`: status
+  302, `Location` the route's URL (P2R-769), `Cache-Control: no-cache,
+  private`, `Content-Type: text/html; charset=utf-8` and Symfony's body
+  that names the URL (P2R-722's redirect body), with the session's
+  cookies; each `with` MUST put its value into the session and its key
+  into `_flash.new` (out of `_flash.old`), in order, as `Store::flash`
+  does, so the next request's view reads it with `session('<key>')`
+  (P2R-763) and the one after it no more. Measured: a filled trap field
+  answers 302 to `http://localhost/note`, the next `GET /note` shows the
+  message and the one after it does not.
+- **P2R-904** In a method of P2R-781 or P2R-903, `$request->filled('<key>')`
+  MUST give Laravel's `filled`: false for a key without a value or with
+  null, which `ConvertEmptyStringsToNull` makes of an empty string, and
+  for a string that PHP's `trim()` leaves empty after `TrimStrings`
+  (spaces, tabs, `\r`, `\n`, `\0`, `\v`); true for any other string, a
+  number, a bool and an array.
 
 ## Spec checklist
 

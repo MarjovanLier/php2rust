@@ -7711,7 +7711,11 @@ list of entries, writes them as XML text and answers it with
     (decimal digits without a leading zero after an optional `+` or `-`,
     with spaces, tabs, `\r`, `\n` or `\v` around them but no `\0`, inside
     the int range) and it is 1 or more; otherwise, and for an array or an
-    absent input, 1;
+    absent input, 1. A JSON body's `page` comes before the query's, also
+    on `GET` (P2R-708), and `filter_var` reads it through its string: an
+    int as itself, a float without a fraction below 1e15 as that int,
+    `true` as 1, and `false`, `null`, another float or an array as no
+    page;
   - the items are the rows from `(page - 1) * <n>`, at most `<n>`; a page
     past the last has none. With no rows Laravel computes no offset; where
     the offset leaves the int range, the page answers the site's 500, as
@@ -7753,7 +7757,10 @@ list of entries, writes them as XML text and answers it with
   3; a fragment and other parameters leave the links as they are; with 16
   pages, page 7 shows 1 to 10, page 8 shows 5 to 11 between two `...`,
   and page 10 shows 7 to 16; page 99 shows no rows and the window of the
-  end; a tag with no rows on page 2 still shows the navigation. With
+  end; a tag with no rows on page 2 still shows the navigation; with
+  `?page=5`, a JSON body's `{"page":3}` gives 3, `2.0` gives 2, and
+  `2.5`, `true`, `false`, `null` and `[2]` give 1, and a body without
+  `page` leaves 5. With
   `paginate(10)` and page `PHP_INT_MAX`, PHP 8.3 and 8.4 read the first
   rows and PHP 8.5 and 8.6 throw `ErrorException` for the float offset.
   Checked by the e2e fixture `p2r-798-site-pagination`, and by a crate

@@ -149,6 +149,9 @@ function config(string $key): ?string {}
 /** @param array<string, mixed> $replace */
 function __(string $key, array $replace = []): string {}
 
+/** `->with($key, $value)` on a redirect to `$to`, which a controller's lowering writes (P2R-903). */
+function flash_with(string $to, string $key, string $value): string {}
+
 /** The paginator that a site's pagination view reads (P2R-798). */
 interface PageLinks
 {

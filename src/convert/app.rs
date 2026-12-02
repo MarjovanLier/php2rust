@@ -566,7 +566,7 @@ pub fn controller_action(
     path: &str,
     method: &str,
     parameters: usize,
-    (throws, answer): (bool, Option<TextRoute<'_>>),
+    (throws, answer, redirect): (bool, Option<TextRoute<'_>>, bool),
 ) -> String {
     let values: Vec<String> = (0..parameters).map(|at| format!("&values[{at}]")).collect();
     let arguments = ["request".to_owned()]
@@ -575,6 +575,16 @@ pub fn controller_action(
         .collect::<Vec<_>>()
         .join(", ");
     let call = format!("{path}::new().{method}({arguments})");
+    // A redirect's URL, after its flash data (P2R-903).
+    if redirect {
+        let result = if throws {
+            format!("{call}.map_err(|error| (error.class, error.message))")
+        } else {
+            format!("Ok({call})")
+        };
+        let values = if parameters == 0 { "_" } else { "values" };
+        return format!("Action::Redirected(|request, {values}| {result})");
+    }
     // A text with its literal status and headers (P2R-792).
     if let Some((status, headers)) = answer {
         let result = if throws {
@@ -641,9 +651,14 @@ fn web_routes(
             cached = true;
             continue;
         }
+        // `Route::post` of a controller, which a form sends (P2R-902).
+        let mut post = false;
         let redirect = if cursor.eat("permanentRedirect") {
             true
         } else if cursor.eat("get") {
+            false
+        } else if cursor.eat("post") {
+            post = true;
             false
         } else {
             return Err(cursor.at);
@@ -711,6 +726,8 @@ fn web_routes(
             controller = true;
             controllers.push((class, method, parameters));
             controller_mark(controllers.len() - 1)
+        } else if post {
+            return Err(cursor.at);
         } else {
             cursor.eat("static");
             let arrow = cursor.eat("fn");
@@ -787,15 +804,28 @@ fn web_routes(
             open = Some(name);
         }
         cursor.expect(";")?;
-        let methods: &'static [&'static str] = if redirect { &ANY } else { &GET };
+        let methods: &'static [&'static str] = match (redirect, post) {
+            (true, _) => &ANY,
+            (false, true) => &["POST"],
+            (false, false) => &GET,
+        };
         let shown = segments.join("/");
         if health && shown == "up" {
             return Err(path_at);
         }
         // Laravel keys its routes by method and path: the same methods and path replace an
-        // earlier route in its place, and a partial overlap would split it, which stops.
-        let earlier = keys.iter().position(|key| *key == shown);
-        if earlier.is_some_and(|index| found[index].0 != methods) {
+        // earlier route in its place, a partial overlap would split it, which stops, and
+        // other methods of the same path keep both (P2R-902).
+        let earlier = keys
+            .iter()
+            .enumerate()
+            .position(|(index, key)| *key == shown && found[index].0 == methods);
+        let overlaps = keys.iter().enumerate().any(|(index, key)| {
+            *key == shown
+                && found[index].0 != methods
+                && found[index].0.iter().any(|method| methods.contains(method))
+        });
+        if overlaps {
             return Err(path_at);
         }
         // The regex that Symfony's `RouteCompiler` writes for the path, which matches the

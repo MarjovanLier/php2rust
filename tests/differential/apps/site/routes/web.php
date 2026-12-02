@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\NoteController;
 use App\Http\Controllers\PageController;
 use App\Http\Controllers\SitemapController;
 use Illuminate\Support\Facades\Route;
@@ -33,6 +34,9 @@ Route::get('/written/{slug}', [PageController::class, 'written'])->name('pages.w
 Route::get('/diary', [PageController::class, 'index'])->name('diary');
 Route::get('/tagged/{slug}', [PageController::class, 'tagged'])->name('tagged');
 Route::get('/notes', [PageController::class, 'notes'])->name('notes');
+// The note form, and the note it sends.
+Route::get('/note', static fn() => view('pages.note'))->name('note');
+Route::post('/note', [NoteController::class, 'store'])->name('note.send');
 Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap');
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');

@@ -17,7 +17,7 @@ use mago_syntax::walker::Walker;
 use super::ViewMap;
 
 /// The message of a method outside the form of P2R-781.
-pub const FORM: &str = "a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]) (P2R-781)";
+pub const FORM: &str = "a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)";
 
 /// A call of a view: its name, the keys it passes and the call's offset in the source.
 pub type ViewCall = (String, Vec<String>, usize);
@@ -29,6 +29,9 @@ pub struct Lowered {
     pub map: ViewMap,
     pub calls: Vec<ViewCall>,
     pub answers: Vec<TextAnswer>,
+    /// Each routed method that answers with a redirect, as (class, method) in lower case
+    /// (P2R-903).
+    pub redirects: Vec<(String, String)>,
 }
 
 /// A routed method that returns `response(<text>, status: <n>, headers: [..])`: its
@@ -40,6 +43,111 @@ pub type TextAnswer = (String, String, u16, Vec<(String, String)>);
 enum Returned {
     View(ViewCall),
     Text(u16, Vec<(String, String)>),
+    /// A method that answers with Laravel's `RedirectResponse` (P2R-903).
+    Redirect,
+}
+
+/// The pieces of the source that a replacement copies: (offset in the text, offset in the
+/// source, length).
+type Copied = Vec<(usize, usize, usize)>;
+
+/// The lowering of `redirect()->route('<name>')` with any number of `->with('<key>',
+/// <value>)` after it: the URL of the route, through `\BladeViews\flash_with` for each
+/// `with`, which flashes its value; with the pieces of the source it copies (P2R-903).
+fn redirect_form(value: &Expression<'_>, source: &str) -> Option<(String, Copied)> {
+    let named = |selector: &ClassLikeMemberSelector<'_>, name: &[u8]| {
+        matches!(selector, ClassLikeMemberSelector::Identifier(method)
+            if method.value.eq_ignore_ascii_case(name))
+    };
+    // The `with` links, outermost first.
+    let mut withs = Vec::new();
+    let mut at = value;
+    let route = loop {
+        let Expression::Call(Call::Method(call)) = at else {
+            return None;
+        };
+        if named(&call.method, b"with") {
+            let arguments = positional(&call.argument_list)?;
+            let [key, flashed] = arguments.as_slice() else {
+                return None;
+            };
+            literal(key)?;
+            withs.push((*key, *flashed));
+            at = call.object;
+        } else if named(&call.method, b"route") {
+            break call;
+        } else {
+            return None;
+        }
+    };
+    let arguments = positional(&route.argument_list)?;
+    let [name] = arguments.as_slice() else {
+        return None;
+    };
+    let name = *name;
+    literal(name)?;
+    let Expression::Call(Call::Function(redirect)) = route.object else {
+        return None;
+    };
+    let Expression::Identifier(function) = redirect.function else {
+        return None;
+    };
+    let written = function.value();
+    let global = written.eq_ignore_ascii_case(b"redirect")
+        || written
+            .strip_prefix(b"\\")
+            .is_some_and(|rest| rest.eq_ignore_ascii_case(b"redirect"));
+    if !global || !redirect.argument_list.arguments.is_empty() {
+        return None;
+    }
+    let mut copied = Vec::new();
+    let mut text = String::new();
+    let mut copy = |text: &mut String, expression: &Expression<'_>| {
+        let span = expression.span();
+        let (start, end) = (span.start.offset as usize, span.end.offset as usize);
+        copied.push((text.len(), start, end - start));
+        text.push_str(&source[start..end]);
+    };
+    for _ in &withs {
+        text.push_str("\\BladeViews\\flash_with(");
+    }
+    text.push_str("\\route(");
+    copy(&mut text, name);
+    text.push(')');
+    for (key, flashed) in withs.iter().rev() {
+        text.push_str(", ");
+        copy(&mut text, key);
+        text.push_str(", ");
+        copy(&mut text, flashed);
+        text.push(')');
+    }
+    Some((text, copied))
+}
+
+/// The positional arguments of `list`, `None` with a named or unpacked one.
+fn positional<'l, 'a>(list: &'l ArgumentList<'a>) -> Option<Vec<&'l Expression<'a>>> {
+    list.arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Positional(positional) if positional.ellipsis.is_none() => {
+                Some(positional.value)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Finds each `return` of a method's body, also inside blocks.
+struct Returns;
+
+impl<'ast, 'arena> Walker<'ast, 'arena, Vec<&'ast Return<'arena>>> for Returns {
+    fn walk_in_return(
+        &self,
+        statement: &'ast Return<'arena>,
+        found: &mut Vec<&'ast Return<'arena>>,
+    ) {
+        found.push(statement);
+    }
 }
 
 /// One replacement of the source: the span it replaces and the text that takes its place,
@@ -376,6 +484,7 @@ pub fn lower(
     let mut pieces = Vec::new();
     let mut calls = Vec::new();
     let mut answers = Vec::new();
+    let mut redirects = Vec::new();
     for (method, parameters, class) in methods {
         let name_at = method.name.span().start.offset as usize;
         let (method_pieces, returned) =
@@ -388,6 +497,10 @@ pub fn lower(
                 String::from_utf8_lossy(method.name.value).to_ascii_lowercase(),
                 status,
                 headers,
+            )),
+            Returned::Redirect => redirects.push((
+                class,
+                String::from_utf8_lossy(method.name.value).to_ascii_lowercase(),
             )),
         }
         // A call of a model's local scope becomes the scope's links (P2R-474).
@@ -440,6 +553,7 @@ pub fn lower(
         map,
         calls,
         answers,
+        redirects,
     }))
 }
 
@@ -560,7 +674,9 @@ fn method_pieces(
     let returns_view = returns("illuminate\\contracts\\view\\view");
     // A text with a literal status and headers (P2R-792).
     let returns_text = returns("illuminate\\http\\response");
-    if !returns_view && !returns_text {
+    // A redirect with flash data, from any return (P2R-903).
+    let returns_redirect = returns("illuminate\\http\\redirectresponse");
+    if !returns_view && !returns_text && !returns_redirect {
         return None;
     }
     let mut pieces = Vec::new();
@@ -627,6 +743,26 @@ fn method_pieces(
     let MethodBody::Concrete(block) = &method.body else {
         return None;
     };
+    // Each return gives a redirect's URL, through the flash data of its `with` links
+    // (P2R-903); one that does not stops.
+    if returns_redirect {
+        let mut found = Vec::new();
+        Returns.walk_method(method, &mut found);
+        if found.is_empty() {
+            return None;
+        }
+        for statement in found {
+            let value = statement.value.as_ref()?;
+            let (text, copied) = redirect_form(value, source)?;
+            pieces.push(Piece {
+                start: value.span().start.offset as usize,
+                end: value.span().end.offset as usize,
+                text,
+                copied,
+            });
+        }
+        return Some((pieces, Returned::Redirect));
+    }
     let (last, earlier) = block.statements.as_slice().split_last()?;
     // One return, at the end: an earlier statement holds no `return` (also not in a
     // closure, which the check stops too, to keep the form closed).

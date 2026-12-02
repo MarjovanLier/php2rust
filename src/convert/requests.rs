@@ -256,6 +256,8 @@ impl Converter<'_> {
         let ty = self.request_type(call.object)?;
         Some(match method_name(call).as_deref() {
             Some(b"has") => self.read(call, node, "has"),
+            // P2R-904.
+            Some(b"filled") => self.read(call, node, "filled"),
             Some(b"boolean") => self.read(call, node, "boolean"),
             // An `integer` rule refuses each value whose `(int)` differs by version (P2R-708).
             Some(b"integer") => {

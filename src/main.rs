@@ -1105,6 +1105,7 @@ type Lowerings = (
     Vec<(String, Vec<String>)>,
     String,
     Vec<convert::controller_lower::TextAnswer>,
+    Vec<(String, String)>,
 );
 
 /// `view('<name>')` passes no data, so its view takes none (P2R-782). `view_source` gives a
@@ -1120,8 +1121,9 @@ fn lower_controllers(
     let mut data: Vec<(String, Vec<String>)> = Vec::new();
     let mut problems = String::new();
     let mut answers = Vec::new();
+    let mut redirects = Vec::new();
     if controllers.is_empty() {
-        return (data, problems, answers);
+        return (data, problems, answers, redirects);
     }
     // The first pass reads each call's keys; a view's keys are all its calls pass, in the
     // order first passed.
@@ -1227,6 +1229,7 @@ fn lower_controllers(
             input.view = Some((input.source.clone(), lowered.map));
             input.source = lowered.php.into_bytes();
             answers.extend(lowered.answers);
+            redirects.extend(lowered.redirects);
         }
     }
     problems = problems
@@ -1240,7 +1243,7 @@ fn lower_controllers(
         .iter()
         .map(|line| format!("{line}\n"))
         .collect();
-    (data, problems, answers)
+    (data, problems, answers, redirects)
 }
 
 /// The offset of the first read of `$key` in a view's source that is not inside
@@ -1522,7 +1525,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         let source = fs::read_to_string(app.input.join(&path)).ok()?;
         Some((below(&path), source))
     };
-    let (data, lines, answers) = lower_controllers(
+    let (data, lines, answers, redirects) = lower_controllers(
         &mut inputs,
         &controllers,
         &site_views,
@@ -1656,13 +1659,17 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                     .iter()
                     .find(|(other, name, _, _)| other == class && name.eq_ignore_ascii_case(method))
                     .map(|(_, _, status, headers)| (*status, headers.as_slice()));
+                // A method that answers with a redirect (P2R-903).
+                let redirect = redirects
+                    .iter()
+                    .any(|(other, name)| other == class && name.eq_ignore_ascii_case(method));
                 routes = routes.replace(
                     &convert::app::controller_mark(n),
                     &convert::app::controller_action(
                         &format!("{module}::{struct_name}"),
                         &rust_method,
                         parameters.len(),
-                        (throws, answer),
+                        (throws, answer, redirect),
                     ),
                 );
             }

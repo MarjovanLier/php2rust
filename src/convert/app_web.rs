@@ -266,6 +266,26 @@ pub enum Action {
         u16,
         &'static [(&'static str, &'static str)],
     ),
+    /// A controller's redirect: the URL it answers 302 with, after the flash data it puts
+    /// into the session (P2R-903).
+    Redirected(fn(&http::Request, &[String]) -> Result<String, (&'static str, String)>),
+}
+
+thread_local! {
+    /// The flash data that a redirect's `with()` puts, for the session of this request
+    /// (P2R-903).
+    static FLASHED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `->with('<key>', $value)` on a redirect to `to`: flashes the value into the session, as
+/// `Store::flash` does once the answer leaves the controller (P2R-903).
+pub fn flash_with(to: String, key: &str, value: &str) -> String {
+    FLASHED.with(|flashed| {
+        flashed
+            .borrow_mut()
+            .push((key.to_owned(), value.to_owned()))
+    });
+    to
 }
 
 /// `e($value)` of a string: `htmlspecialchars` with `ENT_QUOTES` and `ENT_SUBSTITUTE`, which
@@ -1829,19 +1849,38 @@ fn web(
             Action::Redirect(to) => redirect(to),
             // A view's page, which reads the request through the trusted proxies (P2R-761).
             // A controller's page gets the path's parameters too (P2R-780).
-            Action::View(_) | Action::Page(_) | Action::Thrown(_) | Action::Text(..) => {
+            Action::View(_)
+            | Action::Page(_)
+            | Action::Thrown(_)
+            | Action::Text(..)
+            | Action::Redirected(_) => {
                 let mut request = request.clone().with_headers(headers, routes::TRUSTED);
                 request.token.clone_from(&token);
                 session.lend_to(&mut request);
+                FLASHED.with(|flashed| flashed.borrow_mut().clear());
                 let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match route.action {
                         Action::View(view) => Ok(view(&request)),
                         Action::Page(page) => Ok(page(&request, values)),
-                        Action::Thrown(page) | Action::Text(page, ..) => page(&request, values),
+                        Action::Thrown(page) | Action::Text(page, ..) | Action::Redirected(page) => {
+                            page(&request, values)
+                        }
                         _ => Ok(String::new()),
                     }
                 }));
                 match page {
+                    // The session takes the flash data, and the answer is Laravel's
+                    // `RedirectResponse` (P2R-903).
+                    Ok(Ok(to)) if matches!(route.action, Action::Redirected(_)) => {
+                        for (key, value) in FLASHED.with(|flashed| flashed.take()) {
+                            session.flash(&key, Value::Text(value));
+                        }
+                        let mut answer = redirect_to(to, 302);
+                        answer
+                            .headers
+                            .insert(0, ("Cache-Control", b"no-cache, private".to_vec()));
+                        answer
+                    }
                     Ok(Ok(body)) => match route.action {
                         // The text's own status and headers, then Laravel's `Cache-Control`
                         // (P2R-792).
@@ -2610,6 +2649,44 @@ impl Session {
                 None => items.push((key, value)),
             }
         }
+    }
+
+    /// `$session->flash('<key>', $value)`: the value, the key added to `_flash.new` once and
+    /// taken out of `_flash.old` (P2R-903).
+    fn flash(&mut self, key: &str, value: Value) {
+        self.attributes.retain(|(other, _)| other != key);
+        self.attributes.push((key.to_owned(), value));
+        let list = |inner: &str, attributes: &[(String, Value)]| -> Vec<Value> {
+            match attributes.iter().find(|(other, _)| other == "_flash") {
+                Some((_, Value::Array(flash))) => match flash
+                    .iter()
+                    .find(|(other, _)| *other == Key::Text(inner.to_owned()))
+                {
+                    Some((_, Value::Array(items))) => {
+                        items.iter().map(|(_, value)| value.clone()).collect()
+                    }
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            }
+        };
+        let listed = |values: Vec<Value>| {
+            Value::Array(
+                values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, value)| (Key::Int(i64::try_from(at).unwrap_or(i64::MAX)), value))
+                    .collect(),
+            )
+        };
+        let mut new = list("new", &self.attributes);
+        if !new.contains(&Value::Text(key.to_owned())) {
+            new.push(Value::Text(key.to_owned()));
+        }
+        let mut old = list("old", &self.attributes);
+        old.retain(|value| *value != Value::Text(key.to_owned()));
+        self.put("_flash", "new", listed(new));
+        self.put("_flash", "old", listed(old));
     }
 
     /// Ages the flash data and writes the row, as `Store::save` and the database handler do.

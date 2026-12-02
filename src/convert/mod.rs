@@ -73,6 +73,7 @@ mod paginators;
 mod parameters;
 mod patterns;
 mod recursion;
+mod redirects;
 mod requests;
 mod resources;
 mod responses;

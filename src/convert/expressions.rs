@@ -102,6 +102,14 @@ impl Converter<'_> {
             {
                 self.site_date(call, expression)
             }
+            // A redirect's flash data (P2R-903).
+            Expression::Call(Call::Function(call))
+                if self.site
+                    && matches!(call.function, Expression::Identifier(name)
+                        if self.identifier_key(name) == b"bladeviews\\flash_with") =>
+            {
+                self.flash_with(call, expression)
+            }
             // A line of Laravel's English files, or its key (P2R-796).
             Expression::Call(Call::Function(call))
                 if self.site

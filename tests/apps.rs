@@ -576,7 +576,7 @@ fn a_controller_page_outside_the_form_stops() {
     // The site helper's vendor lacks Laravel's View, which Mago reports after this line.
     stops_first(
         &dir,
-        "app/app/Http/Controllers/PageController.php:11:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]) (P2R-781)\n",
+        "app/app/Http/Controllers/PageController.php:11:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }
@@ -624,7 +624,7 @@ fn a_controller_without_its_path_parameter_stops() {
     };
     stops_first(
         &dir,
-        "app/app/Http/Controllers/PageController.php:11:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]) (P2R-781)\n",
+        "app/app/Http/Controllers/PageController.php:11:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)\n",
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }
@@ -3943,6 +3943,41 @@ for ($last = 1; $last <= 40; $last++) {
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/pages.rs"), PAGINATION_TEST).expect("write");
     cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-903: a redirect outside its form, and a `with` of a value that is no string, stop.
+#[test]
+fn a_redirect_outside_its_form_stops() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-redirect-stops-{}", std::process::id()));
+    let controller = "app/Http/Controllers/NoteController.php";
+    for (from, to, expected) in [
+        (
+            "->with('status', 'Thanks, your note is with us.');\n        }",
+            "->with('status', 3);\n        }",
+            "NoteController.php:19:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
+        ),
+        (
+            "return redirect()->route('note')->with('status', 'Thanks, your note is with us.');\n        }",
+            "return redirect('/note');\n        }",
+            "NoteController.php:15:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
+        ),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        demo_copy(&dir);
+        let file = dir.join("app").join(controller);
+        let text = fs::read_to_string(&file).expect("read");
+        assert!(text.contains(from), "the controller holds {from}");
+        fs::write(&file, text.replacen(from, to, 1)).expect("write");
+        let out = php2rust(&dir, &["app", "-o", "out"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
+        assert_eq!(out.status.code(), Some(1));
+    }
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

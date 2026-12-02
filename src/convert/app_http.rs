@@ -689,6 +689,18 @@ impl Request {
         self.value(key).is_some() || self.files.iter().any(|file| file == key)
     }
 
+    /// `$request->filled('<key>')`: Laravel's `isEmptyString` is false, so the value is a
+    /// bool, a number, an array, or a string that PHP's `trim()` leaves not empty (P2R-904).
+    pub fn filled(&self, key: &str) -> bool {
+        match self.value(key) {
+            None | Some(Input::Null) => false,
+            Some(Input::Text(text)) => !text
+                .trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])
+                .is_empty(),
+            Some(_) => true,
+        }
+    }
+
     /// `$request->string('<key>')->toString()`: the value as PHP's `(string)` writes it.
     pub fn string(&self, key: &str) -> Result<String, ServerError> {
         Ok(match self.value(key) {

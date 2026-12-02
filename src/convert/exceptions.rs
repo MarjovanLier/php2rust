@@ -72,6 +72,7 @@ impl Converter<'_> {
                 let laravel = throws::LARAVEL
                     .iter()
                     .chain(throws::HTTP_CLIENT)
+                    .chain(throws::MAIL)
                     .any(|(name, _)| name.as_bytes().eq_ignore_ascii_case(&key));
                 (!laravel).then(|| (key, self.identifier_key(parent), declaration))
             })
@@ -129,6 +130,7 @@ impl Converter<'_> {
             .iter()
             .filter(|_| self.laravel_exceptions)
             .chain(throws::HTTP_CLIENT.iter().filter(|_| self.http_exceptions))
+            .chain(throws::MAIL.iter().filter(|_| self.mail_exceptions))
             .map(|&(class, parent)| (class.to_owned(), parent.to_owned()));
         classes
             .iter()
@@ -174,6 +176,7 @@ impl Converter<'_> {
         if let Some(&(name, _)) = throws::LARAVEL
             .iter()
             .chain(throws::HTTP_CLIENT)
+            .chain(throws::MAIL)
             .find(|(name, _)| name.as_bytes().eq_ignore_ascii_case(key))
         {
             return Some(Thrown::Laravel(name));

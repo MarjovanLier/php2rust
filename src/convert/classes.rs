@@ -3011,6 +3011,11 @@ impl Converter<'_> {
             self.refuse_expression(node, super::client::HTTP);
             return None;
         }
+        // `Mail` outside the statement that P2R-918 lowers.
+        if self.site && self.mail_facade(call) {
+            self.refuse_expression(node, super::mails::MAIL);
+            return None;
+        }
         if let Some(converted) = self.store_call(node) {
             return converted.map(|(call, ty)| (call, Some(ty)));
         }

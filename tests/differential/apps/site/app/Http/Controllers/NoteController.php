@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Mail\NoteReceived;
 use App\Models\Letter;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
 use SensitiveParameter;
 use Throwable;
@@ -55,15 +57,16 @@ final class NoteController extends Controller
 
         Log::error('A note went through, {missing} stays');
 
-        Letter::query()->create($validated);
+        $letter = Letter::query()->create($validated);
 
         // Passing the note on must not fail the visitor's request.
         try {
             $studio = config()->string('services.check.studio', default: 'studio@example.test');
             Log::info('Note for {studio}', ['studio' => $studio]);
+            Mail::to($studio)->send(new NoteReceived($letter));
             Log::info('Flag {flag}', ['flag' => config()->string('services.example.flag')]);
         } catch (Throwable $e) {
-            Log::error('Note not passed on', ['error' => $e->getMessage()]);
+            Log::error('Note not passed on', ['letter' => $letter->id, 'error' => $e->getMessage()]);
         }
 
         return redirect()->route('note')->with('status', 'Thanks, your note is with us.');

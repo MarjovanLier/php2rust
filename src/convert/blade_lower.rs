@@ -160,6 +160,13 @@ function flash_with(string $to, string $key, string $value): string {}
  */
 function validator_fails(array $data, array $rules): bool {}
 
+/**
+ * A lowered mailable's message to `$to` (P2R-918).
+ *
+ * @param list<string> $replyTo
+ */
+function mail_send(string $to, string $subject, array $replyTo, string $html): void {}
+
 /** `->withInput()` on a redirect to `$to` (P2R-907). */
 function flash_input(string $to): string {}
 

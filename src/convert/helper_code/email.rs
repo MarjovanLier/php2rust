@@ -404,6 +404,23 @@ pub fn valid(value: &str) -> bool {
     if value.len() > 254 || value.contains(['\r', '\n']) {
         return false;
     }
+    parsed(value, false)
+}
+
+/// `$value` passes `RFCValidation` alone, without the rule's length and line checks.
+pub fn rfc_valid(value: &str) -> bool {
+    parsed(value, false)
+}
+
+/// `$value` passes `MessageIDValidation`, which Symfony's `Address` asks first (P2R-918):
+/// the left part allows no comment, and the right part refuses only quotes, a backtick,
+/// `;`, `<` and `>` where `RFCValidation` allows only text, `-`, `.` and comments.
+pub fn message_id_valid(value: &str) -> bool {
+    parsed(value, true)
+}
+
+/// `EmailParser::parse`, or `MessageIDParser::parse` when `message_id` is set.
+fn parsed(value: &str, message_id: bool) -> bool {
     let mut lexer = Lexer::new(value);
     if lexer.tokens.iter().any(|token| token.1 == INVALID) {
         return false;
@@ -414,11 +431,11 @@ pub fn valid(value: &str) -> bool {
     if lexer.current_is(S_AT) {
         return false;
     }
-    local_part(&mut lexer) && domain_part(&mut lexer)
+    local_part(&mut lexer, message_id) && domain_part(&mut lexer, message_id)
 }
 
-/// `LocalPart::parse`.
-fn local_part(lexer: &mut Lexer) -> bool {
+/// `LocalPart::parse`, or `IDLeftPart`'s when `message_id` is set.
+fn local_part(lexer: &mut Lexer, message_id: bool) -> bool {
     lexer.accumulator.clear();
     lexer.recording = true;
     while !lexer.current_is(S_AT) && !lexer.current_is(S_EMPTY) {
@@ -428,8 +445,9 @@ fn local_part(lexer: &mut Lexer) -> bool {
         if lexer.current_is(S_DQUOTE) && !double_quote(lexer) {
             return false;
         }
+        // `IDLeftPart::parseComments` refuses every comment.
         if (lexer.current_is(S_OPENPARENTHESIS) || lexer.current_is(S_CLOSEPARENTHESIS))
-            && !comment(lexer, false)
+            && (message_id || !comment(lexer, false))
         {
             return false;
         }
@@ -552,8 +570,8 @@ fn comment(lexer: &mut Lexer, domain: bool) -> bool {
     }
 }
 
-/// `DomainPart::parse`.
-fn domain_part(lexer: &mut Lexer) -> bool {
+/// `DomainPart::parse`, or `IDRightPart`'s when `message_id` is set.
+fn domain_part(lexer: &mut Lexer, message_id: bool) -> bool {
     lexer.accumulator.clear();
     lexer.recording = true;
     lexer.move_next();
@@ -566,7 +584,7 @@ fn domain_part(lexer: &mut Lexer) -> bool {
     if lexer.current_is(S_AT) {
         return false;
     }
-    match domain_labels(lexer) {
+    match domain_labels(lexer, message_id) {
         Some(true) => {}
         Some(false) => return false,
         // A domain literal, which ends the domain itself.
@@ -580,8 +598,9 @@ fn domain_part(lexer: &mut Lexer) -> bool {
 }
 
 /// `DomainPart::doParseDomainPart`: `Some` of its verdict, or `None` for a valid domain
-/// literal, after which `parse` goes on as for a valid domain.
-fn domain_labels(lexer: &mut Lexer) -> Option<bool> {
+/// literal, after which `parse` goes on as for a valid domain. `message_id` takes
+/// `IDRightPart::validateTokens`.
+fn domain_labels(lexer: &mut Lexer, message_id: bool) -> Option<bool> {
     let mut has_comments = false;
     let mut label = String::new();
     loop {
@@ -622,8 +641,12 @@ fn domain_labels(lexer: &mut Lexer) -> Option<bool> {
             return Some(false);
         }
         let kind = lexer.kind(lexer.current);
-        let allowed = [GENERIC, S_HYPHEN, S_DOT].contains(&kind)
-            || (has_comments && [S_OPENPARENTHESIS, S_CLOSEPARENTHESIS].contains(&kind));
+        let allowed = if message_id {
+            ![S_DQUOTE, 39, 96, S_SEMICOLON, S_GREATERTHAN, S_LOWERTHAN].contains(&kind)
+        } else {
+            [GENERIC, S_HYPHEN, S_DOT].contains(&kind)
+                || (has_comments && [S_OPENPARENTHESIS, S_CLOSEPARENTHESIS].contains(&kind))
+        };
         if !allowed {
             return Some(false);
         }

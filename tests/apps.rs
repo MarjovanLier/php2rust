@@ -3983,6 +3983,40 @@ fn every_seeded_address_is_judged_as_laravel_does() {
 }
 
 #[test]
+fn every_seeded_address_is_checked_as_symfony_does() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("email-values.txt").expect("email-values.txt");
+    let symfony = std::fs::read_to_string("email-symfony.txt").expect("email-symfony.txt");
+    let mut answers = symfony.lines();
+    let mut wrong = Vec::new();
+    let (mut sent, mut refused) = (0, 0);
+    for value in values.lines() {
+        let text = unhex(value);
+        let php = answers.next().expect("an answer");
+        if php == "skip" {
+            continue;
+        }
+        let rust = match app::php2rust::mail::address(&text) {
+            Ok(address) => {
+                sent += 1;
+                format!("ok {}", address.bytes().map(|b| format!("{b:02x}")).collect::<String>())
+            }
+            Err((class, message)) => {
+                refused += 1;
+                format!("err {class} {}", message.bytes().map(|b| format!("{b:02x}")).collect::<String>())
+            }
+        };
+        if rust != php {
+            wrong.push(format!("{text:?}: PHP {php}, Rust {rust}"));
+        }
+    }
+    assert!(answers.next().is_none());
+    // A control: the fuzz must reach both outcomes.
+    assert!(sent > 100 && refused > 100, "{sent} sent, {refused} refused");
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+
+#[test]
 fn the_class_table_is_pcres() {
     // Written only by a PHP with the build that P2R-906 measured.
     let Ok(measured) = std::fs::read_to_string("email-plain.txt") else {
@@ -4362,6 +4396,44 @@ foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
         String::from_utf8_lossy(&run.stderr)
     );
     fs::write(dir.join("out/email-laravel.txt"), &run.stdout).expect("write");
+    // Symfony's `Address` of each value that Laravel's mail passes on, which is every
+    // value PHP does not read as false (P2R-918).
+    let symfony = r#"ini_set('display_errors', 'stderr');
+require $argv[1] . '/vendor/autoload.php';
+// Laravel turns a warning into an `ErrorException`, as a request does.
+set_error_handler(function (int $level, string $message, string $file = '', int $line = 0): bool {
+    if (in_array($level, [E_DEPRECATED, E_USER_DEPRECATED], true)) {
+        return true;
+    }
+    throw new ErrorException($message, 0, $level, $file, $line);
+});
+foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
+    $value = hex2bin($line);
+    // PHP 8.6's `trim()` also removes a form feed, which P2R-60 lists.
+    if (!$value || trim($value) !== trim($value, " \n\r\t\v\0")) {
+        echo "skip\n";
+        continue;
+    }
+    try {
+        $encoded = (new Symfony\Component\Mime\Address($value))->getEncodedAddress();
+        echo 'ok ', bin2hex($encoded), "\n";
+    } catch (Throwable $e) {
+        echo 'err ', get_class($e), ' ', bin2hex($e->getMessage()), "\n";
+    }
+}"#;
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(symfony)
+        .arg(&demo)
+        .arg(dir.join("out/email-values.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/email-symfony.txt"), &run.stdout).expect("write");
     if measured {
         // The ranges above U+007F that EmailLexer's INVALID_CHARS_REGEX matches.
         let ranges = r#"$start = null;
@@ -4389,6 +4461,53 @@ for ($cp = 0x80; $cp <= 0x110000; $cp++) {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// P2R-917, P2R-918: a mailable outside its form, and a `Mail` call other than the
+/// statement that sends one, stop.
+#[test]
+fn a_mail_outside_its_form_stops() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-mail-stops-{}", std::process::id()));
+    let mailable = "app/Mail/NoteReceived.php";
+    let controller = "app/Http/Controllers/NoteController.php";
+    let form = "NoteReceived.php:18:13: a mailable converts only as a final class with promoted public readonly properties, envelope(), content() and attachments() of P2R-917 (P2R-917)";
+    for (file, from, to, expected) in [
+        (mailable, "return [];", "return [1];", form),
+        (
+            mailable,
+            "extends Mailable",
+            "extends Mailable implements \\Illuminate\\Contracts\\Queue\\ShouldQueue",
+            form,
+        ),
+        (
+            mailable,
+            "view: 'emails.note-received'",
+            "view: 'emails.missing'",
+            form,
+        ),
+        (
+            controller,
+            "->send(new NoteReceived($letter))",
+            "->queue(new NoteReceived($letter))",
+            "NoteController.php:66:13: Mail converts only as the statement Mail::to(<address>)->send(new <Mailable>(..)) of P2R-917 (P2R-918)",
+        ),
+    ] {
+        let _ = fs::remove_dir_all(&dir);
+        demo_copy(&dir);
+        let path = dir.join("app").join(file);
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains(from), "{file} holds {from}");
+        fs::write(&path, text.replacen(from, to, 1)).expect("write");
+        let out = php2rust(&dir, &["app", "-o", "out"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
+        assert_eq!(out.status.code(), Some(1));
+    }
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-903: a redirect outside its form, and a `with` of a value that is no string, stop;
 /// so do an `Http` call and a read of its answer outside P2R-913 and P2R-914.
 #[test]
@@ -4403,92 +4522,92 @@ fn a_redirect_outside_its_form_stops() {
         (
             "->with('status', 'Thanks, your note is with us.');\n        }",
             "->with('status', 3);\n        }",
-            "NoteController.php:28:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
+            "NoteController.php:30:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
         ),
         (
             "return redirect()->route('note')->with('status', 'Thanks, your note is with us.');\n        }",
             "return redirect('/note');\n        }",
-            "NoteController.php:24:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
+            "NoteController.php:26:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
         ),
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
             "'mood' => ['required', 'email:rfc,dns'],",
-            "NoteController.php:31:22: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+            "NoteController.php:33:22: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
         ),
         (
             "->withErrors(['check' => self::CHECK_FAILED]);",
             "->withErrors(['check' => 3]);",
-            "NoteController.php:53:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
+            "NoteController.php:55:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
         ),
         (
             "$request->only('check'), ['check'",
             "$request->only('name'), ['check'",
-            "NoteController.php:40:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
+            "NoteController.php:42:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
         ),
         (
             "if ($checkRules->fails() ||",
             "if ($checkRules === null ||",
-            "NoteController.php:24:21: a page of a controller converts only as one return",
+            "NoteController.php:26:21: a page of a controller converts only as one return",
         ),
         (
             "Letter::query()->create($validated);",
             "Letter::query()->create($validated);\n        Letter::query()->create(['name' => $validated['name']]);",
-            "NoteController.php:24:21: a page of a controller converts only as one return",
+            "NoteController.php:26:21: a page of a controller converts only as one return",
         ),
         (
             "'phone' => ['nullable', 'string', 'max:20'],",
             "'phone' => ['nullable', 'max:20'],",
-            "NoteController.php:58:9: create converts only with one map of the row's values written [..] (P2R-411)",
+            "NoteController.php:60:19: create converts only with one map of the row's values written [..] (P2R-411)",
         ),
         (
             "'code' => 7,",
             "'code' => 7.5,",
-            "NoteController.php:44:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
+            "NoteController.php:46:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
         ),
         (
             "Log::error('A note",
             "Log::sum('A note",
-            "NoteController.php:56:9: Log converts only as a statement",
+            "NoteController.php:58:9: Log converts only as a statement",
         ),
         (
             "->timeout(2)",
             "->timeout(0)",
-            "NoteController.php:79:25: Http converts only as $<v> = Http::asForm()->connectTimeout(<n>)->timeout(<n>)->post(<url>, ['<key>' => <value>, ..]) of a string URL and string or null values (P2R-913)",
+            "NoteController.php:82:25: Http converts only as $<v> = Http::asForm()->connectTimeout(<n>)->timeout(<n>)->post(<url>, ['<key>' => <value>, ..]) of a string URL and string or null values (P2R-913)",
         ),
         (
             "->connectTimeout(1)",
             "->retry(3)",
-            "NoteController.php:79:25: Http converts only as",
+            "NoteController.php:82:25: Http converts only as",
         ),
         (
             "'response' => $answer,",
             "'response' => 3,",
-            "NoteController.php:79:25: Http converts only as",
+            "NoteController.php:82:25: Http converts only as",
         ),
         (
             "$response->status()",
             "$response->body()",
-            "NoteController.php:94:81: an HTTP answer converts only through status(), serverError() and json('<key>') === true (P2R-914)",
+            "NoteController.php:97:81: an HTTP answer converts only through status(), serverError() and json('<key>') === true (P2R-914)",
         ),
         (
             "$response->json('success') === true",
             "$response->json('success.ok') === true",
-            "NoteController.php:99:16: an HTTP answer converts only",
+            "NoteController.php:102:16: an HTTP answer converts only",
         ),
         (
             "catch (ConnectionException $e)",
             "catch (\\Illuminate\\Http\\Client\\RequestException $e)",
-            "NoteController.php:87:18: a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input, Laravel's classes of a missing or doubled row and of its HTTP client (P2R-214, P2R-392, P2R-420, P2R-913)",
+            "NoteController.php:90:18: a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input, Laravel's classes of a missing or doubled row and of its HTTP client, and Symfony's mail classes (P2R-214, P2R-392, P2R-420, P2R-913, P2R-918)",
         ),
         (
             "config()->string('services.check.secret')",
             "config()->string('services.check.secret', 3)",
-            "NoteController.php:83:33: config()->string() converts only as config()->string('<file>.<key>') or config()->string('<file>.<key>', default: <string>) (P2R-916)",
+            "NoteController.php:86:33: config()->string() converts only as config()->string('<file>.<key>') or config()->string('<file>.<key>', default: <string>) (P2R-916)",
         ),
         (
             "config()->string('services.check.secret')",
             "config()->string('services.check.secret', fallback: 'x')",
-            "NoteController.php:83:33: config()->string() converts only as",
+            "NoteController.php:86:33: config()->string() converts only as",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);
@@ -5219,6 +5338,193 @@ fn a_site_view_stops_at_its_own_line() {
             at(page, "$missing")
         ),
     );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The header and body writing of a site crate's mail module (P2R-918), with entry points
+/// for the fuzz.
+mod mail_header {
+    #![allow(dead_code)]
+    include!("../src/convert/helper_code/mail_header.rs");
+
+    pub fn subject(text: &[u8]) -> Vec<u8> {
+        header_line("Subject", &encode_words("Subject", text))
+    }
+
+    pub fn list(name: &str, addresses: &[&str]) -> Vec<u8> {
+        header_line(name, addresses.join(", ").as_bytes())
+    }
+
+    pub fn body(text: &str) -> String {
+        canonical_lines(text)
+    }
+
+    pub fn date(seconds: i64) -> String {
+        rfc2822(seconds)
+    }
+}
+
+/// P2R-918: the Subject, To and Date headers and the body of the `log` transport are what
+/// symfony/mime writes, for seeded subjects of words, spaces, tabs, line breaks, control
+/// bytes, characters above ASCII and bytes that are no UTF-8, seeded address lists, bodies
+/// and times, checked against the demo's vendor.
+#[test]
+fn a_mail_is_written_as_symfony_writes_it() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let pieces: [&[u8]; 30] = [
+        b"A",
+        b"new",
+        b"note",
+        b"from",
+        b" ",
+        b"  ",
+        b"\t",
+        b"\r\n",
+        b"\n",
+        b"\r",
+        b"=",
+        b"?",
+        b"_",
+        b"=?utf-8?Q?x?=",
+        b"\xc3\xa9",
+        b"\xe4\xb8\xad",
+        b"\xf0\x9f\x98\x80",
+        b"\x01",
+        b"\x7f",
+        b"\xff",
+        b"\xc3",
+        b"\x80\x80",
+        b"(",
+        b")",
+        b"\"",
+        b"averyveryveryveryveryverylongword",
+        b"!*+-/",
+        b",",
+        b"0",
+        b"\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9",
+    ];
+    let mut state: u64 = 0x0000_0000_5109_1800;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let subjects: Vec<Vec<u8>> = (0..3000)
+        .map(|_| {
+            (0..next(12))
+                .flat_map(|_| pieces[next(pieces.len())].to_vec())
+                .collect()
+        })
+        .collect();
+    let words = ["a", "bb", "studio", "x.y", "long-name", "z9"];
+    let lists: Vec<Vec<String>> = (0..300)
+        .map(|_| {
+            (0..1 + next(5))
+                .map(|_| {
+                    format!(
+                        "{}@{}.test",
+                        words[next(words.len())].repeat(1 + next(4)),
+                        words[next(words.len())]
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let bodies: Vec<String> = (0..500)
+        .map(|_| {
+            let parts = [
+                "<p>", "x", " ", "\t", "\n", "\r", "\r\n", "=", "\u{e9}", "a b ", "</p>", "\n\r",
+            ];
+            (0..next(30)).map(|_| parts[next(parts.len())]).collect()
+        })
+        .collect();
+    let times: Vec<i64> = (0..300)
+        .map(|_| i64::try_from(next(4_102_444_800)).expect("fits"))
+        .collect();
+    let mut lines = Vec::new();
+    lines.extend(subjects.iter().map(|subject| format!("s {}", hex(subject))));
+    lines.extend(
+        lists
+            .iter()
+            .map(|list| format!("l {}", hex(list.join(",").as_bytes()))),
+    );
+    lines.extend(
+        bodies
+            .iter()
+            .map(|body| format!("b {}", hex(body.as_bytes()))),
+    );
+    lines.extend(times.iter().map(|time| format!("d {time}")));
+    let dir = std::env::temp_dir().join(format!("php2rust-mail-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("cases.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php';
+use Symfony\\Component\\Mime\\Address;
+use Symfony\\Component\\Mime\\Encoder\\QpContentEncoder;
+use Symfony\\Component\\Mime\\Header\\DateHeader;
+use Symfony\\Component\\Mime\\Header\\MailboxListHeader;
+use Symfony\\Component\\Mime\\Header\\UnstructuredHeader;
+foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
+    [$kind, $value] = explode(' ', $line, 2) + [1 => ''];
+    $out = match ($kind) {
+        's' => (new UnstructuredHeader('Subject', hex2bin($value)))->toString(),
+        'l' => (new MailboxListHeader('To', array_map(static fn (string $a): Address => new Address($a), explode(',', hex2bin($value)))))->toString(),
+        'b' => quoted_printable_decode((new QpContentEncoder())->encodeString(hex2bin($value))),
+        'd' => (new DateHeader('Date', new DateTimeImmutable('@' . $value)))->getBodyAsString(),
+    };
+    echo bin2hex($out), \"\\n\";
+}";
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("cases.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let answers: Vec<String> = String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(answers.len(), lines.len(), "one answer per case");
+    let mut answers = answers.iter();
+    let mut encoded = 0;
+    for subject in &subjects {
+        let php = answers.next().expect("an answer");
+        let rust = hex(&mail_header::subject(subject));
+        encoded += usize::from(rust.contains("3d3f7574662d383f513f"));
+        assert_eq!(&rust, php, "subject {:?}", String::from_utf8_lossy(subject));
+    }
+    // A control: the fuzz must reach encoded words, or it checks only plain subjects.
+    assert!(encoded > 500, "{encoded} subjects encoded");
+    for list in &lists {
+        let addresses: Vec<&str> = list.iter().map(String::as_str).collect();
+        let rust = hex(&mail_header::list("To", &addresses));
+        assert_eq!(&rust, answers.next().expect("an answer"), "list {list:?}");
+    }
+    for body in &bodies {
+        let rust = hex(mail_header::body(body).as_bytes());
+        assert_eq!(&rust, answers.next().expect("an answer"), "body {body:?}");
+    }
+    for time in &times {
+        let rust = hex(mail_header::date(*time).as_bytes());
+        assert_eq!(&rust, answers.next().expect("an answer"), "time {time}");
+    }
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

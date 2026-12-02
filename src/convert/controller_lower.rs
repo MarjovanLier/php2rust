@@ -359,6 +359,66 @@ fn check_pieces(
     Some(pieces)
 }
 
+/// The pieces that lower each `Mail::to(<address>)->send(new <C>(..))` of a method, with
+/// `<C>` one of `mailables` that lowered (P2R-917), to `(new <C>(..))->send(<address>,
+/// $request)`, which sends with the request its view reads (P2R-918); any other `Mail` call
+/// stays as it is, and its own conversion names it.
+fn mail_pieces(
+    method: &Method<'_>,
+    source: &str,
+    resolve: &dyn Fn(&[u8]) -> String,
+    mailables: &[String],
+) -> Vec<Piece> {
+    let mut found = Checks::default();
+    CheckWalker.walk_method(method, &mut found);
+    let span_of = |span: mago_span::Span| (span.start.offset as usize, span.end.offset as usize);
+    let mut pieces = Vec::new();
+    for send in &found.calls {
+        let named = |selector: &ClassLikeMemberSelector<'_>, name: &[u8]| matches!(selector, ClassLikeMemberSelector::Identifier(found) if found.value.eq_ignore_ascii_case(name));
+        let Expression::Call(Call::StaticMethod(to)) = send.object else {
+            continue;
+        };
+        let facade = matches!(to.class, Expression::Identifier(name)
+            if resolve(name.value()) == "illuminate\\support\\facades\\mail");
+        if !facade || !named(&send.method, b"send") || !named(&to.method, b"to") {
+            continue;
+        }
+        let (Some(to_arguments), Some(send_arguments)) = (
+            positional(&to.argument_list),
+            positional(&send.argument_list),
+        ) else {
+            continue;
+        };
+        let ([address], [mailable]) = (to_arguments.as_slice(), send_arguments.as_slice()) else {
+            continue;
+        };
+        let lowered = matches!(mailable, Expression::Instantiation(new)
+            if matches!(new.class, Expression::Identifier(class)
+                if mailables.contains(&resolve(class.value()))));
+        if !lowered {
+            continue;
+        }
+        let mut text = "(".to_owned();
+        let mut copied = Vec::new();
+        let (start, end) = span_of(mailable.span());
+        copied.push((text.len(), start, end - start));
+        text.push_str(&source[start..end]);
+        text.push_str(")->send(");
+        let (start, end) = span_of(address.span());
+        copied.push((text.len(), start, end - start));
+        text.push_str(&source[start..end]);
+        text.push_str(", $request)");
+        let (start, end) = span_of(send.span());
+        pieces.push(Piece {
+            start,
+            end,
+            text,
+            copied,
+        });
+    }
+    pieces
+}
+
 /// The pieces that lower `$v = $request->validate([<rules>]);` whose `$v` only
 /// `->create($v)` reads: the assignment keeps the call alone, and the argument becomes the
 /// map of each rule's key to the typed read its rules fix, `$request->string('<key>')
@@ -721,10 +781,22 @@ fn collect_member(
 /// in lower case and the method as declared, of the classes in `source`; `None` when the file declares none of
 /// them. `views` names the site's own views. `Err` holds the offset of the method's name
 /// that P2R-781 stops at.
+#[cfg(test)]
 pub fn lower(
     source: &str,
     routed: &[super::app::ControllerRoute],
     views: &[String],
+    every_key: &dyn Fn(&str) -> Vec<String>,
+    scopes: &[Scope],
+) -> Result<Option<Lowered>, usize> {
+    lower_with(source, routed, (views, &[]), every_key, scopes)
+}
+
+/// `lower` in a site whose `mailables` lowered (P2R-917), as full names in lower case.
+pub fn lower_with(
+    source: &str,
+    routed: &[super::app::ControllerRoute],
+    (views, mailables): (&[String], &[String]),
     every_key: &dyn Fn(&str) -> Vec<String>,
     scopes: &[Scope],
 ) -> Result<Option<Lowered>, usize> {
@@ -815,8 +887,15 @@ pub fn lower(
     let mut redirects = Vec::new();
     for (method, parameters, class) in methods {
         let name_at = method.name.span().start.offset as usize;
-        let (method_pieces, returned) =
-            method_pieces(method, parameters, source, &resolve, views, every_key).ok_or(name_at)?;
+        let (method_pieces, returned) = method_pieces(
+            method,
+            parameters,
+            source,
+            &resolve,
+            (views, mailables),
+            every_key,
+        )
+        .ok_or(name_at)?;
         pieces.extend(method_pieces);
         match returned {
             Returned::View(call) => calls.push(call),
@@ -982,7 +1061,7 @@ fn method_pieces(
     path_parameters: &[String],
     source: &str,
     resolve: &dyn Fn(&[u8]) -> String,
-    views: &[String],
+    (views, mailables): (&[String], &[String]),
     every_key: &dyn Fn(&str) -> Vec<String>,
 ) -> Option<(Vec<Piece>, Returned)> {
     let text =
@@ -1076,6 +1155,7 @@ fn method_pieces(
     if returns_redirect {
         pieces.extend(check_pieces(method, source, resolve)?);
         pieces.extend(validated_pieces(method)?);
+        pieces.extend(mail_pieces(method, source, resolve, mailables));
         let mut found = Vec::new();
         Returns.walk_method(method, &mut found);
         if found.is_empty() {

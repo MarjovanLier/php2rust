@@ -188,6 +188,10 @@ fn read_inputs(
     Ok(inputs)
 }
 
+/// The check of a vendor release that a converted part needs: the problem of a site's
+/// `installed.php`, if any (P2R-913, P2R-918).
+type ReleaseCheck = fn(Option<&str>) -> Option<String>;
+
 /// Lays out and writes a converted crate, or prints why it did not convert.
 fn written_crate(
     output: &Path,
@@ -647,6 +651,20 @@ fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
         let Ok(source) = fs::read_to_string(input.join(source)) else {
             continue;
         };
+        // The mail settings that the start check reads, where the code sends mail (P2R-918).
+        if source.contains("Illuminate\\Support\\Facades\\Mail;") {
+            for key in [
+                "mail.default",
+                "mail.mailers.log.transport",
+                "mail.mailers.log.url",
+                "mail.from.address",
+                "mail.from.name",
+            ] {
+                if !keys.iter().any(|k| k == key) {
+                    keys.push(key.to_owned());
+                }
+            }
+        }
         for (opening, closings) in [
             ("config('", &["')"][..]),
             ("config()->string('", &["')", "',"][..]),
@@ -1126,7 +1144,7 @@ type Lowerings = (
 fn lower_controllers(
     inputs: &mut [convert::Input],
     controllers: &[convert::app::ControllerRoute],
-    views: &[String],
+    (views, mailables): (&[String], &[String]),
     routes: &str,
     view_source: &dyn Fn(&str) -> Option<(String, String)>,
     builder: &[String],
@@ -1168,10 +1186,10 @@ fn lower_controllers(
     scopes.extend(through);
     for input in inputs.iter() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
-        match convert::controller_lower::lower(
+        match convert::controller_lower::lower_with(
             &source,
             controllers,
-            views,
+            (views, mailables),
             &|_| Vec::new(),
             &scopes,
         ) {
@@ -1236,9 +1254,13 @@ fn lower_controllers(
     };
     for input in inputs.iter_mut() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
-        if let Ok(Some(lowered)) =
-            convert::controller_lower::lower(&source, controllers, views, &every_key, &scopes)
-        {
+        if let Ok(Some(lowered)) = convert::controller_lower::lower_with(
+            &source,
+            controllers,
+            (views, mailables),
+            &every_key,
+            &scopes,
+        ) {
             input.view = Some((input.source.clone(), lowered.map));
             input.source = lowered.php.into_bytes();
             answers.extend(lowered.answers);
@@ -1538,15 +1560,51 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         let source = fs::read_to_string(app.input.join(&path)).ok()?;
         Some((below(&path), source))
     };
-    let (data, lines, answers, redirects) = lower_controllers(
+    // A mailable lowers to a plain class whose `send()` calls its view with its properties,
+    // which the view takes as data and Mago types at that call (P2R-917); a controller's
+    // `Mail` statement lowers only for a mailable that lowered (P2R-918).
+    let mut mailables: Vec<String> = Vec::new();
+    let mut mail_data: Vec<(String, Vec<String>)> = Vec::new();
+    for input in inputs.iter_mut() {
+        let source = String::from_utf8_lossy(&input.source).into_owned();
+        match convert::mail_lower::lower(&source, &site_views) {
+            Ok(None) => {}
+            Err(at) => problems.push_str(&problem_at(
+                input.shown.clone(),
+                &source,
+                at,
+                convert::mail_lower::FORM,
+            )),
+            Ok(Some(lowered)) => {
+                input.view = Some((input.source.clone(), lowered.map));
+                input.source = lowered.php.into_bytes();
+                mailables.push(lowered.class);
+                let keys: Vec<String> = lowered.data.into_iter().map(|(key, _)| key).collect();
+                mail_data.push((lowered.view, keys));
+            }
+        }
+    }
+    let (mut data, lines, answers, redirects) = lower_controllers(
         &mut inputs,
         &controllers,
-        &site_views,
+        (&site_views, &mailables),
         routes_seen,
         &view_source,
         &convert::controller_lower::builder_methods(app.input),
     );
     problems.push_str(&lines);
+    for (view, keys) in mail_data {
+        match data.iter_mut().find(|(other, _)| *other == view) {
+            Some((_, all)) => {
+                for key in keys {
+                    if !all.contains(&key) {
+                        all.push(key);
+                    }
+                }
+            }
+            None => data.push((view, keys)),
+        }
+    }
     let types = component_types(
         (app.input, app.views, app.read),
         (app.targets, &app.included, &app.migrations),
@@ -1701,11 +1759,21 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                     return ExitCode::from(1);
                 }
             }
-            // The HTTP client needs a Guzzle release that P2R-913 measures.
-            let client = convert::app::CLIENT_MODULE;
-            if files.iter().any(|(_, text)| text.contains(client)) {
-                let installed = fs::read_to_string(app.input.join("vendor/composer/installed.php"));
-                if let Some(problem) = convert::client::release_problem(installed.ok().as_deref()) {
+            // The HTTP client needs a Guzzle release that P2R-913 measures, and mail a
+            // symfony/mime release that P2R-918 measures.
+            let installed =
+                fs::read_to_string(app.input.join("vendor/composer/installed.php")).ok();
+            let checks: [(&str, ReleaseCheck); 2] = [
+                (
+                    convert::app::CLIENT_MODULE,
+                    convert::client::release_problem,
+                ),
+                (convert::app::MAIL_MODULE, convert::mails::release_problem),
+            ];
+            for (module, check) in checks {
+                if files.iter().any(|(_, text)| text.contains(module))
+                    && let Some(problem) = check(installed.as_deref())
+                {
                     eprintln!("{}:1:1: {problem}", below("vendor/composer/installed.php"));
                     return ExitCode::from(1);
                 }

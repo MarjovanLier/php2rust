@@ -729,6 +729,10 @@ requirement IDs.
     character above U+007F whose ASCII form is near 63 bytes or the whole
     form near 255, can pass on one side and fail on the other. The Rust
     gives PHP's verdict with intl, ICU 79.1 and PCRE2 10.49.
+  - `old('<key>')` of P2R-909 for an old input value that is an array,
+    outside `{{ old('<key>') }}` and a strict comparison with a string:
+    PHP gives the array (true for `!== null`, kept by `??`), the Rust
+    null.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -7916,6 +7920,40 @@ random token.
   label above ASCII over 40 bytes unless that PHP has the measured ICU
   and PCRE2, in which case it also measures the class table again and
   compares it; the note form's e2e case covers a failure and a pass.
+- **P2R-907** A redirect of P2R-903 MAY also have the links
+  `->withInput()` without arguments and `->withErrors(['<key>' =>
+  <value>, ..])` of one literal array with string literal keys and string
+  values, in any order with its `with` links. `withInput()` MUST flash the
+  request's whole input as `_old_input`, the password keys and `_token`
+  too; `withErrors` MUST flash `errors`, a `ViewErrorBag` whose `default`
+  `MessageBag` holds each key's value as its one message (a later pair of
+  a key in the place of the first), in the order of the chain, so the
+  next view's `old()` and `@error` read them (P2R-905). The redirect goes
+  to the route, whatever the `Referer` says. Another `withErrors` stops
+  with `->withErrors() on a redirect converts only of one literal array
+  of string literal keys and string values (P2R-907)`; another link
+  leaves the method outside the form (P2R-781).
+- **P2R-908** In a method of P2R-903, `Validator::make($request->only('<key>',
+  ..), [<rules>])`, where `Validator` resolves to
+  `Illuminate\Support\Facades\Validator` and the rules are those of
+  P2R-905 for keys among `only`'s, followed by `->fails()`, or assigned
+  once to a variable that only `->fails()` reads, MUST give whether a key
+  fails its rules, as Laravel's validator decides it for P2R-905. Any
+  other read of the variable or second assignment leaves the method
+  outside the form (P2R-781); other arguments stop with
+  `Validator::make() in a site converts only of $request->only('<key>',
+  ..) and a literal array of rules of validate() for those keys, read only
+  by ->fails() (P2R-908)`.
+- **P2R-909** A flashed old input value that is an array (a field posted
+  as `<key>[]`, flashed by P2R-905 or P2R-907) MUST make `{{ old('<key>')
+  }}` throw as `e()` does, which Laravel answers with its 500 (P2R-788),
+  and MUST read as null in any other use of `old('<key>')`, so a strict
+  comparison with a string is false as in PHP. Measured on the note form
+  on PHP 8.3 and 8.6 on 2 Dec 2026, both byte for byte apart from the
+  token: a note without the check field, or with a wrong one, redirects
+  to the form with the whole old input and the check's error; a check
+  sent as an array fails the `string` rule before `string()` reads it,
+  and the next page answers 500.
 
 ## Spec checklist
 

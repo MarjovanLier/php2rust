@@ -786,6 +786,9 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   PCRE2 10.49 and ICU 79.1, or without the intl extension: a character that those tables
   class otherwise, or a domain label above ASCII whose ASCII form is near 63 bytes or the
   whole form near 255, can pass on one side and fail on the other.
+- A view's `old('<key>')` when the old input of that key is an array, other than in
+  `{{ old('<key>') }}` (500 on both sides) or a strict comparison with a string: PHP gives
+  the array, the Rust null.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

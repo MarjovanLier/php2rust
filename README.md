@@ -65,7 +65,9 @@ when the panel's provider names its path as `->path('<prefix>')`, php2rust leave
 files under `app/Filament/` and `app/Providers/Filament/` and the user model that implements
 `FilamentUser`, and converts the rest. Deploy both apps on one database and one `storage/`,
 and send `/<prefix>`, the paths under it and Livewire's paths under `/livewire/` to the PHP
-app, every other path to the converted server.
+app, every other path to the converted server. As for a PHP site, the web server in front
+serves the files under `public/` (such as `robots.txt` and Vite's `build/`); the converted
+server answers only the app's routes.
 
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
 behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all
@@ -813,6 +815,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - A site's admin panel path and Livewire's paths (P2R-919): the converted server answers
   them as its own routes do, where PHP serves the panel; the split deployment sends them to
   PHP, so a visitor never sees the difference.
+- A file under a site's `public/`: the converted server answers only the app's routes; the
+  web server in front serves these files, as it does for the PHP site.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

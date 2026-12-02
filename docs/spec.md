@@ -6916,7 +6916,7 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   `Some(..)`, whether the place holds the string or lends it, and any
   other string inside `Some(..)` goes through `String::from(..)`.
   The seo component of a measured site writes `$time = $seo instanceof
-  SeoData ? $seo->publishedTime : null;`.
+  PageMeta ? $seo->publishedTime : null;`.
 - **P2R-748** A read `$o-><p>` of a property of type `?T`, where `T` is
   `string`, `int`, `float` or `bool`, `$o` is `$this` in a class, or a
   variable or other value of a class, with no property that can change
@@ -6937,7 +6937,7 @@ under `php -S` on PHP 8.3 to 8.6 on 30 Nov 2026.
   first arm mentions `$v`, and tests `v.is_some()` otherwise; the other
   operands convert as conditions, and the bindings hold for the rest of
   the chain and the first arm, as P2R-104's chain does in an `if`. A
-  site's seo component writes `$seo instanceof SeoData && $seo->imageAlt
+  site's seo component writes `$seo instanceof PageMeta && $seo->imageAlt
   ? $seo->imageAlt : '<default>'`.
 
 ## 75. Laravel's own config files in a site (ADR 0018, decision 11)
@@ -7300,9 +7300,9 @@ cookies of the later request are written over the stored ones.
 
 ## 79. A controller that returns a view (ADR 0018, decision 5)
 
-A site's pages read rows through a controller: `Route::get('/fees',
-[PageController::class, 'fees'])->name('fees')`, whose method reads a
-model and returns `view('public.fees', compact('page'))`. Measured on the
+A site's pages read rows through a controller: `Route::get('/prices',
+[PageController::class, 'prices'])->name('prices')`, whose method reads a
+model and returns `view('pages.page', compact('page'))`. Measured on the
 demo site under `php -S` on PHP 8.3 and 8.6 on 1 Dec 2026, such a page
 answers as a closure's view does (P2R-761), with the data's keys as the
 view's variables; a null model takes the view's `@else`.

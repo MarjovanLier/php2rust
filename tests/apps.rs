@@ -990,8 +990,10 @@ fn cargo_test(dir: &Path) {
         )
         .join("app-crates");
     for command in [["clean", "--package=app"], ["test", "--quiet"]] {
+        // Without debug info, which no test reads, the app crates take a third of the disk.
         let run = Command::new("cargo")
             .env("RUSTFLAGS", "-D warnings")
+            .env("CARGO_PROFILE_DEV_DEBUG", "false")
             .args(command)
             .arg("--manifest-path")
             .arg(dir.join("out/Cargo.toml"))

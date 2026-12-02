@@ -42,6 +42,11 @@ fancy-regex = "=0.20.2"
 # lockfile through Mago.
 serde_json = "=1.0.152"
 
+# The dependencies keep no debug info in a dev or test build, which made target/ grow past
+# 40 GB with the app crates the tests build; php2rust's own code keeps it.
+[profile.dev.package."*"]
+debug = false
+
 # The Kani proofs sit behind cfg(kani); see scripts/prove.sh.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

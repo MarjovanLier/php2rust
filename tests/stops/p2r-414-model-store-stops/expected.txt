@@ -6,7 +6,7 @@ input.php:170:12: the model declares neither $fillable with keys nor $guarded = 
 input.php:175:65: a value of create must have the PHP type of its field, because Laravel keeps it as given (P2R-411)
 input.php:180:12: create must name the field size, which cannot be null or whose column has a default that the created model would not read (P2R-411)
 input.php:185:12: the column day of the table dateds cannot be null, has no default and is left out of the struct, so create cannot give it a value (P2R-411)
-input.php:190:12: Laravel writes created_at and updated_at on create, so the table stampeds needs both, as columns the struct leaves out, or the model $timestamps = false (P2R-411)
+input.php:190:12: Laravel writes created_at and updated_at on create, so the table stampeds needs both, or the model $timestamps = false (P2R-411)
 input.php:195:12: the column active of the table flaggeds cannot be null, has no default and is left out of the struct, so create cannot give it a value (P2R-411)
 input.php:200:12: the column day of the table nulleds cannot be null, has no default and is left out of the struct, so create cannot give it a value (P2R-411)
 input.php:205:12: the column day of the table wrappeds cannot be null, has no default and is left out of the struct, so create cannot give it a value (P2R-411)

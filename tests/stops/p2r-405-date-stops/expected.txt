@@ -1,3 +1,3 @@
 input.php:23:12: of DateTime only DateTime::createFromFormat() and format() convert, and of Carbon also toIso8601String() and toW3cString() (P2R-330, P2R-405)
 input.php:28:12: this class has no method of that name (P2R-135)
-input.php:33:12: create of a model whose struct keeps the date created_at is not supported yet, because Laravel stores a date in its own format (P2R-405)
+input.php:33:42: create cannot name the date created_at, because Laravel stores a date in its own format (P2R-405)

@@ -180,16 +180,20 @@ impl Converter<'_> {
         let sqlite = model.and_then(|model| {
             let fields = model.fields.as_ref().ok()?;
             let rules = model.store.as_ref().ok()?;
-            Some((rules.table.as_str(), fields.as_slice(), rules.soft_deletes))
+            Some((
+                rules.table.as_str(),
+                fields.as_slice(),
+                (rules.soft_deletes, rules.timestamps),
+            ))
         });
         match (sqlite, uses) {
             // Every model of an app can be bound by a route (P2R-714).
-            (Some((table, fields, soft_deletes)), uses) if self.app => {
+            (Some((table, fields, (soft_deletes, timestamps))), uses) if self.app => {
                 let uses = uses.cloned().unwrap_or_default();
                 lines.extend(app_store_lines(
                     name,
                     php_name,
-                    (table, soft_deletes),
+                    (table, soft_deletes, timestamps),
                     fields,
                     &uses,
                 ));
@@ -1022,6 +1026,20 @@ impl Converter<'_> {
         };
         let name = self.classes[index].rust_name.clone();
         let fields = self.classes[index].fields.clone();
+        // The columns the struct keeps as dates (P2R-405).
+        let key = &self.classes[index].key;
+        let dates: HashSet<String> = self
+            .models
+            .iter()
+            .find(|model| model.key == *key)
+            .and_then(|model| model.fields.as_ref().ok())
+            .map(|kept| {
+                kept.iter()
+                    .filter(|field| field.kind == Kind::Date)
+                    .map(|field| field.column.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut values: Vec<(String, RExpr)> = Vec::new();
         let mut named: HashSet<Vec<u8>> = HashSet::new();
         for element in array.elements.iter() {
@@ -1075,6 +1093,15 @@ impl Converter<'_> {
                 self.refuse(entry.value, *reason);
                 return None;
             }
+            // Laravel stores a date in its own format (`fromDateTime`), which the value of a
+            // field would not follow, and writes the timestamps itself (P2R-405).
+            if dates.contains(&column) {
+                self.refuse(
+                    entry.key,
+                    format!("create cannot name the date {column}, because Laravel stores a date in its own format (P2R-405)"),
+                );
+                return None;
+            }
             let expr = self.store_value(entry.value, &field.ty)?;
             values.push((field.rust_name.clone(), expr));
         }
@@ -1099,6 +1126,16 @@ impl Converter<'_> {
                 continue;
             }
             let column = String::from_utf8_lossy(&field.php_name).into_owned();
+            // The store writes the time of the create into a kept timestamp (P2R-411).
+            if store.timestamps && (column == "created_at" || column == "updated_at") {
+                let unset = if matches!(field.ty, RustType::Option(_)) {
+                    RExpr::None
+                } else {
+                    RExpr::Str(String::new())
+                };
+                values.push((field.rust_name.clone(), unset));
+                continue;
+            }
             if !matches!(field.ty, RustType::Option(_)) || rules.defaults.contains(&column) {
                 self.refuse(
                     node,
@@ -2008,7 +2045,7 @@ fn store_lines(name: &str, php_name: &str, uses: &BTreeSet<StoreOp>) -> Vec<Stri
 fn app_store_lines(
     name: &str,
     php_name: &str,
-    (table, soft_deletes): (&str, bool),
+    (table, soft_deletes, timestamps): (&str, bool, bool),
     fields: &[Field],
     uses: &BTreeSet<StoreOp>,
 ) -> Vec<String> {
@@ -2115,11 +2152,40 @@ fn app_store_lines(
             continue;
         }
         let written: Vec<&Field> = fields.iter().filter(|field| field.column != "id").collect();
-        let insert = if written.is_empty() {
+        // Laravel writes the time of the create into both timestamps, in the field the struct
+        // keeps or else in the column alone (P2R-411).
+        let stamps: &[&str] = if timestamps {
+            &["created_at", "updated_at"]
+        } else {
+            &[]
+        };
+        let mut columns: Vec<String> = written.iter().map(|field| quoted(&field.column)).collect();
+        let mut values: Vec<String> = written
+            .iter()
+            .map(|field| format!("row.{}", field.rust_name))
+            .collect();
+        let mut stamped = Vec::new();
+        for stamp in stamps {
+            match fields.iter().find(|field| field.column == *stamp) {
+                Some(field) => stamped.push(format!(
+                    "        row.{} = {};",
+                    field.rust_name,
+                    if field.nullable {
+                        "Some(now.clone())"
+                    } else {
+                        "now.clone()"
+                    }
+                )),
+                None => {
+                    columns.push(quoted(stamp));
+                    values.push("now".to_owned());
+                }
+            }
+        }
+        let insert = if columns.is_empty() {
             format!("insert into {} default values", quoted(table))
         } else {
-            let columns: Vec<String> = written.iter().map(|field| quoted(&field.column)).collect();
-            let places: Vec<String> = (1..=written.len()).map(|at| format!("?{at}")).collect();
+            let places: Vec<String> = (1..=columns.len()).map(|at| format!("?{at}")).collect();
             format!(
                 "insert into {} ({}) values ({})",
                 quoted(table),
@@ -2127,13 +2193,15 @@ fn app_store_lines(
                 places.join(", ")
             )
         };
-        let values: Vec<String> = written
-            .iter()
-            .map(|field| format!("row.{}", field.rust_name))
-            .collect();
         lines.extend([
             String::new(),
             format!("    pub fn store_create(mut row: {name}) -> {name} {{"),
+        ]);
+        if timestamps {
+            lines.push("        let now = crate::php2rust::database::now_text();".to_owned());
+        }
+        lines.extend(stamped);
+        lines.extend([
             "        let connection = crate::php2rust::database::connection();".to_owned(),
             "        connection".to_owned(),
             format!(
@@ -2791,6 +2859,8 @@ pub(super) struct StoreRules {
     pub(super) create: Result<CreateRules, String>,
     /// True for a model that uses `SoftDeletes`, which a route does not bind (P2R-714).
     pub(super) soft_deletes: bool,
+    /// True while the model keeps `created_at` and `updated_at`, which `create` writes.
+    pub(super) timestamps: bool,
 }
 
 /// What `create` needs of a model (P2R-411).
@@ -2848,6 +2918,7 @@ fn store_rules(
         retyped,
         create: create_rules(class, table, columns, fields, timestamps),
         soft_deletes,
+        timestamps,
     })
 }
 
@@ -2859,22 +2930,15 @@ fn create_rules(
     timestamps: bool,
 ) -> Result<CreateRules, String> {
     let field = |name: &str| fields.iter().any(|field| field.column == name);
-    // Laravel stores a date in its own format (`fromDateTime`), which the stored text of a
-    // field would not follow (P2R-405).
-    if let Some(date) = fields.iter().find(|field| field.kind == Kind::Date) {
-        return Err(format!(
-            "create of a model whose struct keeps the date {} is not supported yet, because Laravel stores a date in its own format (P2R-405)",
-            date.column
-        ));
-    }
-    // Laravel writes both timestamps on every create while the model keeps them.
+    // Laravel writes both timestamps on every create while the model keeps them, also into
+    // a field the struct keeps (P2R-405, P2R-411).
     if timestamps {
         let both = ["created_at", "updated_at"]
             .iter()
-            .all(|name| columns.iter().any(|c| c.name == *name) && !field(name));
+            .all(|name| columns.iter().any(|c| c.name == *name));
         if !both {
             return Err(format!(
-                "Laravel writes created_at and updated_at on create, so the table {table} needs both, as columns the struct leaves out, or the model $timestamps = false (P2R-411)"
+                "Laravel writes created_at and updated_at on create, so the table {table} needs both, or the model $timestamps = false (P2R-411)"
             ));
         }
     }

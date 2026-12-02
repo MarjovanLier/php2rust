@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Models\Letter;
 use App\Models\Page;
 use App\Models\Tag;
 use Illuminate\Contracts\View\View;
@@ -68,6 +69,13 @@ final class PageController extends Controller
             ->paginate(5);
 
         return view('pages.index', compact('pages'));
+    }
+
+    public function letter(): View
+    {
+        $letter = Letter::query()->findOrFail(1);
+
+        return view('pages.letter', compact('letter'));
     }
 
     public function tagged(string $slug): View

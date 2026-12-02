@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Models\Letter;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -48,6 +49,14 @@ final class NoteController extends Controller
         }
 
         Log::error('A note went through, {missing} stays');
+
+        Letter::query()->create([
+            'name' => $request->string('name')->toString(),
+            'email' => $request->string('email')->toString(),
+            'phone' => $request->filled('phone') ? $request->string('phone')->toString() : null,
+            'body' => $request->string('note-text')->toString(),
+            'mood' => $request->string('mood')->toString(),
+        ]);
 
         return redirect()->route('note')->with('status', 'Thanks, your note is with us.');
     }

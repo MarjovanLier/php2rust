@@ -7892,11 +7892,14 @@ random token.
   differ as P2R-60 lists. Measured on PHP 8.3 to 8.6 with intl (ICU
   79.1) and PCRE2 10.49 on 2 Dec 2026 against the demo's vendor: no
   difference over every code point in five forms (5,560,315 values, on
-  8.3 and 8.6) and over 600,000 seeded addresses; a crate test fuzzes the seeded
-  addresses against the PHP that runs it, with code points of Unicode 6
-  and short labels unless that PHP has the measured ICU and PCRE2, and
-  the note form's e2e case covers a failure, a pass and a label whose
-  ASCII form passes 255 bytes on both sides.
+  8.3 and 8.6) and over 600,000 seeded addresses. The 255-byte case
+  answered the same over HTTP on both sides, on 8.3 and 8.6 with intl;
+  without intl (PCRE2 10.42 and 10.44 in the `php:<version>-cli` images
+  CI uses) PHP passes it. A crate test fuzzes 20,000 seeded addresses
+  against the PHP that runs it, with code points of Unicode 6 and no
+  label above ASCII over 40 bytes unless that PHP has the measured ICU
+  and PCRE2, in which case it also measures the class table again and
+  compares it; the note form's e2e case covers a failure and a pass.
 
 ## Spec checklist
 

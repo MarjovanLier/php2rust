@@ -203,6 +203,8 @@ struct Checks<'ast, 'arena> {
     assignments: Vec<&'ast Assignment<'arena>>,
     /// Each `->fails()` without arguments.
     fails: Vec<&'ast MethodCall<'arena>>,
+    /// Each method call (P2R-911).
+    calls: Vec<&'ast MethodCall<'arena>>,
     /// Each static call.
     statics: Vec<&'ast StaticMethodCall<'arena>>,
     /// Each variable by name.
@@ -222,6 +224,7 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Checks<'ast, 'arena>> for CheckWalker {
         node: &'ast MethodCall<'arena>,
         found: &mut Checks<'ast, 'arena>,
     ) {
+        found.calls.push(node);
         if matches!(&node.method, ClassLikeMemberSelector::Identifier(name)
             if name.value.eq_ignore_ascii_case(b"fails"))
             && node.argument_list.arguments.is_empty()
@@ -349,6 +352,125 @@ fn check_pieces(
                 start,
                 end,
                 text: String::from_utf8_lossy(name).into_owned(),
+                copied: Vec::new(),
+            });
+        }
+    }
+    Some(pieces)
+}
+
+/// The pieces that lower `$v = $request->validate([<rules>]);` whose `$v` only
+/// `->create($v)` reads: the assignment keeps the call alone, and the argument becomes the
+/// map of each rule's key to the typed read its rules fix, `$request->string('<key>')
+/// ->toString()`, or null for an empty nullable key; `None` for any other use (P2R-911).
+fn validated_pieces(method: &Method<'_>) -> Option<Vec<Piece>> {
+    let mut found = Checks::default();
+    CheckWalker.walk_method(method, &mut found);
+    let span_of = |span: mago_span::Span| (span.start.offset as usize, span.end.offset as usize);
+    let is_request = |expression: &Expression<'_>| matches!(expression, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$request");
+    let mut pieces = Vec::new();
+    for assignment in &found.assignments {
+        let Expression::Call(Call::Method(validate)) = assignment.rhs else {
+            continue;
+        };
+        let named = matches!(&validate.method, ClassLikeMemberSelector::Identifier(name)
+            if name.value.eq_ignore_ascii_case(b"validate"));
+        if !named || !is_request(validate.object) {
+            continue;
+        }
+        let Expression::Variable(Variable::Direct(variable)) = assignment.lhs else {
+            return None;
+        };
+        if !matches!(assignment.operator, AssignmentOperator::Assign(_)) {
+            return None;
+        }
+        // The rules' keys, each with the typed read that its rules fix.
+        let arguments = positional(&validate.argument_list)?;
+        let [Expression::Array(rules)] = arguments.as_slice() else {
+            return None;
+        };
+        // A key whose rules fix no string type, or rules outside P2R-905, are not lowered:
+        // the call's own stop or P2R-20's names the problem.
+        let entries = (|| {
+            let mut entries = Vec::new();
+            for element in rules.elements.iter() {
+                let ArrayElement::KeyValue(pair) = element else {
+                    return None;
+                };
+                let key = literal(pair.key)?;
+                let names: Vec<String> = match pair.value {
+                    Expression::Array(list) => list
+                        .elements
+                        .iter()
+                        .map(|element| match element {
+                            ArrayElement::Value(value) => literal(value.value),
+                            _ => None,
+                        })
+                        .collect::<Option<_>>()?,
+                    other => literal(other)?.split('|').map(str::to_owned).collect(),
+                };
+                let typed = names
+                    .iter()
+                    .any(|name| name == "string" || name == "email" || name.starts_with("in:"));
+                if !typed {
+                    return None;
+                }
+                let quoted = format!("'{}'", key.replace('\\', "\\\\").replace('\'', "\\'"));
+                let read = format!("$request->string({quoted})->toString()");
+                let value = if names.iter().any(|name| name == "nullable") {
+                    format!("($request->filled({quoted}) ? {read} : null)")
+                } else {
+                    read
+                };
+                entries.push(format!("{quoted} => {value}"));
+            }
+            Some(entries)
+        })();
+        let Some(entries) = entries else {
+            continue;
+        };
+        let name = variable.name;
+        let reads: Vec<&&DirectVariable<'_>> = found
+            .variables
+            .iter()
+            .filter(|other| other.name == name && !std::ptr::eq(**other, variable))
+            .collect();
+        let creates: Vec<&&MethodCall<'_>> = found
+            .calls
+            .iter()
+            .filter(|call| {
+                matches!(&call.method, ClassLikeMemberSelector::Identifier(method)
+                    if method.value.eq_ignore_ascii_case(b"create"))
+                    && matches!(positional(&call.argument_list).as_deref(),
+                        Some([Expression::Variable(Variable::Direct(read))]) if read.name == name)
+            })
+            .collect();
+        if reads.len() != creates.len()
+            || found
+                .assignments
+                .iter()
+                .filter(|other| matches!(other.lhs, Expression::Variable(Variable::Direct(written)) if written.name == name))
+                .count()
+                != 1
+        {
+            return None;
+        }
+        // `$v = ` goes, and the call stays as the statement.
+        let (start, _) = span_of(assignment.span());
+        let (end, _) = span_of(validate.span());
+        pieces.push(Piece {
+            start,
+            end,
+            text: String::new(),
+            copied: Vec::new(),
+        });
+        let record = format!("[{}]", entries.join(", "));
+        for read in reads {
+            let (start, end) = span_of(read.span());
+            pieces.push(Piece {
+                start,
+                end,
+                text: record.clone(),
                 copied: Vec::new(),
             });
         }
@@ -953,6 +1075,7 @@ fn method_pieces(
     // (P2R-903); one that does not stops.
     if returns_redirect {
         pieces.extend(check_pieces(method, source, resolve)?);
+        pieces.extend(validated_pieces(method)?);
         let mut found = Vec::new();
         Returns.walk_method(method, &mut found);
         if found.is_empty() {

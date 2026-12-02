@@ -4412,7 +4412,7 @@ fn a_redirect_outside_its_form_stops() {
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
             "'mood' => ['required', 'email:rfc,dns'],",
-            "NoteController.php:27:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+            "NoteController.php:27:22: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
         ),
         (
             "->withErrors(['check' => self::CHECK_FAILED]);",
@@ -4428,6 +4428,16 @@ fn a_redirect_outside_its_form_stops() {
             "if ($checkRules->fails() ||",
             "if ($checkRules === null ||",
             "NoteController.php:20:21: a page of a controller converts only as one return",
+        ),
+        (
+            "Letter::query()->create($validated);",
+            "Letter::query()->create($validated);\n        Letter::query()->create(['name' => $validated['name']]);",
+            "NoteController.php:20:21: a page of a controller converts only as one return",
+        ),
+        (
+            "'phone' => ['nullable', 'string', 'max:20'],",
+            "'phone' => ['nullable', 'max:20'],",
+            "NoteController.php:53:9: create converts only with one map of the row's values written [..] (P2R-411)",
         ),
         (
             "'code' => 7,",

@@ -14,8 +14,8 @@
         <p class="error">{{ $message }}</p>
     @enderror
     <input name="homepage" value="">
-    <textarea name="note-text">{{ old('note-text') }}</textarea>
-    @error('note-text')
+    <textarea name="body">{{ old('body') }}</textarea>
+    @error('body')
         <p class="error">{{ $message }}</p>
     @enderror
     <select name="mood">

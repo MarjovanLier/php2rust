@@ -7612,7 +7612,23 @@ list of entries, writes them as XML text and answers it with
   field, stably, so equal values keep the creation order, with null
   first ascending and last descending, as SQLite sorts the rows Laravel
   reads (measured with SQLite 3.54.1 through PHP on 1 Dec 2026: equal
-  values in id order, also after a `where`). Any other `orderBy`, and one
+  values in id order, also after a `where`). Where an index, a unique
+  index or a primary key that the migrations declare starts with `<c>`
+  (other than `id`), SQLite walks that index instead of sorting: equal
+  values then come in falling id order for `desc`, and in id order
+  ascending. Such a chain stops when a link is no `where`, `whereNull` or
+  `whereNotNull` of `<c>` or of a column without an index, because SQLite
+  may then walk the other index, with `the order of rows with equal <c>
+  depends on the index SQLite picks, because a link of this chain is not
+  a where of a column without an index or of <c> itself (P2R-793)`; a
+  migration that drops an index stops by P2R-400. A chain through a
+  relation (P2R-799) keeps the pivot's order for equal values, because
+  SQLite reads the pivot by its index of the parent and then sorts.
+  Measured on the demo site on PHP 8.3 to 8.6 on 2 Dec 2026, with
+  `EXPLAIN QUERY PLAN`: with an index of `created_at`, the diary ordered
+  by it descending lists equal times 11, 10, 9 and 6, 5, and without one
+  9, 10, 11 and 5, 6; with an index of `title`, the tag list still lists
+  equal titles in the pivot's order. Any other `orderBy`, and one
   before another operation, stops with `orderBy and orderByDesc convert
   only of a field of the struct, before get() (P2R-719, P2R-793)`.
 - **P2R-794** In an app with the SQLite store, the rows of a model that

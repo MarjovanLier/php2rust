@@ -5120,7 +5120,46 @@ fn the_config_names_the_cookie_and_refuses_a_driver() {
 }
 "#;
 
-/// P2R-728: each file of an admin panel on Filament stops by name and is not converted.
+/// P2R-919: an admin panel whose provider names its path stays in PHP: its files and the
+/// user model only it reads are left out, and the site converts.
+#[test]
+fn an_admin_panel_behind_a_split_deployment_is_left_out() {
+    let Some(dir) = site("split", |root| {
+        for (path, text) in [
+            (
+                "app/Filament/Resources/NoteResource.php",
+                "<?php\n\nnamespace App\\Filament\\Resources;\n\nfinal class NoteResource extends Missing {}\n",
+            ),
+            (
+                "app/Providers/Filament/AdminPanelProvider.php",
+                "<?php\n\nnamespace App\\Providers\\Filament;\n\nfinal class AdminPanelProvider extends Missing\n{\n    public function panel($panel)\n    {\n        return $panel->default()->id('admin')->path('manage');\n    }\n}\n",
+            ),
+            (
+                "app/Models/User.php",
+                "<?php\n\nnamespace App\\Models;\n\nuse Filament\\Models\\Contracts\\FilamentUser;\nuse Illuminate\\Foundation\\Auth\\User as Authenticatable;\n\nclass User extends Authenticatable implements FilamentUser\n{\n}\n",
+            ),
+        ] {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
+            fs::write(file, text).expect("write");
+        }
+    }) else {
+        return;
+    };
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let written = fs::read_to_string(dir.join("out/lib.rs")).unwrap_or_default();
+    assert!(!written.contains("AdminPanelProvider") && !written.contains("NoteResource"));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// P2R-728: each file of an admin panel on Filament stops by name and is not converted,
+/// and a provider that names no path stops by P2R-919.
 #[test]
 fn an_admin_panel_on_filament_stops() {
     let Some(dir) = site("panel", |root| {
@@ -5143,7 +5182,7 @@ fn an_admin_panel_on_filament_stops() {
     stops(
         &dir,
         &format!(
-            "app/app/Filament/Resources/NoteResource.php:1:1: {message}\napp/app/Providers/Filament/AdminPanelProvider.php:1:1: {message}\n"
+            "app/app/Filament/Resources/NoteResource.php:1:1: {message}\napp/app/Providers/Filament/AdminPanelProvider.php:1:1: the admin panel's provider names its path only as ->path('<prefix>') of a string literal (P2R-919)\n"
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");

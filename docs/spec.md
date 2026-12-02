@@ -733,6 +733,9 @@ requirement IDs.
     outside `{{ old('<key>') }}` and a strict comparison with a string:
     PHP gives the array (true for `!== null`, kept by `??`), the Rust
     null.
+  - An exception that Laravel reports in a site (a 500 of P2R-788):
+    Laravel writes its record with the stack trace into the log of
+    P2R-910, the converted site writes none.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -7957,6 +7960,38 @@ random token.
   to the form with the whole old input and the check's error; a check
   sent as an array fails the `string` rule before `string()` reads it,
   and the next page answers 500.
+- **P2R-910** In a site, `Log::<level>(<message>)` and
+  `Log::<level>(<message>, ['<key>' => <value>, ..])` as a statement,
+  where `Log` resolves to `Illuminate\Support\Facades\Log`, `<level>` is
+  one of `debug`, `info`, `notice`, `warning`, `error`, `critical`,
+  `alert` and `emergency`, `<message>` a string and each `<value>` a
+  string, an int, a bool, null or a nullable string, MUST append the
+  record that Laravel 13's `single` channel writes with Monolog 3.13:
+  `[<time>] <app.env>.<LEVEL>: <message> <context> ` and a line feed,
+  where `<time>` is the time in UTC as `Y-m-d H:i:s`, `<context>` is the
+  context's JSON with `JSON_UNESCAPED_SLASHES` and
+  `JSON_UNESCAPED_UNICODE` or nothing for an empty context, and every
+  part goes through Monolog's `LineFormatter` once, which builds the line
+  from its parsed template, so a `%..%` inside a value stays as it is:
+  each `\r` or `\n` escape not after a backslash in a part that starts
+  with `{` or `[` becomes a line feed. With `replace_placeholders`, each
+  `{<key>}` of the message takes its value as `strtr` does (null and
+  false empty, true `1`). A record below the channel's `level` is not
+  written. The file is the channel's `path`, made with its folder when
+  missing. At start the server MUST end with P2R-752's line unless
+  `logging.default` is `single`, or `stack` whose `channels` are
+  `single` alone, and the `single` channel's `driver` is `single` with a
+  `level` of those eight words. Any other `Log` call stops with `Log
+  converts only as a statement Log::<level>('<message>', ['<key>' =>
+  <value>, ..]) of a string message and string, int, bool or null values
+  (P2R-910)`. An exception that Laravel reports writes its record with a
+  stack trace, which the converted site does not write (P2R-60).
+  Measured on the note form on PHP 8.3 and 8.6 on 2 Dec 2026: the records
+  agree byte for byte apart from the time, and the note form's e2e case
+  compares them on both sides; a crate test fuzzes 3,000 seeded messages
+  and contexts against Monolog's `LineFormatter` and
+  `PsrLogMessageProcessor` on the demo's vendor, with placeholders,
+  `%..%` words, escapes, U+2028 and every value kind.
 
 ## Spec checklist
 

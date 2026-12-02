@@ -6,7 +6,7 @@ class Limits
 {
     public const int MAX = 3;
 
-    public const string JOINED = 'a' . 'b';
+    public const string JOINED = 'a' . 1;
 
     public static function capped(int $n = self::MAX): int
     {

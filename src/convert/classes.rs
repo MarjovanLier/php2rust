@@ -2075,6 +2075,25 @@ impl Converter<'_> {
             {
                 self.expression(value)
             }
+            // String literals joined by `.`, which PHP folds into one string.
+            Expression::Binary(binary)
+                if matches!(binary.operator, BinaryOperator::StringConcat(_)) =>
+            {
+                let mut joined = String::new();
+                for part in [binary.lhs, binary.rhs] {
+                    let (text, ty) = self.constant_value(part)?;
+                    // A number or bool joins as PHP's string of it, which this form leaves out.
+                    let (RExpr::Str(text), RustType::String) = (text, ty) else {
+                        self.refuse(
+                            part,
+                            "a constant's value joins only string literals with . (P2R-156)",
+                        );
+                        return None;
+                    };
+                    joined.push_str(&text);
+                }
+                Some((RExpr::Str(joined), RustType::String))
+            }
             _ => {
                 self.refuse(
                     value,

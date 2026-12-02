@@ -1,4 +1,4 @@
-input.php:9:34: a constant's value must be a literal or a case of an enum of this file (P2R-156)
+input.php:9:40: a constant's value joins only string literals with . (P2R-156)
 input.php:11:44: a parameter default must be a literal, null, [], an enum case or a string constant (P2R-168)
 input.php:16:47: a parameter default must be a literal, null, [], an enum case or a string constant (P2R-168)
 input.php:21:45: a parameter default must be a literal, null, [], an enum case or a string constant (P2R-168)

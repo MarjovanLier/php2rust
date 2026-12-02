@@ -13,6 +13,7 @@ enum Mode
     const COPY = self::SUM;
     const A = 1, B = 2;
     const LATE = static::Fast;
+    const JOINED = 'a' . 1;
 }
 
 final readonly class Limits

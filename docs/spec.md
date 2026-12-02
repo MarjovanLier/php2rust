@@ -1649,7 +1649,10 @@ file. Converting several files together is a later slice.
   constants, one per `const` statement, with or without a visibility,
   `final` and a type. The value MUST be an int or float literal, with or
   without unary minus, a bool literal, a single- or double-quoted string
-  literal (P2R-49), or a case of an enum of the file (`self::Small`,
+  literal (P2R-49), string literals joined by `.`, which become one
+  string literal as PHP folds them (a join with another part stops with
+  `a constant's value joins only string literals with . (P2R-156)`), or a
+  case of an enum of the file (`self::Small`,
   `Size::Small`). Each constant MUST become `pub const NAME: T = value;`,
   where `T` is the Rust type of the declared type or, without one, of the
   value: `i64`, `f64`, `bool`, `&str`, or the enum; the declared type
@@ -1665,7 +1668,7 @@ file. Converting several files together is a later slice.
   P2R-50 a read of an int constant has the constant's value, as a literal
   does: arithmetic on it that overflows, and `%` or `intdiv()` by a
   constant 0, stop the conversion. These stop the conversion: a value of
-  any other form (an expression, another constant, a list or an array
+  any other form (another expression, another constant, a list or an array
   other than the string map of P2R-281 and the string list of P2R-820,
   heredoc, and a
   case written `static::Small`, which PHP rejects in a constant's value and

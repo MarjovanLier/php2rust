@@ -3,6 +3,11 @@
 use indexmap::IndexMap;
 
 #[derive(Clone, Debug)]
+pub struct YearShape {
+    pub year: i64,
+}
+
+#[derive(Clone, Debug)]
 pub enum ListOrString {
     List(Vec<i64>),
     String(String),
@@ -12,6 +17,12 @@ pub enum ListOrString {
 pub enum MapOrString {
     Map(IndexMap<i64, String>),
     String(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum StringOrYearShape {
+    String(String),
+    YearShape(YearShape),
 }
 
 pub fn links(elements: &[MapOrString], current: i64) -> String {
@@ -58,6 +69,13 @@ pub fn lists(elements: &[ListOrString]) -> String {
     return out;
 }
 
+pub fn year_of(value: &StringOrYearShape) -> i64 {
+    if let StringOrYearShape::YearShape(value) = value {
+        return value.year;
+    }
+    return 0;
+}
+
 fn main() {
     print!(
         "{}",
@@ -76,6 +94,26 @@ fn main() {
             2
         )
     );
+    print!("\n");
+    print!(
+        "{}",
+        links(
+            &[
+                MapOrString::Map(IndexMap::from([
+                    (0, String::from("a")),
+                    (1, String::from("b"))
+                ])),
+                MapOrString::String(String::from("..."))
+            ],
+            1
+        )
+    );
+    print!("\n");
+    print!(
+        "{}",
+        year_of(&StringOrYearShape::YearShape(YearShape { year: 2026 }))
+    );
+    print!("{}", year_of(&StringOrYearShape::String(String::from("x"))));
     print!("\n");
     print!("{}", links(&[], 1));
     print!("|\n");

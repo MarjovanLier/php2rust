@@ -32,7 +32,7 @@ impl Converter<'_> {
                 _ => None,
             })
             .collect();
-        let line = arguments
+        let found = arguments
             .as_deref()
             .and_then(|arguments| arguments.first())
             .and_then(|key| literal(key))
@@ -40,14 +40,30 @@ impl Converter<'_> {
                 self.translations
                     .iter()
                     .find(|(known, _)| *known == key)
-                    .map(|(_, line)| line.clone())
+                    .cloned()
             });
-        let (Some(arguments), Some(line)) = (arguments, line) else {
+        let (Some(arguments), Some((key, line))) = (arguments, found) else {
             self.refuse_expression(node, FORM);
             return None;
         };
+        let Some(line) = line else {
+            self.refuse_expression(
+                node,
+                format!("__('{key}') reads an item of Laravel's lang/en files that is no string, which __() returns as it is (P2R-796)"),
+            );
+            return None;
+        };
+        // Laravel's line where `app.locale` or `app.fallback_locale` is `en`, else the key.
+        let line = if line == key {
+            RExpr::Str(line)
+        } else {
+            RExpr::Call(
+                "crate::php2rust::web::english_line".to_owned(),
+                vec![RExpr::Str(line), RExpr::Str(key)],
+            )
+        };
         let replace = match arguments.as_slice() {
-            [_] => return Some((RExpr::Str(line), RustType::String)),
+            [_] => return Some((line, RustType::String)),
             [_, Expression::Array(array)] => array,
             _ => {
                 self.refuse_expression(node, FORM);
@@ -79,7 +95,11 @@ impl Converter<'_> {
             RExpr::Call(
                 "crate::php2rust::web::translated".to_owned(),
                 vec![
-                    RExpr::Str(line),
+                    // `translated` takes a `&str`.
+                    match line {
+                        call @ RExpr::Call(..) => RExpr::Ref(Box::new(call)),
+                        text => text,
+                    },
                     RExpr::Raw(format!(
                         "&[{}]",
                         pairs

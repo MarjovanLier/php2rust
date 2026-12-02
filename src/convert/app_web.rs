@@ -587,6 +587,18 @@ pub fn current_url_now() -> String {
     current_request(current_url)
 }
 
+/// `__('<group>.<item>')`: Laravel's English `line` where `app.locale` or
+/// `app.fallback_locale` is `en`, and the `key` itself where neither is, because Laravel
+/// ships no other language (P2R-796).
+pub fn english_line(line: &str, key: &str) -> String {
+    let english = |name: &str| config_text(name).as_deref() == Some("en");
+    if english("app.locale") || english("app.fallback_locale") {
+        line.to_owned()
+    } else {
+        key.to_owned()
+    }
+}
+
 /// `__($key, $replace)`: Laravel's `makeReplacements`, which writes `:Name` as the value
 /// with its first letter upper case, `:NAME` upper case and `:name` as it is, by `strtr`, the
 /// longest match first (P2R-796).

@@ -286,14 +286,10 @@ impl Converter<'_> {
             {
                 self.json_literal(expression, map)
             }
-            // A literal goes into the union's one list or map member, where no shape member
-            // could take it too (P2R-797).
+            // A literal goes into the union's one list, map or shape member (P2R-797).
             (Expression::Array(_), Some(ty))
                 if let RustType::Union(name) = ty.inner()
-                    && let Some(member) = self.accepted(name, None)
-                    && !self.type_names.union(name).is_some_and(|members| {
-                        members.iter().any(|m| matches!(m, RustType::Shape(_)))
-                    }) =>
+                    && let Some(member) = self.accepted(name, None) =>
             {
                 let (expr, found) = self.value(expression, Some(&member))?;
                 Some((super::nulls::wrapped(expr, &found, ty), ty.clone()))

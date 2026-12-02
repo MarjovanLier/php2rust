@@ -50,7 +50,18 @@ function lists(array $elements): string
     return $out;
 }
 
+/** @param array{year: int}|string $value */
+function yearOf(array|string $value): int
+{
+    if (is_array($value)) {
+        return $value['year'];
+    }
+    return 0;
+}
+
 echo links([[1 => "a", 2 => "b"], "...", [9 => "z", 10 => "y"]], 2), "\n";
+echo links([["a", "b"], "..."], 1), "\n";
+echo yearOf(['year' => 2026]), yearOf("x"), "\n";
 echo links([], 1), "|\n";
 echo maps([[1 => "a", 2 => "b"], "...", [9 => "z", 10 => "y"]]), "\n";
 echo lists(["a", [1, 2], []]), "\n";

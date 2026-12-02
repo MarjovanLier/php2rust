@@ -24,3 +24,12 @@ function either(): array|string
 // PHP keeps the int in the list, where is_float() is false.
 echo count_all(["a", 1]), shape("a"), "\n";
 echo is_string(either()) ? "text" : "array", "\n";
+
+/** @param array{year: int}|array<string, string>|string $value */
+function kind(array|string $value): string
+{
+    // A shape value is a PHP array too, so is_array() has two members to match.
+    return is_array($value) ? "array" : "text";
+}
+
+echo kind("a"), "\n";

@@ -595,6 +595,22 @@ fn two_calls_of_a_view_with_other_keys_stop() {
         &dir,
         "app/resources/views/pages/page.blade.php:4:29: the view pages.page reads $extra, which a call leaves unset, outside isset($extra) (P2R-782)\n",
     );
+    // A negated or combined test runs the first branch where the key may be unset.
+    for view in [
+        "<p>{{ !isset($extra) ? $extra : 'x' }}</p>\n",
+        "<p>{{ isset($title) || isset($extra) ? $extra : 'x' }}</p>\n",
+        "<p>{{ $title == isset($extra) ? $extra : 'x' }}</p>\n",
+    ] {
+        // The read after `? `, one-based.
+        let column = view.find("? $extra").expect("a read") + 3;
+        fs::write(dir.join("app/resources/views/pages/page.blade.php"), view).expect("write");
+        stops_first(
+            &dir,
+            &format!(
+                "app/resources/views/pages/page.blade.php:1:{column}: the view pages.page reads $extra, which a call leaves unset, outside isset($extra) (P2R-782)\n"
+            ),
+        );
+    }
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
@@ -3741,7 +3757,7 @@ fn markdown_writes_as_laravel_does() {
 /// P2R-900: `Str::markdown()` with options, or of a value that is no string, stops.
 #[test]
 fn a_markdown_outside_its_form_stops() {
-    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n<p>{{ Storage::url('a', 'b') }}</p>\n<p>{{ __('a', ['n' => 'x']) }}</p>\n";
+    let view = "@php\n    use Illuminate\\Support\\Str;\n@endphp\n<div>{!! Str::markdown('a', []) !!}</div>\n<div>{!! Str::markdown(1) !!}</div>\n<p>{{ Storage::url('a', 'b') }}</p>\n<p>{{ __('a', ['n' => 'x']) }}</p>\n<p>{{ __('validation.between') }}</p>\n";
     let Some(dir) = site("markdown-forms", |root| {
         let demo =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site/vendor");
@@ -3763,7 +3779,7 @@ fn a_markdown_outside_its_form_stops() {
     stops_first(
         &dir,
         &format!(
-            "{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n{shown}:6:7: Storage::url converts only with one string argument in a site (P2R-785)\n{shown}:7:23: __() converts only of a single-quoted literal key, with a literal array of int replacements (P2R-796)\n"
+            "{shown}:4:10: {refused}\n{shown}:5:24: {refused}\n{shown}:6:7: Storage::url converts only with one string argument in a site (P2R-785)\n{shown}:7:23: __() converts only of a single-quoted literal key, with a literal array of int replacements (P2R-796)\n{shown}:8:7: __('validation.between') reads an item of Laravel's lang/en files that is no string, which __() returns as it is (P2R-796)\n"
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");
@@ -3771,6 +3787,121 @@ fn a_markdown_outside_its_form_stops() {
 
 /// The crate test that `storage_urls_are_laravels` adds to the converted demo site: each
 /// path's URL under each disk and `APP_URL`, against Laravel's, and the start check.
+/// The locale settings of the translation test, as `APP_LOCALE` and `APP_FALLBACK_LOCALE`;
+/// an empty value leaves the variable unset (P2R-796). The first is English, and
+/// `TRANSLATION_TEST` lists the same settings.
+const LOCALES: [(&str, &str); 6] = [
+    ("", ""),
+    ("en", "en"),
+    ("nl", ""),
+    ("nl", "en"),
+    ("en", "nl"),
+    ("nl", "nl"),
+];
+
+/// The keys of the translation test: lines of three groups and a key no file holds.
+const TRANSLATED_KEYS: [&str; 5] = [
+    "pagination.next",
+    "pagination.previous",
+    "auth.failed",
+    "passwords.reset",
+    "Pagination Navigation",
+];
+
+const TRANSLATION_TEST: &str = r#"
+#[test]
+fn every_line_is_laravels() {
+    let keys = std::fs::read_to_string("keys.txt").expect("keys.txt");
+    let keys: Vec<&str> = keys.lines().collect();
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    let mut answers = laravel.lines();
+    let mut english = Vec::new();
+    let mut wrong = Vec::new();
+    for (locale, fallback) in [("", ""), ("en", "en"), ("nl", ""), ("nl", "en"), ("en", "nl"), ("nl", "nl")] {
+        // SAFETY: the test runs alone in its process, so no thread reads the environment.
+        unsafe {
+            for (name, value) in [("APP_LOCALE", locale), ("APP_FALLBACK_LOCALE", fallback)] {
+                if value.is_empty() {
+                    std::env::remove_var(name);
+                } else {
+                    std::env::set_var(name, value);
+                }
+            }
+        }
+        for (at, key) in keys.iter().enumerate() {
+            let php = answers.next().expect("an answer").to_owned();
+            // Laravel's own lines, from the first setting, which is English.
+            if english.len() < keys.len() {
+                english.push(php.clone());
+            }
+            let rust = app::php2rust::web::english_line(&english[at], key);
+            if rust != php {
+                wrong.push(format!("{locale:?} {fallback:?} {key}: PHP {php:?}, Rust {rust:?}"));
+            }
+        }
+    }
+    assert!(answers.next().is_none());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+"#;
+
+/// P2R-796: the line `__()` gives for a key of Laravel's English files, or the key itself,
+/// under each locale setting, against Laravel on the demo site.
+#[test]
+fn translations_are_laravels() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-lang-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::write(dir.join("out/keys.txt"), TRANSLATED_KEYS.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; $app = require $argv[1] . '/bootstrap/app.php'; $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $key) { echo __($key), \"\\n\"; }";
+    let mut laravel = Vec::new();
+    for (locale, fallback) in LOCALES {
+        let mut command = Command::new(&php);
+        command
+            .arg("-r")
+            .arg(script)
+            .arg(&demo)
+            .arg(dir.join("out/keys.txt"))
+            .env(
+                "APP_KEY",
+                "base64:cGhwMnJ1c3Qtc2l0ZS1kZW1vLWFwcC1rZXktMzJieXQ=",
+            )
+            .env("APP_ENV", "testing");
+        for (name, value) in [("APP_LOCALE", locale), ("APP_FALLBACK_LOCALE", fallback)] {
+            if value.is_empty() {
+                command.env_remove(name);
+            } else {
+                command.env(name, value);
+            }
+        }
+        let run = command.output().expect("PHP runs");
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        laravel.extend(run.stdout);
+    }
+    fs::write(dir.join("out/laravel.txt"), &laravel).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/lang.rs"), TRANSLATION_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 const STORAGE_FUZZ_TEST: &str = r#"
 #[test]
 fn every_storage_url_is_laravels() {

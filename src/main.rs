@@ -645,9 +645,11 @@ fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
 /// Each `__('<key>'` of one single-quoted literal in the views, with Laravel's English line
 /// for it, or the key itself where no file of Laravel's `lang/en` holds it, as Laravel's
 /// translator gives a site without a `lang` directory (P2R-727, P2R-796).
-fn translations(input: &Path, views: &[PathBuf]) -> Vec<(String, String)> {
+/// `None` for a key whose item is no string, such as an array, which `__()` returns as it
+/// is.
+fn translations(input: &Path, views: &[PathBuf]) -> Vec<(String, Option<String>)> {
     let lang = input.join("vendor/laravel/framework/src/Illuminate/Translation/lang/en");
-    let mut found: Vec<(String, String)> = Vec::new();
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
     for view in views {
         let Ok(source) = fs::read_to_string(input.join(view)) else {
             continue;
@@ -663,7 +665,7 @@ fn translations(input: &Path, views: &[PathBuf]) -> Vec<(String, String)> {
                 continue;
             }
             // `group.item` reads `lang/en/<group>.php`; any other key is its own line.
-            let line = key
+            let file = key
                 .split_once('.')
                 .filter(|(group, _)| {
                     group
@@ -676,9 +678,14 @@ fn translations(input: &Path, views: &[PathBuf]) -> Vec<(String, String)> {
                         std::borrow::Cow::Borrowed(b"lang.php"),
                         std::borrow::Cow::Owned(source),
                     );
+                    Some((file, item))
+                });
+            let line = match file {
+                Some((file, item)) if convert::laravel_config::has_key(&file, item) => {
                     convert::laravel_config::literal_key(&file, item)
-                })
-                .unwrap_or_else(|| key.to_owned());
+                }
+                _ => Some(key.to_owned()),
+            };
             found.push((key.to_owned(), line));
         }
     }
@@ -1228,10 +1235,23 @@ fn unguarded_read(source: &str, key: &str) -> Option<usize> {
                 .starts_with("??");
             let in_block = guarded.iter().any(|&(start, end)| start < at && at < end);
             // The true branch of `isset($key) ? .. : ..`, which PHP runs only where the key
-            // is set: no `:` but `::` lies between the `?` and the read.
+            // is set: the test alone opens the condition (no `!`, `||` or `or` before it), and
+            // no `:` but `::` lies between the `?` and the read.
             let line = &source[source[..at].rfind('\n').map_or(0, |n| n + 1)..at];
             let in_true_branch = line
                 .rfind(&format!("isset({variable})"))
+                .filter(|&test| {
+                    let before = compact(&line[..test]);
+                    // `=` only as an assignment, not as the end of `==`, `<=` or `>=`.
+                    let assigned = before.strip_suffix('=').is_some_and(|rest| {
+                        !rest.ends_with(['=', '!', '<', '>', '.', '+', '-', '*', '/', '%', '?'])
+                    });
+                    before.is_empty()
+                        || assigned
+                        || ["{{", "{!!", "(", ",", "[", "=>"]
+                            .iter()
+                            .any(|opener| before.ends_with(opener))
+                })
                 .map(|test| &line[test + "isset()".len() + variable.len()..])
                 .and_then(|rest| rest.trim_start().strip_prefix('?'))
                 .is_some_and(|branch| {
@@ -1398,6 +1418,18 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
     let storage = storage_keys(app.input, app.views);
     let mut config_keys = view_config_keys(app.input, app.views);
     config_keys.extend(storage.iter().cloned());
+    // Laravel's English line shows where `app.locale` or `app.fallback_locale` is `en`, and
+    // the key where neither is (P2R-796).
+    let translations = translations(app.input, app.views);
+    let locales: Vec<String> = if translations
+        .iter()
+        .any(|(key, line)| line.as_deref().is_some_and(|line| line != key))
+    {
+        vec!["app.locale".to_owned(), "app.fallback_locale".to_owned()]
+    } else {
+        Vec::new()
+    };
+    config_keys.extend(locales.iter().cloned());
     let (settings, view_config) =
         convert::app::site_config(app.input, &below, &app.read.laravel, &config_keys)
             .unwrap_or_else(|lines| {
@@ -1409,6 +1441,12 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
         problems.push_str(&format!(
             "{}:1:1: the config key {key}, which Storage::url reads, is outside the forms the server evaluates (P2R-785)\n",
             below("config/filesystems.php")
+        ));
+    }
+    if let Some(key) = locales.iter().find(|key| !view_config.contains(key)) {
+        problems.push_str(&format!(
+            "{}:1:1: the config key {key}, which __() reads, is outside the forms the server evaluates (P2R-796)\n",
+            below("config/app.php")
         ));
     }
     let mut inputs = match read_inputs(app.input, shown, &converted) {
@@ -1462,7 +1500,7 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             site: true,
             view_types: false,
             view_config,
-            translations: translations(app.input, app.views),
+            translations,
             route_names,
         };
         convert::convert_crate(

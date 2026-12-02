@@ -127,15 +127,19 @@ impl Converter<'_> {
     }
 
     /// The member of the union `name` that a test accepts: its fixed member, or for
-    /// `is_array` the union's one list or map member (P2R-251, P2R-797).
+    /// `is_array` the union's one list or map member, where no shape member, also a PHP
+    /// array, could hold the value (P2R-251, P2R-797).
     pub(super) fn accepted(&self, name: &str, member: Option<&RustType>) -> Option<RustType> {
         let members = self.type_names.union(name)?;
         match member {
             Some(member) => members.contains(member).then(|| member.clone()),
             None => {
-                let mut arrays = members
-                    .iter()
-                    .filter(|member| matches!(member, RustType::Vec(_) | RustType::Map(..)));
+                let mut arrays = members.iter().filter(|member| {
+                    matches!(
+                        member,
+                        RustType::Vec(_) | RustType::Map(..) | RustType::Shape(_)
+                    )
+                });
                 let one = arrays.next()?;
                 arrays.next().is_none().then(|| one.clone())
             }
@@ -167,7 +171,7 @@ impl Converter<'_> {
         let Some(member) = self.accepted(name, member.as_ref()) else {
             let message = if member.is_none() {
                 format!(
-                    "is_array() converts only on a union with one list or map member, which {name} does not have (P2R-797)"
+                    "is_array() converts only on a union with one list, map or shape member, which {name} does not have (P2R-797)"
                 )
             } else {
                 format!("the union {name} has no member that {function}() accepts (P2R-251)")

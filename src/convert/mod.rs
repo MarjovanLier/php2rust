@@ -1132,7 +1132,7 @@ struct Converter<'c> {
     /// The config keys a site's views read, which its server evaluates at start (P2R-753).
     view_config: Vec<String>,
     /// Each literal key a site's views pass to `__()`, with its line (P2R-796).
-    translations: Vec<(String, String)>,
+    translations: Vec<(String, Option<String>)>,
     /// A site's named routes, each with the number of its parameters (P2R-769).
     route_names: Vec<app::RouteName>,
     /// The documents of the body that converts (P2R-890).

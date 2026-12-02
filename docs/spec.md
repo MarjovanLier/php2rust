@@ -8034,7 +8034,7 @@ random token.
   with `<url>` a string, each key a string literal that PHP does not read
   as an int and that appears once, and each `<value>` a string, a
   nullable string or `null`, MUST send the request that Laravel 13's
-  client sends through Guzzle 7: `POST` to `<url>` with `User-Agent:
+  client sends through Guzzle 8: `POST` to `<url>` with `User-Agent:
   GuzzleHttp/8`, `Content-Type: application/x-www-form-urlencoded`,
   `Content-Length` and no other header of its own, and the body
   `http_build_query()` writes, each pair in order as `urlencode()` writes
@@ -8065,7 +8065,13 @@ random token.
   2026: the body of `x y+z&w=v~é`, an empty string, null and
   `line\nbreak*-._!'()`, the 302 and 307 redirects, a redirect loop, an
   empty answer, a timeout, a refused port, an unknown host and a URL
-  without a scheme.
+  without a scheme, with guzzlehttp/guzzle 8.6.0; 8.5.2's sources differ
+  only for hosts and URIs that Guzzle refuses. A site whose
+  `vendor/composer/installed.php` names another Guzzle release, or none,
+  stops with `Http converts only with guzzlehttp/guzzle 8.5.2 or 8.6.0,
+  whose requests P2R-913 measures, and the site has <release> (P2R-913)`,
+  as P2R-901 does for league. A `Location` is absolute only when it
+  starts with a scheme.
 - **P2R-914** The answer of P2R-913 MUST give `->status()` as the int
   status, `->serverError()` as true for a status from 500 to 599, and
   `->json('<key>') === true`, with `<key>` a string literal of letters,

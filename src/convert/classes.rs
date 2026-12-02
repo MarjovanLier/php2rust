@@ -2863,6 +2863,14 @@ impl Converter<'_> {
         if let Some(converted) = self.caught_call(call, node) {
             return converted;
         }
+        // `Http::asForm()->..->post(..)` in a site (P2R-913).
+        if let Some(converted) = self.http_call(call, node) {
+            return converted;
+        }
+        // `config()->string(..)` in a site (P2R-916).
+        if let Some(converted) = self.config_string(call, node) {
+            return converted;
+        }
         if let Some(converted) = self.current_url(call, node) {
             return converted;
         }
@@ -2889,6 +2897,9 @@ impl Converter<'_> {
             return self
                 .date_method(call, node, object)
                 .map(|(call, ty)| (call, Some(ty)));
+        }
+        if ty == RustType::HttpAnswer {
+            return self.answer_method(call, node, object);
         }
         // A model's date: PHP throws on a call on null, as the `expect` panics, and Laravel
         // answers both with its 500 (P2R-405).
@@ -2994,6 +3005,11 @@ impl Converter<'_> {
         // `Log::<level>(..)` in a site (P2R-910).
         if let Some(converted) = self.log_call(call, node) {
             return converted;
+        }
+        // `Http` outside the chain of P2R-913.
+        if self.site && self.http_facade(call) {
+            self.refuse_expression(node, super::client::HTTP);
+            return None;
         }
         if let Some(converted) = self.store_call(node) {
             return converted.map(|(call, ty)| (call, Some(ty)));

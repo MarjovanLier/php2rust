@@ -89,6 +89,9 @@ impl Converter<'_> {
         if let Some(converted) = self.null_comparison(binary, op, strict) {
             return converted;
         }
+        if strict && let Some(converted) = self.answer_json_comparison(binary, op == BinOp::Eq) {
+            return converted;
+        }
         if strict && let Some(converted) = self.filter_ip_comparison(binary, op == BinOp::Eq) {
             return converted;
         }
@@ -237,7 +240,8 @@ pub(super) fn refusal(
         | RustType::FormRequest(_)
         | RustType::Next
         | RustType::Paginator(_)
-        | RustType::PageLinks => Some("an object cannot be compared (P2R-136)"),
+        | RustType::PageLinks
+        | RustType::HttpAnswer => Some("an object cannot be compared (P2R-136)"),
         RustType::Shape(_) => Some("an array shape cannot be compared (P2R-201)"),
         RustType::Union(_) => Some(UNION_COMPARED),
         RustType::Map(..) => Some("a comparison of maps is not supported (P2R-242)"),

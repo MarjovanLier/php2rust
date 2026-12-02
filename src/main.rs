@@ -633,25 +633,38 @@ fn prop_hint(
     Some((hint, doc.join("|")))
 }
 
-/// The keys of each `config('<key>')` of one single-quoted literal without a backslash in the
-/// views, in first-seen order (P2R-753); any other form stops in the converter.
+/// The keys of each `config('<key>')`, and of each `config()->string('<key>'` with or
+/// without a default, of one single-quoted literal without a backslash in the views and in
+/// the code under `app/`, in first-seen order (P2R-753, P2R-915, P2R-916); any other form
+/// stops in the converter.
 fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
-    for view in views {
-        let Ok(source) = fs::read_to_string(input.join(view)) else {
+    let mut code = Vec::new();
+    // An app without `app/` has no code to read.
+    let _ = php_files(input, Path::new("app"), &mut code);
+    code.sort();
+    for source in views.iter().chain(&code) {
+        let Ok(source) = fs::read_to_string(input.join(source)) else {
             continue;
         };
-        for (at, _) in source.match_indices("config('") {
-            let rest = &source[at + "config('".len()..];
-            let Some(end) = rest.find('\'') else {
-                continue;
-            };
-            let key = &rest[..end];
-            if rest[end..].starts_with("')")
-                && !key.contains('\\')
-                && !keys.iter().any(|k| k == key)
-            {
-                keys.push(key.to_owned());
+        for (opening, closings) in [
+            ("config('", &["')"][..]),
+            ("config()->string('", &["')", "',"][..]),
+        ] {
+            for (at, _) in source.match_indices(opening) {
+                let rest = &source[at + opening.len()..];
+                let Some(end) = rest.find('\'') else {
+                    continue;
+                };
+                let key = &rest[..end];
+                if closings
+                    .iter()
+                    .any(|closing| rest[end..].starts_with(closing))
+                    && !key.contains('\\')
+                    && !keys.iter().any(|k| k == key)
+                {
+                    keys.push(key.to_owned());
+                }
             }
         }
     }

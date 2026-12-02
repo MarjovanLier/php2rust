@@ -523,6 +523,7 @@ fn php_type(member: &RustType) -> &'static str {
         RustType::Optional(_)
         | RustType::Collection(_)
         | RustType::Paginator(_)
-        | RustType::PageLinks => "object",
+        | RustType::PageLinks
+        | RustType::HttpAnswer => "object",
     }
 }

@@ -71,6 +71,7 @@ impl Converter<'_> {
                 // it stops as a class that extends another (P2R-420).
                 let laravel = throws::LARAVEL
                     .iter()
+                    .chain(throws::HTTP_CLIENT)
                     .any(|(name, _)| name.as_bytes().eq_ignore_ascii_case(&key));
                 (!laravel).then(|| (key, self.identifier_key(parent), declaration))
             })
@@ -123,9 +124,11 @@ impl Converter<'_> {
     pub(super) fn exception_pairs(&self) -> Vec<(String, String)> {
         let mut classes: Vec<&ExceptionClass> = self.exceptions.iter().collect();
         classes.sort_by_key(|class| class.order);
+        // The HTTP client's classes when its call converts or a `catch` names one (P2R-913).
         let laravel = throws::LARAVEL
             .iter()
             .filter(|_| self.laravel_exceptions)
+            .chain(throws::HTTP_CLIENT.iter().filter(|_| self.http_exceptions))
             .map(|&(class, parent)| (class.to_owned(), parent.to_owned()));
         classes
             .iter()
@@ -170,6 +173,7 @@ impl Converter<'_> {
         }
         if let Some(&(name, _)) = throws::LARAVEL
             .iter()
+            .chain(throws::HTTP_CLIENT)
             .find(|(name, _)| name.as_bytes().eq_ignore_ascii_case(key))
         {
             return Some(Thrown::Laravel(name));

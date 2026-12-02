@@ -1957,6 +1957,27 @@ pub fn config_text(key: &str) -> Option<String> {
     }
 }
 
+/// `config()->string(key, default)` (P2R-916), as Laravel's `Repository::string` gives it:
+/// the text of the key, the default when no config file holds the key, else the message of
+/// the `InvalidArgumentException` it throws.
+pub fn config_string(key: &str, default: Option<&str>) -> Result<String, String> {
+    let values = routes::site_config().unwrap_or_default();
+    let kind = match values.into_iter().find(|(other, _)| *other == key) {
+        Some((_, setting::Value::Text(text))) => return Ok(text),
+        None => match default {
+            Some(default) => return Ok(default.to_owned()),
+            None => "NULL",
+        },
+        Some((_, setting::Value::Null)) => "NULL",
+        Some((_, setting::Value::Bool(_))) => "boolean",
+        Some((_, setting::Value::Int(_))) => "integer",
+        Some((_, setting::Value::List(_))) => "array",
+    };
+    Err(format!(
+        "Configuration value for key [{key}] must be a string, {kind} given."
+    ))
+}
+
 /// `app()->isProduction()`: whether `app.env` is `production` (P2R-734, P2R-752). The
 /// server checked the config at start, so an error here cannot follow a start.
 pub fn is_production() -> bool {

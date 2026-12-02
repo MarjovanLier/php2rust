@@ -172,6 +172,8 @@ pub enum RustType {
     /// The paginator that a site's pagination view reads, as the web module's `PageLinks`
     /// (P2R-798).
     PageLinks,
+    /// The answer of a site's HTTP client, as the client module's `Answer` (P2R-914).
+    HttpAnswer,
 }
 
 impl RustType {
@@ -200,6 +202,7 @@ impl RustType {
                 format!("crate::php2rust::web::Paginated<{}>", element.owned())
             }
             Self::PageLinks => "crate::php2rust::web::PageLinks".into(),
+            Self::HttpAnswer => "crate::php2rust::client::Answer".into(),
         }
     }
 
@@ -215,7 +218,8 @@ impl RustType {
             | Self::Request
             | Self::FormRequest(_)
             | Self::Paginator(_)
-            | Self::PageLinks => {
+            | Self::PageLinks
+            | Self::HttpAnswer => {
                 format!("&{}", self.owned())
             }
             Self::Option(inner) => format!("Option<{}>", inner.parameter()),
@@ -238,6 +242,7 @@ impl RustType {
                 | Self::FormRequest(_)
                 | Self::Paginator(_)
                 | Self::PageLinks
+                | Self::HttpAnswer
         )
     }
 
@@ -270,7 +275,7 @@ impl RustType {
             Self::String | Self::Vec(_) | Self::Class(_) | Self::Shape(_) | Self::Union(_) => false,
             Self::Map(..) | Self::Optional(_) | Self::Collection(_) => false,
             Self::Response | Self::Request | Self::FormRequest(_) | Self::Json => false,
-            Self::Paginator(_) | Self::PageLinks => false,
+            Self::Paginator(_) | Self::PageLinks | Self::HttpAnswer => false,
             Self::Option(inner) => inner.is_copy(),
         }
     }
@@ -304,7 +309,7 @@ pub fn built(ty: &RustType) -> bool {
         RustType::Json => true,
         RustType::Optional(inner) => built(inner),
         RustType::Paginator(element) => built(element),
-        RustType::PageLinks => true,
+        RustType::PageLinks | RustType::HttpAnswer => true,
         // A list or map of `PhpOptional` waits for a later slice (P2R-360).
         RustType::Vec(element) | RustType::Map(_, element) | RustType::Collection(element) => {
             built(element) && !matches!(**element, RustType::Optional(_))
@@ -578,6 +583,7 @@ pub fn variant(ty: &RustType) -> String {
         // No union holds a document (P2R-890) or a paginator (P2R-798).
         RustType::Json => "Json".to_owned(),
         RustType::Paginator(_) | RustType::PageLinks => "Paginator".to_owned(),
+        RustType::HttpAnswer => "HttpAnswer".to_owned(),
     }
 }
 
@@ -1070,6 +1076,10 @@ fn atomic_type(atomic: &TAtomic, enums: &TypeNames, declared: bool) -> Option<Ru
                     }
                 }
                 None if enums.app && key == b"bladeviews\\pagelinks" => Some(RustType::PageLinks),
+                // The answer of a site's HTTP client (P2R-914).
+                None if enums.app && key == b"illuminate\\http\\client\\response" => {
+                    Some(RustType::HttpAnswer)
+                }
                 None => None,
             }
         }

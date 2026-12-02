@@ -140,6 +140,8 @@ struct Fixture {
     seed: Option<String>,
     // The records of `storage/logs/laravel.log` after the cases, time masked (P2R-910).
     log: Option<String>,
+    // The requests to the check service, each as the stub records it (P2R-913).
+    service: Option<Vec<String>>,
     cases: Vec<Map<String, Value>>,
 }
 
@@ -188,7 +190,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let app = tier == "e2e" && object.contains_key("app");
     let mut top = if app {
         // A site app's answers carry random cookies, which masks replace (P2R-611).
-        vec!["app", "php", "cases", "masks", "seed", "log"]
+        vec!["app", "php", "cases", "masks", "seed", "log", "service"]
     } else {
         vec!["subject", "php", "laravel", "cases"]
     };
@@ -257,6 +259,17 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         None => None,
         Some(log) => Some(log.as_str().ok_or("log is not a string")?.to_owned()),
     };
+    // The requests the app sends to the check service, in order (P2R-913).
+    let service = match object.get("service") {
+        None => None,
+        Some(Value::Array(list)) => Some(
+            list.iter()
+                .map(|request| request.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .ok_or("service is not a list of strings")?,
+        ),
+        Some(_) => return Err("service is not a list of strings".to_owned()),
+    };
     let cases = cases(if app { "http" } else { tier }, object.get("cases"))?;
     Ok(Fixture {
         tier: tier.to_owned(),
@@ -269,6 +282,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         masks,
         seed,
         log,
+        service,
         cases,
     })
 }
@@ -1177,13 +1191,17 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let log_file = fixture.subject.join("storage/logs/laravel.log");
     let _ = fs::remove_file(&log_file);
     let php_database = migrated(fixture, &work, "php")?;
+    // The check service both sides post to (P2R-913).
+    let service = Service::start()?;
+    let check_url = format!("http://127.0.0.1:{}/check", service.port);
     let in_app = |args: &[&str]| {
         let mut command = Command::new(php());
         command
             .args(php_flags())
             .args(args)
             .current_dir(&fixture.subject)
-            .envs(app_env(&php_database));
+            .envs(app_env(&php_database))
+            .env("CHECK_URL", &check_url);
         command
     };
     let port = free_port()?;
@@ -1199,6 +1217,8 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let _ = server.wait();
     answered?;
     logged(fixture, "PHP")?;
+    let php_sent = service.take();
+    serviced(fixture, "PHP", &php_sent)?;
     let _ = fs::remove_file(&log_file);
     // The Rust side: the converted app's server on its own migrated database.
     let crate_dir = work.join("crate");
@@ -1257,6 +1277,7 @@ fn http(fixture: &Fixture) -> Result<(), String> {
         // From the app's directory, as `php -S` runs (P2R-611).
         .current_dir(&fixture.subject)
         .envs(app_env(&rust_database))
+        .env("CHECK_URL", &check_url)
         .stdout(Stdio::null())
         .stderr(log)
         .spawn()
@@ -1265,7 +1286,17 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let _ = server.kill();
     let _ = server.wait();
     answered?;
-    logged(fixture, "Rust")
+    logged(fixture, "Rust")?;
+    let rust_sent = service.take();
+    if rust_sent == php_sent {
+        Ok(())
+    } else {
+        Err(format!(
+            "the Rust requests to the check service differ from PHP's (P2R-913)\n-- PHP\n{}\n-- Rust\n{}",
+            php_sent.join("\n--\n"),
+            rust_sent.join("\n--\n")
+        ))
+    }
 }
 
 /// Compares the records of the app's `Log` calls with the fixture's `log`, the time of each
@@ -1278,6 +1309,11 @@ fn logged(fixture: &Fixture, side: &str) -> Result<(), String> {
     let text =
         fs::read_to_string(fixture.subject.join("storage/logs/laravel.log")).unwrap_or_default();
     let stamp = Regex::new(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ").expect("a valid pattern");
+    // The check service's port changes by run, and libcurl's times by machine (P2R-913).
+    let port = Regex::new(r"127\.0\.0\.1:\d+").expect("a valid pattern");
+    let took = Regex::new(r"after \d+ (milliseconds|ms)").expect("a valid pattern");
+    let text = port.replace_all(&text, "127.0.0.1:<port>");
+    let text = took.replace_all(&text, "after <n> $1");
     let mut records: Vec<String> = Vec::new();
     for line in text.split_inclusive('\n') {
         if stamp.is_match(line) {
@@ -1350,6 +1386,156 @@ fn migrated(fixture: &Fixture, work: &Path, side: &str) -> Result<PathBuf, Strin
         }
     }
     Ok(database)
+}
+
+/// A stub of the check service that the site demo posts to (P2R-913): each connection on
+/// its own thread, which records the request and answers by its path and its posted
+/// `response`.
+struct Service {
+    port: u16,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Service {
+    fn start() -> Result<Service, String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| err.to_string())?;
+        let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|err| err.to_string())?;
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, stopped) = (requests.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let kept = kept.clone();
+                        std::thread::spawn(move || service_answer(stream, &kept));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Ok(Service {
+            port,
+            requests,
+            stop,
+        })
+    }
+
+    /// The requests recorded since the last call, in order of arrival.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .requests
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Records one request as `<method> <target>`, its headers but `Host` (whose port changes
+/// by run) in name order with lower-case names, and its body; then answers it.
+fn service_answer(mut stream: TcpStream, requests: &std::sync::Mutex<Vec<String>>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 4096];
+    let head_end = loop {
+        if let Some(at) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at;
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+        }
+    };
+    let head = String::from_utf8_lossy(&bytes[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or_default().to_owned();
+    let mut headers: Vec<(String, String)> = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .filter(|(name, _)| name != "host")
+        .collect();
+    headers.sort();
+    let length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = bytes[head_end + 4..].to_vec();
+    while body.len() < length {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => body.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let mut parts = request_line.split(' ');
+    let (method, target) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    let lines: Vec<String> = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect();
+    requests
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(format!("{method} {target}\n{}\n\n{body}", lines.join("\n")));
+    let token = body
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("response="))
+        .unwrap_or_default();
+    let success = r#"{"success":true}"#;
+    let (status, location, text) = match (target, token) {
+        ("/final", _) => ("200 OK", None, success),
+        ("/loop", _) | (_, "loop") => ("302 Found", Some("/loop"), ""),
+        (_, "person") => ("200 OK", None, success),
+        (_, "text") => ("200 OK", None, r#"{"success":"true"}"#),
+        (_, "down") => ("503 Service Unavailable", None, success),
+        (_, "moved") => ("307 Temporary Redirect", Some("/final"), ""),
+        (_, "found") => ("302 Found", Some("final"), ""),
+        // Closed without an answer.
+        (_, "empty") => return,
+        // Longer than the demo's `timeout(2)`.
+        (_, "slow") => {
+            std::thread::sleep(Duration::from_secs(3));
+            ("200 OK", None, success)
+        }
+        _ => ("200 OK", None, r#"{"success":false}"#),
+    };
+    let location = location.map_or(String::new(), |to| format!("Location: {to}\r\n"));
+    let _ = stream.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n{text}",
+            text.len()
+        )
+        .as_bytes(),
+    );
+}
+
+/// Compares the requests one side sent to the check service with the fixture's `service`
+/// (P2R-913).
+fn serviced(fixture: &Fixture, side: &str, sent: &[String]) -> Result<(), String> {
+    match &fixture.service {
+        Some(expected) if expected.as_slice() != sent => Err(format!(
+            "the {side} requests to the check service differ (P2R-913)\n-- expected\n{}\n-- actual\n{}",
+            expected.join("\n--\n"),
+            sent.join("\n--\n")
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A port of `127.0.0.1` that is free when it is bound here; the server takes it a moment

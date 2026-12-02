@@ -4389,7 +4389,8 @@ for ($cp = 0x80; $cp <= 0x110000; $cp++) {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// P2R-903: a redirect outside its form, and a `with` of a value that is no string, stop.
+/// P2R-903: a redirect outside its form, and a `with` of a value that is no string, stop;
+/// so do an `Http` call and a read of its answer outside P2R-913 and P2R-914.
 #[test]
 fn a_redirect_outside_its_form_stops() {
     let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
@@ -4402,52 +4403,92 @@ fn a_redirect_outside_its_form_stops() {
         (
             "->with('status', 'Thanks, your note is with us.');\n        }",
             "->with('status', 3);\n        }",
-            "NoteController.php:24:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
+            "NoteController.php:28:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
         ),
         (
             "return redirect()->route('note')->with('status', 'Thanks, your note is with us.');\n        }",
             "return redirect('/note');\n        }",
-            "NoteController.php:20:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
+            "NoteController.php:24:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
         ),
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
             "'mood' => ['required', 'email:rfc,dns'],",
-            "NoteController.php:27:22: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+            "NoteController.php:31:22: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
         ),
         (
             "->withErrors(['check' => self::CHECK_FAILED]);",
             "->withErrors(['check' => 3]);",
-            "NoteController.php:49:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
+            "NoteController.php:53:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
         ),
         (
             "$request->only('check'), ['check'",
             "$request->only('name'), ['check'",
-            "NoteController.php:36:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
+            "NoteController.php:40:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
         ),
         (
             "if ($checkRules->fails() ||",
             "if ($checkRules === null ||",
-            "NoteController.php:20:21: a page of a controller converts only as one return",
+            "NoteController.php:24:21: a page of a controller converts only as one return",
         ),
         (
             "Letter::query()->create($validated);",
             "Letter::query()->create($validated);\n        Letter::query()->create(['name' => $validated['name']]);",
-            "NoteController.php:20:21: a page of a controller converts only as one return",
+            "NoteController.php:24:21: a page of a controller converts only as one return",
         ),
         (
             "'phone' => ['nullable', 'string', 'max:20'],",
             "'phone' => ['nullable', 'max:20'],",
-            "NoteController.php:54:9: create converts only with one map of the row's values written [..] (P2R-411)",
+            "NoteController.php:58:9: create converts only with one map of the row's values written [..] (P2R-411)",
         ),
         (
             "'code' => 7,",
             "'code' => 7.5,",
-            "NoteController.php:40:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
+            "NoteController.php:44:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
         ),
         (
             "Log::error('A note",
             "Log::sum('A note",
-            "NoteController.php:52:9: Log converts only as a statement",
+            "NoteController.php:56:9: Log converts only as a statement",
+        ),
+        (
+            "->timeout(2)",
+            "->timeout(0)",
+            "NoteController.php:79:25: Http converts only as $<v> = Http::asForm()->connectTimeout(<n>)->timeout(<n>)->post(<url>, ['<key>' => <value>, ..]) of a string URL and string or null values (P2R-913)",
+        ),
+        (
+            "->connectTimeout(1)",
+            "->retry(3)",
+            "NoteController.php:79:25: Http converts only as",
+        ),
+        (
+            "'response' => $answer,",
+            "'response' => 3,",
+            "NoteController.php:79:25: Http converts only as",
+        ),
+        (
+            "$response->status()",
+            "$response->body()",
+            "NoteController.php:94:81: an HTTP answer converts only through status(), serverError() and json('<key>') === true (P2R-914)",
+        ),
+        (
+            "$response->json('success') === true",
+            "$response->json('success.ok') === true",
+            "NoteController.php:99:16: an HTTP answer converts only",
+        ),
+        (
+            "catch (ConnectionException $e)",
+            "catch (\\Illuminate\\Http\\Client\\RequestException $e)",
+            "NoteController.php:87:18: a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input, Laravel's classes of a missing or doubled row and of its HTTP client (P2R-214, P2R-392, P2R-420, P2R-913)",
+        ),
+        (
+            "config()->string('services.check.secret')",
+            "config()->string('services.check.secret', 3)",
+            "NoteController.php:83:33: config()->string() converts only as config()->string('<file>.<key>') or config()->string('<file>.<key>', default: <string>) (P2R-916)",
+        ),
+        (
+            "config()->string('services.check.secret')",
+            "config()->string('services.check.secret', fallback: 'x')",
+            "NoteController.php:83:33: config()->string() converts only as",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);
@@ -5178,5 +5219,135 @@ fn a_site_view_stops_at_its_own_line() {
             at(page, "$missing")
         ),
     );
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// The JSON check of an answer, as the client module of a site crate holds it (P2R-914).
+mod answer_json {
+    include!("../src/convert/helper_code/answer_json.rs");
+}
+
+/// P2R-914: `json_true` gives what Laravel's `$response->json('success') === true` gives,
+/// for seeded bodies built from JSON pieces, broken ones included, and for nesting at
+/// PHP's depth limit, checked against the demo's vendor packages.
+#[test]
+fn an_answer_reads_json_as_laravel_does() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let pieces: [&[u8]; 40] = [
+        b"{",
+        b"}",
+        b"[",
+        b"]",
+        b":",
+        b",",
+        b" ",
+        b"\n",
+        b"\t",
+        b"\r",
+        b"\"success\"",
+        b"\"succ\\u0065ss\"",
+        b"\"x\"",
+        b"\"\"",
+        b"true",
+        b"false",
+        b"null",
+        b"TRUE",
+        b"1",
+        b"0",
+        b"-0.5e3",
+        b"01",
+        b"1.",
+        b".5",
+        b"1e",
+        b"\"\\u00e9\"",
+        b"\"\\ud800\"",
+        b"\"\\ud83d\\ude00\"",
+        b"\"\\udc00\"",
+        b"\"\\x\"",
+        b"\"\x01\"",
+        b"\"\xff\"",
+        b"\"\xc3\xa9\"",
+        b"\"\xed\xa0\x80\"",
+        b"\xef\xbb\xbf",
+        b"\"a\\\"b\"",
+        b"\"success\":true",
+        b"{\"success\":true}",
+        b"\"success\":",
+        b"\"\\/\"",
+    ];
+    let mut state: u64 = 0x0000_0000_5109_1400;
+    let mut next = |bound: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).expect("fits") % bound
+    };
+    let mut bodies: Vec<Vec<u8>> = (0..4000)
+        .map(|_| {
+            let mut body = b"{\"success\":true}".to_vec();
+            for _ in 0..next(4) {
+                let at = next(body.len() + 1);
+                if next(3) == 0 && at < body.len() {
+                    body.remove(at);
+                } else {
+                    let piece = pieces[next(pieces.len())];
+                    body.splice(at..at, piece.iter().copied());
+                }
+            }
+            body
+        })
+        .collect();
+    for depth in [510, 511, 512, 513] {
+        let mut body = b"{\"success\":true,\"d\":".to_vec();
+        body.extend(std::iter::repeat_n(b'[', depth));
+        body.extend(std::iter::repeat_n(b']', depth));
+        body.push(b'}');
+        bodies.push(body);
+    }
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let dir = std::env::temp_dir().join(format!("php2rust-answer-json-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    let lines: Vec<String> = bodies.iter().map(|body| hex(body)).collect();
+    fs::write(dir.join("bodies.txt"), lines.join("\n") + "\n").expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = "require $argv[1] . '/vendor/autoload.php'; foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) { $answer = new Illuminate\\Http\\Client\\Response(new GuzzleHttp\\Psr7\\Response(200, [], hex2bin($line))); echo $answer->json('success') === true ? '1' : '0'; }";
+    let run = Command::new(php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("bodies.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let verdicts = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(verdicts.len(), bodies.len(), "one verdict per body");
+    let trues = verdicts.bytes().filter(|byte| *byte == b'1').count();
+    // A control: the fuzz must reach both verdicts, or it checks nothing.
+    assert!(
+        trues > 100 && trues < bodies.len() - 100,
+        "{trues} true of {}",
+        bodies.len()
+    );
+    for (body, verdict) in bodies.iter().zip(verdicts.bytes()) {
+        assert_eq!(
+            answer_json::json_true(body, "success"),
+            verdict == b'1',
+            "body {:?}",
+            String::from_utf8_lossy(body)
+        );
+    }
     fs::remove_dir_all(&dir).expect("clean up");
 }

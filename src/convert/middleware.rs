@@ -12,6 +12,7 @@ use crate::types::RustType;
 
 pub(super) const CONFIG: &str =
     "config() converts only as (string) config('<file>.<key>') of a key of a config file (P2R-716)";
+const CONFIG_STRING: &str = "config()->string() converts only as config()->string('<file>.<key>') or config()->string('<file>.<key>', default: <string>) (P2R-916)";
 const MIDDLEWARE: &str =
     "a middleware converts only as handle() that sets headers on the answer of $next (P2R-717)";
 const SITE_MIDDLEWARE: &str = "a middleware of a site converts only as a final class with handle(Request $request, Closure $next): Response (P2R-733)";
@@ -113,8 +114,80 @@ impl Converter<'_> {
             self.refuse_expression(operand, CONFIG);
             return Some(None);
         };
-        let text = format!("crate::php2rust::config::text({})", printer::quote(&key));
+        // In a site, the value the server evaluated at start, null as an empty string
+        // (P2R-915).
+        let text = if self.site {
+            format!(
+                "crate::php2rust::web::config_text({}).unwrap_or_default()",
+                printer::quote(&key)
+            )
+        } else {
+            format!("crate::php2rust::config::text({})", printer::quote(&key))
+        };
         Some(Some((RExpr::Raw(text), RustType::String)))
+    }
+
+    /// True for `config()->string(..)` in a site, which throws (P2R-916).
+    pub(super) fn config_string_form(&self, call: &MethodCall<'_>) -> bool {
+        self.site
+            && matches!(&call.method, ClassLikeMemberSelector::Identifier(name)
+                if name.value.eq_ignore_ascii_case(b"string"))
+            && matches!(unparenthesized(call.object), Expression::Call(Call::Function(config))
+                if self.calls_built_in(config, b"config") && config.argument_list.arguments.is_empty())
+    }
+
+    /// `config()->string('<key>')` and `config()->string('<key>', default: <string>)` in a
+    /// site (P2R-916); `None` for another call.
+    pub(super) fn config_string(
+        &mut self,
+        call: &MethodCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, Option<RustType>)>> {
+        if !self.config_string_form(call) {
+            return None;
+        }
+        let mut key = None;
+        let mut default = None;
+        let mut fine = true;
+        for (at, argument) in call.argument_list.arguments.iter().enumerate() {
+            match argument {
+                Argument::Positional(positional) if positional.ellipsis.is_none() && at == 0 => {
+                    key = single_quoted(positional.value)
+                        .filter(|key| self.view_config.iter().any(|known| known == key));
+                }
+                Argument::Positional(positional) if positional.ellipsis.is_none() && at == 1 => {
+                    default = Some(positional.value);
+                }
+                Argument::Named(named) if at == 1 && named.name.value == b"default" => {
+                    default = Some(named.value);
+                }
+                _ => fine = false,
+            }
+        }
+        let Some(key) = key.filter(|_| fine) else {
+            self.refuse_expression(node, CONFIG_STRING);
+            return Some(None);
+        };
+        let default = match default {
+            None => "None".to_owned(),
+            Some(value) => {
+                let (value, ty) = self.expression(value)?;
+                if ty != RustType::String {
+                    self.refuse_expression(node, CONFIG_STRING);
+                    return Some(None);
+                }
+                format!("Some({})", printer::expr(&self.borrowed(value, &ty), false))
+            }
+        };
+        self.uses_exceptions = true;
+        let read = RExpr::Raw(format!(
+            "crate::php2rust::web::config_string({}, {default}).map_err(|message| PhpException::new(\"InvalidArgumentException\", &message, 0))",
+            printer::quote(key)
+        ));
+        Some(
+            self.raised(node, read, true)
+                .map(|read| (read, Some(RustType::String))),
+        )
     }
 
     /// `None` when `operand` is no call of Laravel's `config()` in an app; else its key when
@@ -127,8 +200,16 @@ impl Converter<'_> {
             return None;
         }
         Some(match positional(&call.argument_list).as_deref() {
+            // A site's key: one the server evaluates at start (P2R-915).
             Some([key]) => single_quoted(key)
-                .filter(|key| self.config_keys.iter().any(|known| known == key))
+                .filter(|key| {
+                    let known = if self.site {
+                        &self.view_config
+                    } else {
+                        &self.config_keys
+                    };
+                    known.iter().any(|known| known == key)
+                })
                 .map(str::to_owned),
             _ => None,
         })

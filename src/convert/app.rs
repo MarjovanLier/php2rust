@@ -152,6 +152,15 @@ const EMAIL: &str = include_str!("helper_code/email.rs");
 /// The check a converted `email` rule names, which also tells the crate to hold the module.
 pub const EMAIL_CHECK: &str = "crate::php2rust::email::valid";
 
+/// The module `php2rust/client.rs` of a site crate that posts a form (P2R-913, P2R-914).
+const CLIENT: &str = include_str!("helper_code/client.rs");
+
+/// The JSON check of an answer (P2R-914); the file is also the code the tests run.
+const ANSWER_JSON: &str = include_str!("helper_code/answer_json.rs");
+
+/// The path a converted `Http` call names, which also tells the crate to hold the module.
+pub const CLIENT_MODULE: &str = "crate::php2rust::client::";
+
 /// The crate of a site app: its converted modules (or a `lib.rs` of its own when `app/`
 /// holds no code), the module `php2rust` with `config`, `database`, `http`, `routes`, `views`
 /// and `web`, and the server; `None` when a namespace of the app gives `php2rust`.
@@ -185,14 +194,23 @@ pub fn site_crate(
         .any(|(_, text)| text.contains(super::markdown::FUNCTION));
     // The `email` rule's module only where a converted form names it (P2R-906).
     let email = files.iter().any(|(_, text)| text.contains(EMAIL_CHECK));
+    // The HTTP client's module only where a converted file posts a form (P2R-913).
+    let client = files.iter().any(|(_, text)| text.contains(CLIENT_MODULE));
     files.push((
         "php2rust.rs".to_owned(),
         format!(
-            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\n{}pub mod http;\n{}pub mod routes;\npub mod views;\npub mod web;\n",
+            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\n{}pub mod config;\npub mod database;\n{}pub mod http;\n{}pub mod routes;\npub mod views;\npub mod web;\n",
+            if client { "pub mod client;\n" } else { "" },
             if email { "pub mod email;\n" } else { "" },
             if markdown { "pub mod markdown;\n" } else { "" }
         ),
     ));
+    if client {
+        files.push((
+            "php2rust/client.rs".to_owned(),
+            format!("{header}\n\n{CLIENT}\n{ANSWER_JSON}"),
+        ));
+    }
     if email {
         files.push(("php2rust/email.rs".to_owned(), EMAIL.to_owned()));
     }
@@ -1026,14 +1044,15 @@ pub fn site_config(
                 .any(|other| other == top),
         };
         let from = site.as_ref().filter(|file| holds(file)).or(stock.as_ref());
-        let value = match from.map(|file| super::laravel_config::scalar_key(file, key)) {
-            None | Some(Ok(None)) => {
-                "Ok::<_, String>(crate::php2rust::web::setting::Value::Null)".to_owned()
+        // A key no file holds has no entry, which `config()` reads as null and
+        // `config()->string()` as missing, so its default applies (P2R-916).
+        match from.map(|file| super::laravel_config::scalar_key(file, key)) {
+            None | Some(Ok(None)) => {}
+            Some(Ok(Some(value))) => {
+                entries.push(format!("        ({}, {value}?),", printer::quote(full)));
             }
-            Some(Ok(Some(value))) => value,
             Some(Err(())) => continue,
-        };
-        entries.push(format!("        ({}, {value}?),", printer::quote(full)));
+        }
         admitted.push(full.clone());
     }
     for (name, keys) in super::laravel_config::EVALUATED {
@@ -1295,6 +1314,13 @@ pub fn cargo_toml(files: &[(String, String)]) -> String {
         if names(crate_name) {
             dependencies.push(line.to_owned());
         }
+    }
+    // The HTTP client of a site, without gzip, whose header Guzzle does not send (P2R-913).
+    if names("ureq") {
+        dependencies.push(
+            "ureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }"
+                .to_owned(),
+        );
     }
     // The cookies of a site app: Laravel's `Encrypter` and the random ids (P2R-723).
     for (crate_name, line) in [

@@ -38,6 +38,7 @@ pub mod blade_lower;
 mod booleans;
 mod changes;
 mod classes;
+mod client;
 mod closures;
 mod collections;
 mod control;
@@ -1174,6 +1175,9 @@ struct Converter<'c> {
     /// True once a store form throws or a `catch` names one of Laravel's classes, so the
     /// class tree holds them (P2R-420).
     laravel_exceptions: bool,
+    /// True once the HTTP client's call converts or a `catch` names one of its classes
+    /// (P2R-913).
+    http_exceptions: bool,
     /// The variables of the open `catch` clauses: PHP name with `$`, Rust name, and
     /// whether a handler read it (P2R-214).
     caught: Vec<(Vec<u8>, String, bool)>,
@@ -1259,6 +1263,7 @@ impl<'c> Converter<'c> {
             trying: 0,
             uses_exceptions: false,
             laravel_exceptions: false,
+            http_exceptions: false,
             caught: Vec::new(),
             scalar_guard: None,
             scalar_returns: Vec::new(),

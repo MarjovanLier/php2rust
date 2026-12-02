@@ -44,6 +44,15 @@ pub(super) const LARAVEL: &[(&str, &str)] = &[
     (MULTIPLE_RECORDS, "RuntimeException"),
 ];
 
+const HTTP_CLIENT_EXCEPTION: &str = "Illuminate\\Http\\Client\\HttpClientException";
+pub(super) const CONNECTION: &str = "Illuminate\\Http\\Client\\ConnectionException";
+
+/// The exception classes of Laravel's HTTP client, each with its parent (P2R-913).
+pub(super) const HTTP_CLIENT: &[(&str, &str)] = &[
+    (HTTP_CLIENT_EXCEPTION, "Exception"),
+    (CONNECTION, HTTP_CLIENT_EXCEPTION),
+];
+
 /// The class of P2R-210 that the resolved, lowercase name `key` names.
 pub(super) fn built_in(key: &[u8]) -> Option<&'static str> {
     CLASSES
@@ -238,7 +247,12 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Found<'_, '_>> for Throwing {
                 if matches!(&method.method, ClassLikeMemberSelector::Identifier(name)
                     if name.value.eq_ignore_ascii_case(b"validate"))
                     && found.converter.request_type(method.object).is_some());
-        found.throws |= found.protected == 0 && (validates || found.converter.store_throws(call));
+        // The `post` of the HTTP client throws `ConnectionException` (P2R-913), and
+        // `config()->string()` an `InvalidArgumentException` (P2R-916).
+        let posts = matches!(call, Call::Method(method)
+            if found.converter.http_post_call(method) || found.converter.config_string_form(method));
+        found.throws |=
+            found.protected == 0 && (validates || posts || found.converter.store_throws(call));
     }
 
     fn walk_in_function_call(&self, call: &'ast FunctionCall<'arena>, found: &mut Found<'_, '_>) {
@@ -929,12 +943,16 @@ impl Converter<'_> {
                         Some(Thrown::Input(class)) => classes.push(class.name.clone()),
                         Some(Thrown::Laravel(class)) => {
                             classes.push(class.to_owned());
-                            self.laravel_exceptions = true;
+                            if HTTP_CLIENT.iter().any(|(name, _)| *name == class) {
+                                self.http_exceptions = true;
+                            } else {
+                                self.laravel_exceptions = true;
+                            }
                         }
                         None => {
                             self.refuse(
                                 hint,
-                                "a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input and Laravel's classes of a missing or doubled row (P2R-214, P2R-392, P2R-420)",
+                                "a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input, Laravel's classes of a missing or doubled row and of its HTTP client (P2R-214, P2R-392, P2R-420, P2R-913)",
                             );
                             fine = false;
                         }

@@ -714,6 +714,10 @@ requirement IDs.
     one title, or with an HTML line of CommonMark's seventh kind right
     after a paragraph or a table inside a list or a quote: league writes
     its HTML, the Rust panics and the site answers 500.
+  - `paginate(<n>)` of P2R-798 on a page whose offset `(page - 1) * <n>`
+    leaves the int range: PHP 8.3 and 8.4 cast the float offset to 0 and
+    show the first rows, while PHP 8.5 and 8.6 throw; the Rust panics and
+    the site answers 500, as on PHP 8.5 and 8.6.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -7101,7 +7105,8 @@ on PHP 8.3 to 8.6 on 30 Nov 2026.
   proxies of P2R-732 (without the default port) and the forwarded prefix,
   followed by the route's path (nothing for `/`), the whole URL encoded
   as P2R-769 encodes it; `e(<string>)` MUST
-  convert to `htmlspecialchars` with `ENT_QUOTES`, which encodes `&` again.
+  convert to `htmlspecialchars` with `ENT_QUOTES`, which encodes `&` again,
+  and `e(<int>)` to its decimal digits, as PHP writes an int (P2R-798).
   `e()` of another type MUST stop with `a view converts e() only of a
   string and route() only of a route's name (P2R-761)`; `route()` stops
   by P2R-769.
@@ -7676,6 +7681,90 @@ list of entries, writes them as XML text and answers it with
   whose element is `U|null`, and a list of a union that a body builds
   without a declared type, keep P2R-22. A site's pagination view walks a
   `list<string|array<int, string>>` this way.
+- **P2R-798** In a site's controller method (P2R-781), a store chain of
+  sections 42 to 46 (or of P2R-799) that ends in `paginate(<n>)`, with
+  `<n>` an int literal of 1 or more, MUST convert to Laravel 13's
+  `LengthAwarePaginator` of the rows that the chain with `get()` reads,
+  in the same order:
+  - the current page is the request's `page` input after `TrimStrings`
+    (the last of several), where PHP's `FILTER_VALIDATE_INT` accepts it
+    (decimal digits without a leading zero after an optional `+` or `-`,
+    with spaces, tabs, `\r`, `\n` or `\v` around them but no `\0`, inside
+    the int range) and it is 1 or more; otherwise, and for an array or an
+    absent input, 1;
+  - the items are the rows from `(page - 1) * <n>`, at most `<n>`; a page
+    past the last has none. With no rows Laravel computes no offset; where
+    the offset leaves the int range, the page answers the site's 500, as
+    PHP 8.5 and 8.6 do (P2R-60);
+  - the last page is `max(ceil(rows / <n>), 1)`; `url(p)` is
+    `Request::url()` (P2R-767) followed by `?page=<p>`, `p` at least 1,
+    without the request's other query parameters;
+  - `hasPages()` is `current != 1 || current < last`, `onFirstPage()` is
+    `current <= 1`, `hasMorePages()` is `current < last`,
+    `previousPageUrl()` is `url(current - 1)` where `current > 1` and
+    `null` otherwise, and `nextPageUrl()` is `url(current + 1)` where
+    `hasMorePages()` and `null` otherwise.
+
+  In a view, `@foreach` and `@forelse` over the paginator walk its items,
+  `$p->hasPages()` converts, and `{{ $p->links() }}` MUST write, without
+  escaping it (Laravel's `Htmlable`), the site's own
+  `resources/views/vendor/pagination/tailwind.blade.php` (which P2R-760
+  then lowers instead of stopping) with `$paginator`, whose methods are
+  `hasPages()`, `onFirstPage()`, `hasMorePages()`, `currentPage()`,
+  `previousPageUrl()` and `nextPageUrl()` above, and `$elements` of
+  P2R-797, Laravel's `UrlWindow` with 3 pages on each side: all pages
+  where the last is below 14; otherwise pages 1 to 10, `...` and the last
+  two where the current page is 7 or less; pages 1 and 2, `...` and the
+  last 10 where it is above `last - 7`; else pages 1 and 2, `...`, the
+  current page with 3 on each side, `...` and the last two. These stop
+  with `paginate() converts only in a site, with one int literal of 1 or
+  more (P2R-798)`, `a paginator converts only in a foreach without a key,
+  in hasPages() and in links() without arguments, and its links only in
+  hasPages(), onFirstPage(), hasMorePages(), currentPage(),
+  previousPageUrl() and nextPageUrl() (P2R-798)`, and, for a site without
+  its own pagination view, whose Laravel copy uses forms the tool does not
+  convert, `links() converts only where the site has its own
+  resources/views/vendor/pagination/tailwind.blade.php, because Laravel's
+  own view uses forms the tool does not convert (P2R-798)`. Measured on
+  the demo site's `JournalSeeder` on PHP 8.3, 8.4, 8.5 and 8.6 on 2 Dec
+  2026, all four byte for byte: `page=%202`, `page=%2B2` and `page=2%20`
+  give page 2; `page=02`, `0x2`, `2.0`, `1.5`, `abc`, `2abc`, `0`, `-1`,
+  `page[]=2` and `99999999999999999999` give page 1; `page=2&page=3` gives
+  3; a fragment and other parameters leave the links as they are; with 16
+  pages, page 7 shows 1 to 10, page 8 shows 5 to 11 between two `...`,
+  and page 10 shows 7 to 16; page 99 shows no rows and the window of the
+  end; a tag with no rows on page 2 still shows the navigation. With
+  `paginate(10)` and page `PHP_INT_MAX`, PHP 8.3 and 8.4 read the first
+  rows and PHP 8.5 and 8.6 throw `ErrorException` for the float offset.
+  Checked by the e2e fixture `p2r-798-site-pagination`, and by a crate
+  test against Laravel's own `LengthAwarePaginator` on PHP 8.3 and 8.6:
+  `FILTER_VALIDATE_INT` of 2004 seeded texts, and the window, links and
+  methods of every current page up to 45 of every last page up to 40.
+- **P2R-799** A store chain MAY start at `$m-><relation>()`, a relation of
+  P2R-786 of the model that `$m` holds, instead of `<M>::query()`, and then
+  MUST end in `get()` or `paginate()` (P2R-798) after `where`, `whereNull`,
+  `whereNotNull`, `orderBy` and `orderByDesc` links and the model's local
+  scopes (P2R-474, which the lowering inlines where every model's relation
+  of that name leads to one class). Its rows MUST be those of the
+  relation's SQL of P2R-786 in SQLite's order, which the links then filter
+  and sort stably, as Laravel's join does. Laravel names a link's column
+  bare, so a column that the pivot table also has (`created_at` of a
+  pivot with timestamps) is ambiguous to SQLite, which refuses the query,
+  and Laravel answers 500; such a chain MUST stop with `the column <c> is
+  in both tables of the relation's join, which SQLite refuses as
+  ambiguous, so Laravel answers 500 (P2R-799)`. A pivot table whose
+  columns the migrations do not tell stops with `the migrations do not
+  tell the columns of this relation's pivot table, so the tool cannot tell
+  whether the chain names a column ambiguously (P2R-799)`, and any other
+  link or end with `a chain through a relation converts only to get() or
+  paginate(), after where, whereNull, whereNotNull, orderBy and
+  orderByDesc links (P2R-799)`. Rows of a relation's paginator carry no
+  pivot: a view gets the model's type without the pivot that Laravel's
+  docblock adds. Measured on the demo site on PHP 8.3 to 8.6 on 2 Dec
+  2026: through the pivot with timestamps, `where('created_at', ..)`
+  answers 500 (`ambiguous column name: created_at`); ordered by a title
+  that three pages share, the ties come in the order of the pivot's rows
+  (11, 10, 9 for rows attached from the last id down).
 
 ## Spec checklist
 

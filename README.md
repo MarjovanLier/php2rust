@@ -779,6 +779,9 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   more than a destination and one title, or with an HTML line of CommonMark's seventh kind
   right after a paragraph or a table inside a list or a quote: league writes its HTML, the
   Rust panics and the site answers 500.
+- `paginate(<n>)` on a page whose offset `(page - 1) * <n>` leaves the int range: PHP 8.3
+  and 8.4 cast the float offset to 0 and show the first rows, PHP 8.5 and 8.6 throw; the Rust
+  panics and the site answers 500, as on PHP 8.5 and 8.6.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

@@ -111,6 +111,7 @@ pub fn send(mail: Mail<'_>) -> Result<(), Refused> {
     } else {
         format!("{from_name} <{from_address}>")
     };
+    let smtp = matches!(setting("mail.default"), Value::Text(name) if name == "smtp");
     let mut head: Vec<Vec<u8>> = vec![
         header_line("From", from.as_bytes()),
         header_line("To", to.as_bytes()),
@@ -122,9 +123,16 @@ pub fn send(mail: Mail<'_>) -> Result<(), Refused> {
         "Subject",
         &encode_words("Subject", mail.subject.as_bytes()),
     ));
+    let message_id = header_line("Message-ID", format!("<{id}{domain}>").as_bytes());
+    // The SMTP transport sets the `Message-ID` before Symfony adds the rest (P2R-921).
+    if smtp {
+        head.push(message_id.clone());
+    }
     head.push(header_line("MIME-Version", b"1.0"));
     head.push(header_line("Date", rfc2822(now).as_bytes()));
-    head.push(header_line("Message-ID", format!("<{id}{domain}>").as_bytes()));
+    if !smtp {
+        head.push(message_id);
+    }
     head.push(header_line("Content-Type", b"text/html; charset=utf-8"));
     head.push(header_line("Content-Transfer-Encoding", b"quoted-printable"));
     let mut message = Vec::new();
@@ -133,7 +141,52 @@ pub fn send(mail: Mail<'_>) -> Result<(), Refused> {
         message.extend_from_slice(b"\r\n");
     }
     message.extend_from_slice(b"\r\n");
-    message.extend_from_slice(canonical_lines(mail.html).as_bytes());
-    crate::php2rust::web::log("debug", &String::from_utf8_lossy(&message), &[]);
-    Ok(())
+    if !smtp {
+        message.extend_from_slice(canonical_lines(mail.html).as_bytes());
+        crate::php2rust::web::log("debug", &String::from_utf8_lossy(&message), &[]);
+        return Ok(());
+    }
+    message.extend_from_slice(&qp_body(mail.html.as_bytes()));
+    smtp::send(&smtp_settings(), from_address, &to, &message)
+}
+
+use crate::php2rust::web::setting::Value;
+
+/// The value the server evaluated at start for `key`, null where no config file holds it.
+fn setting(key: &str) -> Value {
+    crate::php2rust::routes::site_config()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(other, _)| *other == key)
+        .map_or(Value::Null, |(_, value)| value)
+}
+
+/// A setting as PHP's `(string)` writes it, `None` for null.
+fn setting_text(key: &str) -> Option<String> {
+    match setting(key) {
+        Value::Text(text) => Some(text),
+        Value::Int(number) => Some(number.to_string()),
+        Value::Bool(true) => Some("1".to_string()),
+        _ => None,
+    }
+}
+
+/// The `smtp` mailer's settings, as Laravel hands them to Symfony (P2R-921).
+fn smtp_settings() -> smtp::Settings {
+    let port = setting_text("mail.mailers.smtp.port")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(25);
+    let scheme = setting_text("mail.mailers.smtp.scheme").unwrap_or_default();
+    smtp::Settings {
+        host: setting_text("mail.mailers.smtp.host").unwrap_or_else(|| "localhost".to_string()),
+        port,
+        username: setting_text("mail.mailers.smtp.username").filter(|name| !name.is_empty()),
+        password: setting_text("mail.mailers.smtp.password").unwrap_or_default(),
+        implicit_tls: scheme == "smtps" || (scheme.is_empty() && port == 465),
+        timeout: setting_text("mail.mailers.smtp.timeout")
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(60),
+        local_domain: setting_text("mail.mailers.smtp.local_domain")
+            .unwrap_or_else(|| "[127.0.0.1]".to_string()),
+    }
 }

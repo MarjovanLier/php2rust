@@ -167,6 +167,9 @@ const MAIL: &str = include_str!("helper_code/mail.rs");
 /// The header and body writing of the mail module; the file is also the code the tests run.
 const MAIL_HEADER: &str = include_str!("helper_code/mail_header.rs");
 
+/// The SMTP transport of the mail module (P2R-921).
+const SMTP: &str = include_str!("helper_code/smtp.rs");
+
 /// The path a converted `Mail` call names, which also tells the crate to hold the module.
 pub const MAIL_MODULE: &str = "crate::php2rust::mail::";
 
@@ -221,7 +224,7 @@ pub fn site_crate(
     if mail {
         files.push((
             "php2rust/mail.rs".to_owned(),
-            format!("{header}\n\n{MAIL}\n{MAIL_HEADER}"),
+            format!("{header}\n\n{MAIL}\n{MAIL_HEADER}\n{SMTP}"),
         ));
     }
     if client {
@@ -1340,6 +1343,16 @@ pub fn cargo_toml(files: &[(String, String)]) -> String {
             "ureq = { version = \"=3.5.2\", default-features = false, features = [\"rustls\"] }"
                 .to_owned(),
         );
+    }
+    // TLS of the SMTP transport, on the releases the HTTP client's ureq uses (P2R-921).
+    if names("rustls") {
+        dependencies.push(
+            "rustls = { version = \"=0.23.47\", default-features = false, features = [\"ring\", \"std\", \"tls12\"] }"
+                .to_owned(),
+        );
+    }
+    if names("webpki_roots") {
+        dependencies.push("webpki-roots = \"=1.0.12\"".to_owned());
     }
     // The cookies of a site app: Laravel's `Encrypter` and the random ids (P2R-723).
     for (crate_name, line) in [

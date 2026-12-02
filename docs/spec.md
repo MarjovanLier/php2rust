@@ -4420,8 +4420,11 @@ and its gain is typed attribute reads.
   reported (P2R-11), because the output throws where PHP throws; at any
   other call it still stops. These stop: another method of a date; `save()`
   of a model whose struct keeps `updated_at`, where Laravel writes the
-  time of the save; and `create` of a model whose struct keeps a date,
-  where Laravel stores the date in its own format.
+  time of the save; and a key of `create` that names a date the struct
+  keeps, where Laravel stores the date in its own format, with `create
+  cannot name the date <column>, because Laravel stores a date in its own
+  format (P2R-405)`. A `create` that leaves such a date out converts:
+  a nullable date stays null, and P2R-411 writes the timestamps.
 
 ## 42. Creating and finding models (milestone 2, slice 32)
 
@@ -4518,8 +4521,12 @@ relations and every other query method still stop.
     `created_at` and `updated_at` while the model keeps its timestamps,
     because the database would refuse the row.
   - While the model keeps its timestamps, the table has `created_at` and
-    `updated_at` and neither is a field, because Laravel writes both on
-    every create, also into a field that a cast made of one.
+    `updated_at`, because Laravel writes both on every create, also into
+    a field that a cast made of one. In an app the store MUST write both
+    as the time of the create in UTC, `Y-m-d H:i:s` (a site serves
+    `app.timezone` `UTC` only, P2R-752), into the field where the struct
+    keeps one, which the created model then reads (measured on the site
+    demo's note form on PHP 8.3 and 8.6 on 2 Dec 2026).
   - Each key is fillable. A `$fillable` that is not a literal list of
     string literals (a keyed array, a constant) stops `create`. When
     `$fillable` holds at least one key, it holds the key; otherwise the

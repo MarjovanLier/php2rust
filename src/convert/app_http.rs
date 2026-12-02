@@ -621,6 +621,9 @@ pub struct Request {
     /// The flashed error bag's messages of each key, which a view's `@error` reads
     /// (P2R-905).
     pub errors: Vec<(String, Vec<String>)>,
+    /// The client's address through the trusted proxies, which `$request->ip()` reads
+    /// (P2R-912).
+    pub ip: Option<String>,
 }
 
 impl Request {
@@ -670,6 +673,7 @@ impl Request {
             session: Vec::new(),
             old: Vec::new(),
             errors: Vec::new(),
+            ip: None,
         }
     }
 

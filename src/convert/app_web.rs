@@ -2204,6 +2204,7 @@ fn web(
             | Action::Redirected(_) => {
                 let mut request = request.clone().with_headers(headers, routes::TRUSTED);
                 request.token.clone_from(&token);
+                request.ip = Some(origin.ip.clone());
                 session.lend_to(&mut request);
                 FLASHED.with(|flashed| flashed.borrow_mut().clear());
                 let page = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

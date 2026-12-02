@@ -334,6 +334,19 @@ impl Converter<'_> {
             Some(b"has") => self.read(call, node, "has"),
             // P2R-904.
             Some(b"filled") => self.read(call, node, "filled"),
+            // The client's address through the trusted proxies (P2R-912).
+            Some(b"ip") if self.site => {
+                if !call.argument_list.arguments.is_empty() {
+                    self.refuse_expression(node, OTHER);
+                    return Some(None);
+                }
+                let (request, _) = self.expression(call.object)?;
+                let request = printer::expr(&request, false);
+                Some((
+                    RExpr::Raw(format!("{request}.ip.clone()")),
+                    Some(RustType::Option(Box::new(RustType::String))),
+                ))
+            }
             // P2R-905.
             Some(b"validate") if self.site => self.site_validate(call, node),
             Some(b"boolean") => self.read(call, node, "boolean"),

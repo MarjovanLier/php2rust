@@ -41,6 +41,7 @@ final class NoteController extends Controller
                 'none' => null,
                 'sent' => $request->filled('check'),
                 'line' => "two\nlines / \u{e9}",
+                'ip' => $request->ip(),
             ]);
 
             return redirect()->route('note')

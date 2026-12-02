@@ -4004,7 +4004,7 @@ fn a_paginator_outside_its_forms_stops() {
     for expected in [
         "PageController.php:53:18: paginate() converts only in a site, with one int literal of 1 or more (P2R-798)",
         "PageController.php:69:18: the column created_at is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)",
-        "index.blade.php:8:7: a paginator converts only in a foreach without a key, in hasPages() and in links() without arguments, and its links only in hasPages(), onFirstPage(), hasMorePages(), currentPage(), previousPageUrl() and nextPageUrl() (P2R-798)",
+        "index.blade.php:12:7: a paginator converts only in a foreach without a key, in hasPages() and in links() without arguments, and its links only in hasPages(), onFirstPage(), hasMorePages(), currentPage(), previousPageUrl() and nextPageUrl() (P2R-798)",
     ] {
         assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
     }
@@ -4017,7 +4017,7 @@ fn a_paginator_outside_its_forms_stops() {
         .expect("remove the pagination view");
     let out = php2rust(&dir, &["app", "-o", "out"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let expected = "index.blade.php:16:8: links() converts only where the site has its own resources/views/vendor/pagination/tailwind.blade.php, because Laravel's own view uses forms the tool does not convert (P2R-798)";
+    let expected = "index.blade.php:20:8: links() converts only where the site has its own resources/views/vendor/pagination/tailwind.blade.php, because Laravel's own view uses forms the tool does not convert (P2R-798)";
     assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
     assert_eq!(out.status.code(), Some(1));
     fs::remove_dir_all(&dir).expect("clean up");

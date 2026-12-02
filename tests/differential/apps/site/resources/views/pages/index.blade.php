@@ -1,3 +1,7 @@
+@php
+    // Computed and never read, as a layout drops an attribute that is no prop (P2R-762).
+    $subject = isset($tag) ? $tag->name : 'every page';
+@endphp
 <!DOCTYPE html>
 <title>Diary</title>
 @if (isset($tag))

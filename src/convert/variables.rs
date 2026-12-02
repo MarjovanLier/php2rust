@@ -2111,6 +2111,10 @@ impl Converter<'_> {
             }
         }
         let mut unused = vec![false; entries.len()];
+        let in_view = self
+            .current_function
+            .as_ref()
+            .is_some_and(|key| key.starts_with(b"bladeviews\\view_"));
         for (var, span) in facts.unread {
             let entry = &entries[var];
             let name = String::from_utf8_lossy(&entry.php_name);
@@ -2118,6 +2122,13 @@ impl Converter<'_> {
                 // A foreach key or value that is never read gets a `_` (P2R-35).
                 (Some(span), Some(first))
                     if span == first && entry.binding.as_ref().is_some_and(|b| !b.rewritten) =>
+                {
+                    unused[var] = true
+                }
+                // A view's value that nothing reads, assigned once: PHP runs its `@php` and
+                // a component call leaves out an attribute that is no prop (P2R-35, P2R-762).
+                (Some(span), Some(first))
+                    if span == first && in_view && entry.parameter.is_none() =>
                 {
                     unused[var] = true
                 }
@@ -2178,7 +2189,13 @@ impl Converter<'_> {
                 )) => {
                     let indent = &line[..at];
                     let entry = &entries[*var];
-                    let name = &entry.rust_name;
+                    // A view's value that nothing reads keeps its statement (P2R-35).
+                    let unread = format!("_{}", entry.rust_name.trim_start_matches("r#"));
+                    let name = if unused[*var] {
+                        &unread
+                    } else {
+                        &entry.rust_name
+                    };
                     // A variable whose type never came is refused where it is read
                     // (P2R-21), or it is never read (P2R-35).
                     let annotation = match (typed, &entry.ty) {

@@ -799,6 +799,10 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   bounds the host lookup; a relative `Location` with `.` or `..`, one Guzzle refuses and
   one of another scheme join the request's URL as text; the site's one thread waits for each
   exchange.
+- A converted site's mail (`Mail::to(..)->send(..)`): under symfony/mime 8.1.10 a display
+  name `0` is left out, where 7.4.24 and the Rust write it; a domain above ASCII that ICU's
+  `idn_to_ascii` refuses for a reason other than its length gives the `idna` crate's
+  verdict; only the `log` mailer sends.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

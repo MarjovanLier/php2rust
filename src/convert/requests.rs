@@ -51,6 +51,82 @@ fn rule(text: &str) -> Option<String> {
     })
 }
 
+/// The text of a string literal of valid UTF-8.
+fn site_literal(expression: &Expression<'_>) -> Option<String> {
+    match unparenthesized(expression) {
+        Expression::Literal(Literal::String(text)) => text
+            .value
+            .and_then(|value| String::from_utf8(value.to_vec()).ok()),
+        _ => None,
+    }
+}
+
+/// The Rust of a rule of a site's form (P2R-905, P2R-906), `None` for any other rule.
+fn site_rule(text: &str) -> Option<String> {
+    let path = "crate::php2rust::http::Rule";
+    Some(match text.split_once(':') {
+        None => match text {
+            "required" => format!("{path}::Required"),
+            "nullable" => format!("{path}::Nullable"),
+            "string" => format!("{path}::String"),
+            "email" => format!("{path}::Email({})", super::app::EMAIL_CHECK),
+            _ => return None,
+        },
+        Some(("min", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
+            format!("{path}::Min({})", n.parse::<u64>().ok()?)
+        }
+        Some(("max", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
+            format!("{path}::Max({})", n.parse::<u64>().ok()?)
+        }
+        // `str_getcsv` reads the values; one without a quote reads as written.
+        Some(("in", values)) if !values.contains('"') => {
+            let values: Vec<String> = values.split(',').map(printer::quote).collect();
+            format!("{path}::In(&[{}])", values.join(", "))
+        }
+        _ => return None,
+    })
+}
+
+/// Each key of a literal array of a site form's rules with its Rust entry
+/// `("<key>", &[<rule>, ..])`, `None` outside the form of P2R-905.
+fn rule_entries(argument: &Expression<'_>) -> Option<Vec<(String, String)>> {
+    let Expression::Array(array) = unparenthesized(argument) else {
+        return None;
+    };
+    array
+        .elements
+        .iter()
+        .map(|element| {
+            let ArrayElement::KeyValue(pair) = element else {
+                return None;
+            };
+            let key = site_literal(pair.key).filter(|key| {
+                !key.is_empty()
+                    && key.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                    })
+            })?;
+            let rules: Vec<String> = match unparenthesized(pair.value) {
+                Expression::Array(rules) => rules
+                    .elements
+                    .iter()
+                    .map(|element| match element {
+                        ArrayElement::Value(value) => site_literal(value.value),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?,
+                other => site_literal(other)?.split('|').map(str::to_owned).collect(),
+            };
+            let rules: Vec<String> = rules
+                .iter()
+                .map(|text| site_rule(text))
+                .collect::<Option<_>>()?;
+            let entry = format!("({}, &[{}])", printer::quote(&key), rules.join(", "));
+            Some((key, entry))
+        })
+        .collect()
+}
+
 /// True for a key of P2R-715: lower-case letters, digits and `_`, from a letter.
 fn plain_key(key: &str) -> bool {
     key.starts_with(|first: char| first.is_ascii_lowercase())
@@ -291,6 +367,65 @@ impl Converter<'_> {
         })
     }
 
+    /// `\BladeViews\validator_fails($request->only('<key>', ..), ['<key>' => [<rules>], ..])`,
+    /// which the lowering writes for `Validator::make(..)->fails()`: whether a key fails its
+    /// rules, each rule's key among the keys of `only` (P2R-908).
+    pub(super) fn validator_fails(
+        &mut self,
+        call: &FunctionCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, RustType)> {
+        const MAKE: &str = "Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)";
+        let parts = (|| {
+            let [Argument::Positional(data), Argument::Positional(rules)] =
+                call.argument_list.arguments.as_slice()
+            else {
+                return None;
+            };
+            let Expression::Call(Call::Method(only)) = unparenthesized(data.value) else {
+                return None;
+            };
+            let ClassLikeMemberSelector::Identifier(name) = &only.method else {
+                return None;
+            };
+            if !name.value.eq_ignore_ascii_case(b"only") {
+                return None;
+            }
+            let keys: Vec<String> = only
+                .argument_list
+                .arguments
+                .iter()
+                .map(|argument| match argument {
+                    Argument::Positional(key) if key.ellipsis.is_none() => site_literal(key.value),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            let entries = rule_entries(rules.value)?;
+            entries
+                .iter()
+                .all(|(key, _)| keys.contains(key))
+                .then_some((only.object, entries))
+        })();
+        let Some((request, entries)) = parts else {
+            self.refuse_expression(node, MAKE);
+            return None;
+        };
+        if self.request_type(request) != Some(RustType::Request) {
+            self.refuse_expression(node, MAKE);
+            return None;
+        }
+        let (request, _) = self.expression(request)?;
+        let entries: Vec<String> = entries.into_iter().map(|(_, entry)| entry).collect();
+        Some((
+            RExpr::Raw(format!(
+                "!crate::php2rust::http::failures({}, &[{}]).is_empty()",
+                printer::expr(&request, false),
+                entries.join(", ")
+            )),
+            RustType::Bool,
+        ))
+    }
+
     /// `$request->validate(['<key>' => [<rules>], ..])` in a site: Laravel's validator, whose
     /// failure ends the method with its `ValidationException`, which the server answers
     /// with a redirect back (P2R-905).
@@ -300,84 +435,17 @@ impl Converter<'_> {
         node: &Expression<'_>,
     ) -> Option<(RExpr, Option<RustType>)> {
         const FORM: &str = "validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)";
-        let literal = |expression: &Expression<'_>| match unparenthesized(expression) {
-            Expression::Literal(Literal::String(text)) => text
-                .value
-                .and_then(|value| String::from_utf8(value.to_vec()).ok()),
+        let entries = match call.argument_list.arguments.as_slice() {
+            [Argument::Positional(argument)] if argument.ellipsis.is_none() => {
+                rule_entries(argument.value)
+            }
             _ => None,
         };
-        let rule = |text: &str| -> Option<String> {
-            let path = "crate::php2rust::http::Rule";
-            Some(match text.split_once(':') {
-                None => match text {
-                    "required" => format!("{path}::Required"),
-                    "nullable" => format!("{path}::Nullable"),
-                    "string" => format!("{path}::String"),
-                    "email" => format!("{path}::Email({})", super::app::EMAIL_CHECK),
-                    _ => return None,
-                },
-                Some(("min", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
-                    format!("{path}::Min({})", n.parse::<u64>().ok()?)
-                }
-                Some(("max", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
-                    format!("{path}::Max({})", n.parse::<u64>().ok()?)
-                }
-                // `str_getcsv` reads the values; one without a quote reads as written.
-                Some(("in", values)) if !values.contains('"') => {
-                    let values: Vec<String> = values.split(',').map(printer::quote).collect();
-                    format!("{path}::In(&[{}])", values.join(", "))
-                }
-                _ => return None,
-            })
-        };
-        let entries: Option<Vec<String>> = (|| {
-            let [Argument::Positional(argument)] = call.argument_list.arguments.as_slice() else {
-                return None;
-            };
-            let Expression::Array(array) = unparenthesized(argument.value) else {
-                return None;
-            };
-            array
-                .elements
-                .iter()
-                .map(|element| {
-                    let ArrayElement::KeyValue(pair) = element else {
-                        return None;
-                    };
-                    let key = literal(pair.key).filter(|key| {
-                        !key.is_empty()
-                            && key.bytes().all(|b| {
-                                b.is_ascii_lowercase()
-                                    || b.is_ascii_digit()
-                                    || b == b'_'
-                                    || b == b'-'
-                            })
-                    })?;
-                    let rules: Vec<String> = match unparenthesized(pair.value) {
-                        Expression::Array(rules) => rules
-                            .elements
-                            .iter()
-                            .map(|element| match element {
-                                ArrayElement::Value(value) => literal(value.value),
-                                _ => None,
-                            })
-                            .collect::<Option<_>>()?,
-                        other => literal(other)?.split('|').map(str::to_owned).collect(),
-                    };
-                    let rules: Vec<String> =
-                        rules.iter().map(|text| rule(text)).collect::<Option<_>>()?;
-                    Some(format!(
-                        "({}, &[{}])",
-                        printer::quote(&key),
-                        rules.join(", ")
-                    ))
-                })
-                .collect()
-        })();
         let Some(entries) = entries else {
             self.refuse_expression(node, FORM);
             return None;
         };
+        let entries: Vec<String> = entries.into_iter().map(|(_, entry)| entry).collect();
         let (request, _) = self.expression(call.object)?;
         let request = printer::expr(&request, false);
         self.uses_exceptions = true;

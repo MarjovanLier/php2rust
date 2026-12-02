@@ -51,6 +51,14 @@ enum Returned {
 /// source, length).
 type Copied = Vec<(usize, usize, usize)>;
 
+/// A link of a redirect that flashes: the helper that lowers it, its key and value, and
+/// whether it starts a `withErrors` bag (P2R-903, P2R-907).
+type Link<'n, 'a> = (
+    &'static str,
+    Option<(&'n Expression<'a>, &'n Expression<'a>)>,
+    bool,
+);
+
 /// The lowering of `redirect()->route('<name>')` with any number of `->with('<key>',
 /// <value>)` after it: the URL of the route, through `\BladeViews\flash_with` for each
 /// `with`, which flashes its value; with the pieces of the source it copies (P2R-903).
@@ -59,8 +67,9 @@ fn redirect_form(value: &Expression<'_>, source: &str) -> Option<(String, Copied
         matches!(selector, ClassLikeMemberSelector::Identifier(method)
             if method.value.eq_ignore_ascii_case(name))
     };
-    // The `with` links, outermost first.
-    let mut withs = Vec::new();
+    // The links that flash, outermost first: a `with` pair, `withInput()` (no pair), and
+    // each pair of a `withErrors([..])`, whose first pair starts its bag (P2R-907).
+    let mut withs: Vec<Link<'_, '_>> = Vec::new();
     let mut at = value;
     let route = loop {
         let Expression::Call(Call::Method(call)) = at else {
@@ -72,7 +81,37 @@ fn redirect_form(value: &Expression<'_>, source: &str) -> Option<(String, Copied
                 return None;
             };
             literal(key)?;
-            withs.push((*key, *flashed));
+            withs.push(("flash_with", Some((*key, *flashed)), false));
+            at = call.object;
+        } else if named(&call.method, b"withinput") {
+            if !call.argument_list.arguments.is_empty() {
+                return None;
+            }
+            withs.push(("flash_input", None, false));
+            at = call.object;
+        } else if named(&call.method, b"witherrors") {
+            let arguments = positional(&call.argument_list)?;
+            let [Expression::Array(errors)] = arguments.as_slice() else {
+                return None;
+            };
+            let pairs: Vec<(&Expression<'_>, &Expression<'_>)> = errors
+                .elements
+                .iter()
+                .map(|element| match element {
+                    ArrayElement::KeyValue(pair) => {
+                        literal(pair.key)?;
+                        Some((pair.key, pair.value))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<_>>()?;
+            if pairs.is_empty() {
+                return None;
+            }
+            // Outermost first, so the call's last pair comes first here.
+            for (at_pair, pair) in pairs.iter().enumerate().rev() {
+                withs.push(("flash_error", Some(*pair), at_pair == 0));
+            }
             at = call.object;
         } else if named(&call.method, b"route") {
             break call;
@@ -108,17 +147,24 @@ fn redirect_form(value: &Expression<'_>, source: &str) -> Option<(String, Copied
         copied.push((text.len(), start, end - start));
         text.push_str(&source[start..end]);
     };
-    for _ in &withs {
-        text.push_str("\\BladeViews\\flash_with(");
+    for (function, ..) in &withs {
+        text.push_str("\\BladeViews\\");
+        text.push_str(function);
+        text.push('(');
     }
     text.push_str("\\route(");
     copy(&mut text, name);
     text.push(')');
-    for (key, flashed) in withs.iter().rev() {
-        text.push_str(", ");
-        copy(&mut text, key);
-        text.push_str(", ");
-        copy(&mut text, flashed);
+    for (function, pair, first) in withs.iter().rev() {
+        if let Some((key, flashed)) = pair {
+            text.push_str(", ");
+            copy(&mut text, key);
+            text.push_str(", ");
+            copy(&mut text, flashed);
+        }
+        if *function == "flash_error" {
+            text.push_str(if *first { ", true" } else { ", false" });
+        }
         text.push(')');
     }
     Some((text, copied))
@@ -148,6 +194,166 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Vec<&'ast Return<'arena>>> for Returns {
     ) {
         found.push(statement);
     }
+}
+
+/// What a method's body holds of `Validator::make(..)` and `->fails()` (P2R-908).
+#[derive(Default)]
+struct Checks<'ast, 'arena> {
+    /// Each assignment, which may give a `Validator::make` to a variable.
+    assignments: Vec<&'ast Assignment<'arena>>,
+    /// Each `->fails()` without arguments.
+    fails: Vec<&'ast MethodCall<'arena>>,
+    /// Each static call.
+    statics: Vec<&'ast StaticMethodCall<'arena>>,
+    /// Each variable by name.
+    variables: Vec<&'ast DirectVariable<'arena>>,
+}
+
+/// Collects a method's `Checks`.
+struct CheckWalker;
+
+impl<'ast, 'arena> Walker<'ast, 'arena, Checks<'ast, 'arena>> for CheckWalker {
+    fn walk_in_assignment(&self, node: &'ast Assignment<'arena>, found: &mut Checks<'ast, 'arena>) {
+        found.assignments.push(node);
+    }
+
+    fn walk_in_method_call(
+        &self,
+        node: &'ast MethodCall<'arena>,
+        found: &mut Checks<'ast, 'arena>,
+    ) {
+        if matches!(&node.method, ClassLikeMemberSelector::Identifier(name)
+            if name.value.eq_ignore_ascii_case(b"fails"))
+            && node.argument_list.arguments.is_empty()
+        {
+            found.fails.push(node);
+        }
+    }
+
+    fn walk_in_static_method_call(
+        &self,
+        node: &'ast StaticMethodCall<'arena>,
+        found: &mut Checks<'ast, 'arena>,
+    ) {
+        found.statics.push(node);
+    }
+
+    fn walk_in_direct_variable(
+        &self,
+        node: &'ast DirectVariable<'arena>,
+        found: &mut Checks<'ast, 'arena>,
+    ) {
+        found.variables.push(node);
+    }
+}
+
+/// The pieces that lower each `Validator::make(<data>, <rules>)` of a method to
+/// `\BladeViews\validator_fails(<data>, <rules>)`: the call with `->fails()` after it, or a
+/// variable that takes the call once and is read only by `->fails()`, which then reads the
+/// variable; `None` for any other use (P2R-908).
+fn check_pieces(
+    method: &Method<'_>,
+    source: &str,
+    resolve: &dyn Fn(&[u8]) -> String,
+) -> Option<Vec<Piece>> {
+    let mut found = Checks::default();
+    CheckWalker.walk_method(method, &mut found);
+    let makes: Vec<&StaticMethodCall<'_>> = found
+        .statics
+        .iter()
+        .copied()
+        .filter(|call| {
+            matches!(call.class, Expression::Identifier(name)
+                if resolve(name.value()) == "illuminate\\support\\facades\\validator")
+                && matches!(&call.method, ClassLikeMemberSelector::Identifier(name)
+                    if name.value.eq_ignore_ascii_case(b"make"))
+        })
+        .collect();
+    let span_of = |span: mago_span::Span| (span.start.offset as usize, span.end.offset as usize);
+    let lowered = |call: &StaticMethodCall<'_>| -> Option<(String, Copied)> {
+        let arguments = positional(&call.argument_list)?;
+        let [data, rules] = arguments.as_slice() else {
+            return None;
+        };
+        let mut text = "\\BladeViews\\validator_fails(".to_owned();
+        let mut copied = Vec::new();
+        for (at, argument) in [data, rules].into_iter().enumerate() {
+            if at > 0 {
+                text.push_str(", ");
+            }
+            let (start, end) = span_of(argument.span());
+            copied.push((text.len(), start, end - start));
+            text.push_str(&source[start..end]);
+        }
+        text.push(')');
+        Some((text, copied))
+    };
+    let mut pieces = Vec::new();
+    for make in makes {
+        let span = span_of(make.span());
+        // `Validator::make(..)->fails()`.
+        if let Some(fails) = found
+            .fails
+            .iter()
+            .find(|fails| span_of(fails.object.span()) == span)
+        {
+            let (text, copied) = lowered(make)?;
+            let (start, end) = span_of(fails.span());
+            pieces.push(Piece {
+                start,
+                end,
+                text,
+                copied,
+            });
+            continue;
+        }
+        // `$v = Validator::make(..);` with `$v->fails()` as the variable's only read.
+        let assignment = found.assignments.iter().find(|assignment| {
+            span_of(assignment.rhs.span()) == span
+                && matches!(assignment.operator, AssignmentOperator::Assign(_))
+        })?;
+        let Expression::Variable(Variable::Direct(variable)) = assignment.lhs else {
+            return None;
+        };
+        let name = variable.name;
+        let reads = found
+            .variables
+            .iter()
+            .filter(|other| other.name == name && !std::ptr::eq(**other, variable));
+        let objects: Vec<&&MethodCall<'_>> = found
+            .fails
+            .iter()
+            .filter(|fails| matches!(fails.object, Expression::Variable(Variable::Direct(read)) if read.name == name))
+            .collect();
+        if reads.count() != objects.len()
+            || found
+                .assignments
+                .iter()
+                .filter(|other| matches!(other.lhs, Expression::Variable(Variable::Direct(written)) if written.name == name))
+                .count()
+                != 1
+        {
+            return None;
+        }
+        let (text, copied) = lowered(make)?;
+        let (start, end) = span;
+        pieces.push(Piece {
+            start,
+            end,
+            text,
+            copied,
+        });
+        for fails in objects {
+            let (start, end) = span_of(fails.span());
+            pieces.push(Piece {
+                start,
+                end,
+                text: String::from_utf8_lossy(name).into_owned(),
+                copied: Vec::new(),
+            });
+        }
+    }
+    Some(pieces)
 }
 
 /// One replacement of the source: the span it replaces and the text that takes its place,
@@ -746,6 +952,7 @@ fn method_pieces(
     // Each return gives a redirect's URL, through the flash data of its `with` links
     // (P2R-903); one that does not stops.
     if returns_redirect {
+        pieces.extend(check_pieces(method, source, resolve)?);
         let mut found = Vec::new();
         Returns.walk_method(method, &mut found);
         if found.is_empty() {

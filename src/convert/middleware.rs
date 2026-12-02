@@ -495,6 +495,23 @@ impl Converter<'_> {
                     .map(|(links, ty)| (links, Some(ty))),
             );
         }
+        // `e(old('<key>'))` throws for an array that `withInput()` flashed (P2R-909).
+        if helper == "escaped"
+            && let Expression::Call(Call::Function(inner)) = unparenthesized(argument)
+            && let Expression::Identifier(name) = unparenthesized(inner.function)
+            && self.identifier_key(name) == b"bladeviews\\old"
+            && let [Argument::Positional(key)] = inner.argument_list.arguments.as_slice()
+            && key.ellipsis.is_none()
+            && let Expression::Literal(Literal::String(_)) = unparenthesized(key.value)
+        {
+            let (key, _) = self.expression(key.value)?;
+            self.read_named(b"request", node.span());
+            let text = format!(
+                "crate::php2rust::web::escaped_old(request, {})",
+                printer::expr(&key, false)
+            );
+            return Some(Some((RExpr::Raw(text), Some(RustType::String))));
+        }
         let text = {
             // The argument's own stop is the problem.
             let Some((value, ty)) = self.expression(argument) else {

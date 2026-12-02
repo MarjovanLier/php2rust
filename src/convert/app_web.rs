@@ -271,10 +271,24 @@ pub enum Action {
     Redirected(fn(&http::Request, &[String]) -> Result<String, (&'static str, String)>),
 }
 
+/// One link of a redirect that flashes data, in the order of the chain (P2R-903, P2R-907).
+enum Flash {
+    /// `->with('<key>', $value)`.
+    With(String, String),
+    /// `->withInput()`: the request's whole input.
+    Input,
+    /// One pair of `->withErrors([..])`; `first` starts the call's new default bag.
+    Error {
+        first: bool,
+        key: String,
+        message: String,
+    },
+}
+
 thread_local! {
-    /// The flash data that a redirect's `with()` puts, for the session of this request
-    /// (P2R-903).
-    static FLASHED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The flash data that a redirect's links put, for the session of this request
+    /// (P2R-903, P2R-907).
+    static FLASHED: std::cell::RefCell<Vec<Flash>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `->with('<key>', $value)` on a redirect to `to`: flashes the value into the session, as
@@ -283,7 +297,27 @@ pub fn flash_with(to: String, key: &str, value: &str) -> String {
     FLASHED.with(|flashed| {
         flashed
             .borrow_mut()
-            .push((key.to_owned(), value.to_owned()))
+            .push(Flash::With(key.to_owned(), value.to_owned()))
+    });
+    to
+}
+
+/// `->withInput()` on a redirect to `to`: flashes the request's whole input as
+/// `_old_input`, the password keys too (P2R-907).
+pub fn flash_input(to: String) -> String {
+    FLASHED.with(|flashed| flashed.borrow_mut().push(Flash::Input));
+    to
+}
+
+/// One pair of `->withErrors(['<key>' => $message, ..])` on a redirect to `to`: the call
+/// flashes `errors`, a `ViewErrorBag` whose default bag holds each key's message (P2R-907).
+pub fn flash_error(to: String, key: &str, message: &str, first: bool) -> String {
+    FLASHED.with(|flashed| {
+        flashed.borrow_mut().push(Flash::Error {
+            first,
+            key: key.to_owned(),
+            message: message.to_owned(),
+        })
     });
     to
 }
@@ -416,13 +450,24 @@ pub fn session(request: &http::Request, key: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
-/// `old('<key>')` in a view: the flashed old input's string of that key, or null (P2R-763).
+/// `old('<key>')` in a view: the flashed old input's string of that key, or null, also for
+/// an array, which no string literal equals (P2R-763, P2R-909).
 pub fn old(request: &http::Request, key: &str) -> Option<String> {
     request
         .old
         .iter()
         .find(|(other, _)| other == key)
-        .map(|(_, value)| value.clone())
+        .and_then(|(_, value)| value.clone())
+}
+
+/// `{{ old('<key>') }}`: the escaped string; an array is the `TypeError` of `e()`, which
+/// Laravel answers with its 500 (P2R-909).
+pub fn escaped_old(request: &http::Request, key: &str) -> String {
+    match request.old.iter().find(|(other, _)| other == key) {
+        Some((_, None)) => panic!("e(): Argument #1 ($value) must be of type string, array given"),
+        Some((_, Some(text))) => escaped(text),
+        None => String::new(),
+    }
 }
 
 /// `@error('<key>')` in a view: whether the session's error bag has a message for the key
@@ -1926,8 +1971,41 @@ fn web(
                     // The session takes the flash data, and the answer is Laravel's
                     // `RedirectResponse` (P2R-903).
                     Ok(Ok(to)) if matches!(route.action, Action::Redirected(_)) => {
-                        for (key, value) in FLASHED.with(|flashed| flashed.take()) {
-                            session.flash(&key, Value::Text(value));
+                        let flashed = FLASHED.with(|flashed| flashed.take());
+                        let mut at = 0;
+                        while let Some(flash) = flashed.get(at) {
+                            at += 1;
+                            match flash {
+                                Flash::With(key, value) => {
+                                    session.flash(key, Value::Text(value.clone()));
+                                }
+                                Flash::Input => {
+                                    let old = request
+                                        .inputs()
+                                        .iter()
+                                        .map(|(key, value)| (array_key(key), session_value(value)))
+                                        .collect();
+                                    session.flash("_old_input", Value::Array(old));
+                                }
+                                // One `withErrors` call: its pairs, a later one of a key
+                                // in the place of the first, as a PHP array literal keeps it.
+                                Flash::Error { key, message, .. } => {
+                                    let mut bag = vec![(key.clone(), vec![message.clone()])];
+                                    while let Some(Flash::Error {
+                                        first: false,
+                                        key,
+                                        message,
+                                    }) = flashed.get(at)
+                                    {
+                                        at += 1;
+                                        match bag.iter_mut().find(|(other, _)| other == key) {
+                                            Some(pair) => pair.1 = vec![message.clone()],
+                                            None => bag.push((key.clone(), vec![message.clone()])),
+                                        }
+                                    }
+                                    session.flash("errors", error_bag(&bag));
+                                }
+                            }
                         }
                         let mut answer = redirect_to(to, 302);
                         answer
@@ -2690,8 +2768,14 @@ impl Session {
                 Value::Text(text) => request.session.push((key.clone(), text.clone())),
                 Value::Array(items) if key == "_old_input" => {
                     for (item, value) in items {
-                        if let (Key::Text(item), Value::Text(text)) = (item, value) {
-                            request.old.push((item.clone(), text.clone()));
+                        match (item, value) {
+                            (Key::Text(item), Value::Text(text)) => {
+                                request.old.push((item.clone(), Some(text.clone())));
+                            }
+                            (Key::Text(item), Value::Array(_)) => {
+                                request.old.push((item.clone(), None));
+                            }
+                            _ => {}
                         }
                     }
                 }

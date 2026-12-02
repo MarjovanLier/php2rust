@@ -615,8 +615,9 @@ pub struct Request {
     pub token: String,
     /// The session's string attributes, which a view's `session()` reads (P2R-763).
     pub session: Vec<(String, String)>,
-    /// The flashed old input's strings, which a view's `old()` reads (P2R-763).
-    pub old: Vec<(String, String)>,
+    /// The flashed old input's strings, which a view's `old()` reads (P2R-763), and `None`
+    /// for an array (P2R-909).
+    pub old: Vec<(String, Option<String>)>,
     /// The flashed error bag's messages of each key, which a view's `@error` reads
     /// (P2R-905).
     pub errors: Vec<(String, Vec<String>)>,

@@ -106,9 +106,20 @@ impl Converter<'_> {
             Expression::Call(Call::Function(call))
                 if self.site
                     && matches!(call.function, Expression::Identifier(name)
-                        if self.identifier_key(name) == b"bladeviews\\flash_with") =>
+                        if matches!(self.identifier_key(name).as_slice(),
+                            b"bladeviews\\flash_with"
+                                | b"bladeviews\\flash_input"
+                                | b"bladeviews\\flash_error")) =>
             {
                 self.flash_with(call, expression)
+            }
+            // `Validator::make(..)->fails()` (P2R-908).
+            Expression::Call(Call::Function(call))
+                if self.site
+                    && matches!(call.function, Expression::Identifier(name)
+                        if self.identifier_key(name) == b"bladeviews\\validator_fails") =>
+            {
+                self.validator_fails(call, expression)
             }
             // A line of Laravel's English files, or its key (P2R-796).
             Expression::Call(Call::Function(call))

@@ -440,7 +440,11 @@ requirement IDs.
 - **P2R-35** An unused parameter and an unused `foreach` key or value MUST get
   a leading `_` (`_key`). A value that is assigned and never read before the
   next assignment or the end of the function stops the conversion. A
-  parameter assigned before it is read stops the conversion.
+  parameter assigned before it is read stops the conversion. In a site's
+  view (P2R-760), a variable that one assignment writes and nothing reads
+  MUST keep its assignment, which PHP runs, under a leading `_`
+  (`_seo`): a component call leaves out an attribute that is no prop
+  (P2R-762), so a view may compute a value only for that attribute.
 
 ## 5. Statements and expressions
 

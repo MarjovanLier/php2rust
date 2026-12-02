@@ -8012,6 +8012,12 @@ random token.
   own stop or `create`'s of P2R-411 names the problem. Measured on
   the note form on PHP 8.3 and 8.6 on 2 Dec 2026: a valid note stores the
   same row on both sides, which P2R-411's fixture reads back.
+- **P2R-912** In a site, `$request->ip()` without arguments MUST give the
+  client's address as P2R-732 reads it through the trusted proxies, the
+  leftmost forwarded address that is one, else the peer's, as a nullable
+  string. With arguments it stops by P2R-713. Measured on the note form's
+  log on PHP 8.3 and 8.6 on 2 Dec 2026: `127.0.0.1` without
+  `X-Forwarded-For`, and `203.0.113.9` for `203.0.113.9, 10.0.0.1`.
 
 ## Spec checklist
 

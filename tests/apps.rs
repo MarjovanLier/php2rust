@@ -4417,7 +4417,7 @@ fn a_redirect_outside_its_form_stops() {
         (
             "->withErrors(['check' => self::CHECK_FAILED]);",
             "->withErrors(['check' => 3]);",
-            "NoteController.php:48:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
+            "NoteController.php:49:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
         ),
         (
             "$request->only('check'), ['check'",
@@ -4437,7 +4437,7 @@ fn a_redirect_outside_its_form_stops() {
         (
             "'phone' => ['nullable', 'string', 'max:20'],",
             "'phone' => ['nullable', 'max:20'],",
-            "NoteController.php:53:9: create converts only with one map of the row's values written [..] (P2R-411)",
+            "NoteController.php:54:9: create converts only with one map of the row's values written [..] (P2R-411)",
         ),
         (
             "'code' => 7,",
@@ -4447,7 +4447,7 @@ fn a_redirect_outside_its_form_stops() {
         (
             "Log::error('A note",
             "Log::sum('A note",
-            "NoteController.php:51:9: Log converts only as a statement",
+            "NoteController.php:52:9: Log converts only as a statement",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);

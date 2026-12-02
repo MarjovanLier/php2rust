@@ -29,6 +29,9 @@ Route::get('/prices', [PageController::class, 'prices'])->name('prices');
 Route::get('/noted', [PageController::class, 'noted'])->name('noted');
 Route::get('/pages/{slug}', [PageController::class, 'show'])->name('pages.show');
 Route::get('/written/{slug}', [PageController::class, 'written'])->name('pages.written');
+// The written pages, one to a page of the list, and those of one tag.
+Route::get('/diary', [PageController::class, 'index'])->name('diary');
+Route::get('/tagged/{slug}', [PageController::class, 'tagged'])->name('tagged');
 Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap');
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');

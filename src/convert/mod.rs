@@ -69,6 +69,7 @@ mod nulls;
 mod nullsafe;
 mod numbers;
 mod optionals;
+mod paginators;
 mod parameters;
 mod patterns;
 mod recursion;

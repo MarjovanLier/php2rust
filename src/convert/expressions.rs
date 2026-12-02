@@ -471,6 +471,10 @@ impl Converter<'_> {
                 self.refuse(arguments[0], super::collections::COLLECTION_USE);
                 return None;
             }
+            RustType::Paginator(_) | RustType::PageLinks => {
+                self.refuse(arguments[0], super::paginators::PAGINATOR_USE);
+                return None;
+            }
             // Converted above.
             RustType::Union(_) => return None,
             RustType::Json => {

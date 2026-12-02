@@ -2891,6 +2891,11 @@ impl Converter<'_> {
                 .collection_method(call, node, object, element)
                 .map(|(call, ty)| (call, Some(ty)));
         }
+        if matches!(ty, RustType::Paginator(_) | RustType::PageLinks) {
+            return self
+                .paginator_method(call, node, object, &ty)
+                .map(|(call, ty)| (call, Some(ty)));
+        }
         // An enum value has the methods of its enum (P2R-155).
         let (RustType::Class(class) | RustType::Enum(class)) = &ty else {
             let message = if matches!(ty.inner(), RustType::Union(_)) {

@@ -149,6 +149,22 @@ function config(string $key): ?string {}
 /** @param array<string, mixed> $replace */
 function __(string $key, array $replace = []): string {}
 
+/** The paginator that a site's pagination view reads (P2R-798). */
+interface PageLinks
+{
+    public function hasPages(): bool;
+
+    public function onFirstPage(): bool;
+
+    public function hasMorePages(): bool;
+
+    public function currentPage(): int;
+
+    public function previousPageUrl(): ?string;
+
+    public function nextPageUrl(): ?string;
+}
+
 function error_has(string $key): bool {}
 
 function error_first(string $key): string {}

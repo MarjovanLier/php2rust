@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\Page;
+use App\Models\Tag;
 use Illuminate\Contracts\View\View;
 
 /**
@@ -44,6 +45,33 @@ final class PageController extends Controller
             ->firstOrFail();
 
         return view('pages.page', compact('page'));
+    }
+
+    public function index(): View
+    {
+        // @mago-expect analysis:non-documented-method,mixed-assignment,mixed-method-access,mixed-method-access,mixed-method-access -- written() is an Eloquent local scope, reached through Builder::__call
+        $pages = Page::query()
+            ->written()
+            ->with('tags')
+            ->orderByDesc('created_at')
+            ->paginate(1);
+
+        return view('pages.index', compact('pages'));
+    }
+
+    public function tagged(string $slug): View
+    {
+        $tag = Tag::query()
+            ->where('slug', $slug)
+            ->firstOrFail();
+
+        // @mago-expect analysis:non-documented-method,mixed-assignment,mixed-method-access,mixed-method-access -- noted() is an Eloquent local scope, reached through BelongsToMany::__call
+        $pages = $tag->pages()
+            ->noted()
+            ->orderByDesc('title')
+            ->paginate(1);
+
+        return view('pages.index', compact('pages', 'tag'));
     }
 
     public function prices(): View

@@ -166,6 +166,12 @@ pub enum RustType {
     Next,
     /// An array built only for `json_encode()`, as the helper's `PhpJson` (P2R-890).
     Json,
+    /// Laravel's `LengthAwarePaginator` of a store chain's rows of `T`, as the web module's
+    /// `Paginated<T>` (P2R-798).
+    Paginator(Box<RustType>),
+    /// The paginator that a site's pagination view reads, as the web module's `PageLinks`
+    /// (P2R-798).
+    PageLinks,
 }
 
 impl RustType {
@@ -190,6 +196,10 @@ impl RustType {
                 "&dyn Fn(&crate::php2rust::http::Request) -> crate::php2rust::http::Response".into()
             }
             Self::Json => "PhpJson".into(),
+            Self::Paginator(element) => {
+                format!("crate::php2rust::web::Paginated<{}>", element.owned())
+            }
+            Self::PageLinks => "crate::php2rust::web::PageLinks".into(),
         }
     }
 
@@ -200,7 +210,12 @@ impl RustType {
             Self::String => "&str".into(),
             Self::Vec(element) | Self::Collection(element) => format!("&[{}]", element.owned()),
             Self::Class(name) | Self::Shape(name) | Self::Union(name) => format!("&{name}"),
-            Self::Map(..) | Self::Optional(_) | Self::Request | Self::FormRequest(_) => {
+            Self::Map(..)
+            | Self::Optional(_)
+            | Self::Request
+            | Self::FormRequest(_)
+            | Self::Paginator(_)
+            | Self::PageLinks => {
                 format!("&{}", self.owned())
             }
             Self::Option(inner) => format!("Option<{}>", inner.parameter()),
@@ -221,6 +236,8 @@ impl RustType {
                 | Self::Optional(_)
                 | Self::Request
                 | Self::FormRequest(_)
+                | Self::Paginator(_)
+                | Self::PageLinks
         )
     }
 
@@ -253,6 +270,7 @@ impl RustType {
             Self::String | Self::Vec(_) | Self::Class(_) | Self::Shape(_) | Self::Union(_) => false,
             Self::Map(..) | Self::Optional(_) | Self::Collection(_) => false,
             Self::Response | Self::Request | Self::FormRequest(_) | Self::Json => false,
+            Self::Paginator(_) | Self::PageLinks => false,
             Self::Option(inner) => inner.is_copy(),
         }
     }
@@ -265,7 +283,8 @@ impl RustType {
             | Self::Option(inner)
             | Self::Map(_, inner)
             | Self::Optional(inner)
-            | Self::Collection(inner) => inner.holds_class(),
+            | Self::Collection(inner)
+            | Self::Paginator(inner) => inner.holds_class(),
             _ => false,
         }
     }
@@ -284,6 +303,8 @@ pub fn built(ty: &RustType) -> bool {
         // a document stays in the function that builds it (P2R-890).
         RustType::Json => true,
         RustType::Optional(inner) => built(inner),
+        RustType::Paginator(element) => built(element),
+        RustType::PageLinks => true,
         // A list or map of `PhpOptional` waits for a later slice (P2R-360).
         RustType::Vec(element) | RustType::Map(_, element) | RustType::Collection(element) => {
             built(element) && !matches!(**element, RustType::Optional(_))
@@ -554,8 +575,9 @@ pub fn variant(ty: &RustType) -> String {
         RustType::Request | RustType::FormRequest(_) => "Request".to_owned(),
         // No union holds the rest of a pipeline (P2R-733).
         RustType::Next => "Next".to_owned(),
-        // No union holds a document (P2R-890).
+        // No union holds a document (P2R-890) or a paginator (P2R-798).
         RustType::Json => "Json".to_owned(),
+        RustType::Paginator(_) | RustType::PageLinks => "Paginator".to_owned(),
     }
 }
 
@@ -1036,6 +1058,18 @@ fn atomic_type(atomic: &TAtomic, enums: &TypeNames, declared: bool) -> Option<Ru
                 None if enums.collections.contains(&key.as_slice()) => {
                     collection_type(found, enums, declared)
                 }
+                // A store chain's paginator of models, and the links that a site's
+                // pagination view reads (P2R-798).
+                None if enums.app && key == b"illuminate\\pagination\\lengthawarepaginator" => {
+                    let [_, element] = found.type_parameters.as_deref()? else {
+                        return None;
+                    };
+                    match typed(element, enums, declared).ok()? {
+                        class @ RustType::Class(_) => Some(RustType::Paginator(Box::new(class))),
+                        _ => None,
+                    }
+                }
+                None if enums.app && key == b"bladeviews\\pagelinks" => Some(RustType::PageLinks),
                 None => None,
             }
         }

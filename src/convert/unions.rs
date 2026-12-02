@@ -518,7 +518,11 @@ fn php_type(member: &RustType) -> &'static str {
         | RustType::FormRequest(_)
         | RustType::Next => "object",
         RustType::Option(inner) => php_type(inner),
-        // No union holds a `PhpOptional` (P2R-360) or a collection (P2R-440).
-        RustType::Optional(_) | RustType::Collection(_) => "object",
+        // No union holds a `PhpOptional` (P2R-360), a collection (P2R-440) or a paginator
+        // (P2R-798).
+        RustType::Optional(_)
+        | RustType::Collection(_)
+        | RustType::Paginator(_)
+        | RustType::PageLinks => "object",
     }
 }

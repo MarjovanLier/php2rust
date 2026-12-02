@@ -120,6 +120,96 @@ pub fn scopes(sources: &[&str]) -> Vec<Scope> {
     found
 }
 
+/// Each relation method `return $this->belongsToMany(<C>::class)` (also with links after
+/// it) of the models in `sources`, by its lowercase name, with the full lowercase name of
+/// `<C>`. A name whose relations lead to two classes is left out, because the lowering
+/// reads no variable's type (P2R-799).
+pub fn relations(sources: &[&str]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut clashing: Vec<String> = Vec::new();
+    for source in sources {
+        let file = File::ephemeral(
+            Cow::Borrowed(b"model.php"),
+            Cow::Owned(source.as_bytes().to_vec()),
+        );
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, &file);
+        if !program.errors.is_empty() {
+            continue;
+        }
+        let names = NameResolver::new(&arena).resolve(program);
+        let mut statements: Vec<&Statement<'_>> = program.statements.iter().collect();
+        let mut at = 0;
+        while at < statements.len() {
+            match statements[at] {
+                Statement::Namespace(namespace) => statements.extend(namespace.statements().iter()),
+                Statement::Class(class) => {
+                    for member in class.members.iter() {
+                        let ClassLikeMember::Method(method) = member else {
+                            continue;
+                        };
+                        let Some(target) = belongs_to_many_target(method, &names) else {
+                            continue;
+                        };
+                        let name = String::from_utf8_lossy(method.name.value).to_ascii_lowercase();
+                        match found.iter().find(|(known, _)| *known == name) {
+                            Some((_, other)) if *other != target => clashing.push(name),
+                            Some(_) => {}
+                            None => found.push((name, target)),
+                        }
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    found.retain(|(name, _)| !clashing.contains(name));
+    found
+}
+
+/// The full lowercase name of `<C>` where `method`'s body is `return
+/// $this->belongsToMany(<C>::class)`, with any links after the call.
+fn belongs_to_many_target(
+    method: &Method<'_>,
+    names: &mago_names::ResolvedNames<'_>,
+) -> Option<String> {
+    let MethodBody::Concrete(block) = &method.body else {
+        return None;
+    };
+    let [
+        Statement::Return(Return {
+            value: Some(value), ..
+        }),
+    ] = block.statements.as_slice()
+    else {
+        return None;
+    };
+    let mut call: &Expression<'_> = value;
+    loop {
+        let Expression::Call(Call::Method(inner)) = call else {
+            return None;
+        };
+        let named = matches!(&inner.method, ClassLikeMemberSelector::Identifier(name)
+            if name.value == b"belongsToMany");
+        if named
+            && matches!(inner.object, Expression::Variable(Variable::Direct(this)) if this.name == b"$this")
+        {
+            let [Argument::Positional(argument)] = inner.argument_list.arguments.as_slice() else {
+                return None;
+            };
+            let Expression::Access(Access::ClassConstant(access)) = argument.value else {
+                return None;
+            };
+            let Expression::Identifier(class) = access.class else {
+                return None;
+            };
+            return Some(String::from_utf8_lossy(names.get(class)).to_ascii_lowercase());
+        }
+        call = inner.object;
+    }
+}
+
 /// The lowercase names of the methods of Laravel's Eloquent `Builder` and of the traits it
 /// uses, read from the site's `vendor/` through Laravel's PSR-4 layout. PHP calls such a
 /// method itself, so a scope of that name is never reached through `__call` (P2R-474).
@@ -382,8 +472,37 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Vec<Piece>> for ScopeCalls<'_, '_> {
             return;
         }
         let mut root = call.object;
+        let mut relation = None;
         while let Expression::Call(Call::Method(inner)) = root {
+            // A relation of a variable, `$x-><relation>()`, is the chain's root (P2R-799).
+            if let (
+                Expression::Variable(Variable::Direct(_)),
+                ClassLikeMemberSelector::Identifier(name),
+            ) = (inner.object, &inner.method)
+                && inner.argument_list.arguments.is_empty()
+            {
+                relation = Some(format!(
+                    "->{}",
+                    String::from_utf8_lossy(name.value).to_ascii_lowercase()
+                ));
+            }
             root = inner.object;
+        }
+        if let Some(owner) = relation {
+            let wanted = String::from_utf8_lossy(name.value).to_ascii_lowercase();
+            if let Some((_, _, links)) = self
+                .scopes
+                .iter()
+                .find(|(other, scope, _)| *other == owner && *scope == wanted)
+            {
+                found.push(Piece {
+                    start: name.span().start.offset as usize,
+                    end: call.argument_list.span().end.offset as usize,
+                    text: links.clone(),
+                    copied: Vec::new(),
+                });
+            }
+            return;
         }
         let Expression::Call(Call::StaticMethod(query)) = root else {
             return;

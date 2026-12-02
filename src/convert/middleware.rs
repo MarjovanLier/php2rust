@@ -488,12 +488,25 @@ impl Converter<'_> {
             );
             return Some(Some((RExpr::Raw(text), Some(RustType::String))));
         }
+        // `links()` gives Laravel's `Htmlable`, which `e()` writes as it is (P2R-798).
+        if helper == "escaped" && self.links_read(argument) {
+            return Some(
+                self.expression(argument)
+                    .map(|(links, ty)| (links, Some(ty))),
+            );
+        }
         let text = {
             // The argument's own stop is the problem.
             let Some((value, ty)) = self.expression(argument) else {
                 return Some(None);
             };
             let nullable = ty == RustType::Option(Box::new(RustType::String));
+            // `e()` of an int writes its decimal digits (P2R-761).
+            if ty == RustType::I64 && helper == "escaped" {
+                let value = printer::expr(&value, true);
+                let text = format!("crate::php2rust::web::escaped(&{value}.to_string())");
+                return Some(Some((RExpr::Raw(text), Some(RustType::String))));
+            }
             if ty != RustType::String && !(nullable && helper == "escaped") {
                 self.refuse_expression(node, VIEW);
                 return Some(None);

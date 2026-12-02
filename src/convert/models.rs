@@ -246,7 +246,40 @@ impl Converter<'_> {
         let Expression::Call(call) = node else {
             return None;
         };
-        let (index, op, arguments, wheres) = self.store_form(call)?;
+        let (index, op, arguments, wheres, relation) = self.store_chain(call)?;
+        // `paginate(<n>)` in a site reads the rows as `get()` does, then pages them
+        // (P2R-798).
+        let per_page = if op == StoreOp::Paginate {
+            let literal = sole_argument(arguments).and_then(|argument| match argument {
+                Expression::Literal(Literal::Integer(int)) => int.value.filter(|n| *n >= 1),
+                _ => None,
+            });
+            match literal {
+                Some(n) if self.site => Some(n),
+                _ => {
+                    self.refuse(
+                        node,
+                        "paginate() converts only in a site, with one int literal of 1 or more (P2R-798)",
+                    );
+                    self.record_refused(node);
+                    return Some(None);
+                }
+            }
+        } else {
+            None
+        };
+        let op = if per_page.is_some() { StoreOp::Get } else { op };
+        // A chain through a relation reads its rows from the relation's SQL (P2R-799).
+        let through = match relation {
+            Some(relation) => match self.relation_rows(call, node, relation, op, &wheres) {
+                Some(rows) => Some(rows),
+                None => {
+                    self.record_refused(node);
+                    return Some(None);
+                }
+            },
+            None => None,
+        };
         // `orderBy('id')` before `get()` sorts the rows by their unique id (P2R-719).
         // and `orderBy('<c>', ..)` or `orderByDesc('<c>')` by a field, stably, as SQLite
         // keeps ties in creation order (P2R-793).
@@ -329,7 +362,9 @@ impl Converter<'_> {
                 None
             }
             Ok(_)
-                if matches!(op, StoreOp::Get | StoreOp::All) && !arguments.arguments.is_empty() =>
+                if matches!(op, StoreOp::Get | StoreOp::All)
+                    && per_page.is_none()
+                    && !arguments.arguments.is_empty() =>
             {
                 self.refuse(
                     node,
@@ -344,9 +379,13 @@ impl Converter<'_> {
                 | StoreOp::Sole
                 | StoreOp::FirstOrFail
                 | StoreOp::Get
-                | StoreOp::All => self.store_first(node, index, &wheres, &store, op),
+                | StoreOp::All => {
+                    self.store_first(node, index, &wheres, &store, (op, through.clone()))
+                }
                 // No chain names it; `store_form` finds only the operations of `ALL`.
                 StoreOp::Attached => None,
+                // Read as `get()` above.
+                StoreOp::Paginate => None,
             },
         };
         let converted = match (converted, order) {
@@ -360,6 +399,17 @@ impl Converter<'_> {
                 let sorted = format!("{{ let mut rows = {rows}; rows.sort_by({compare}); rows }}");
                 Some((RExpr::Raw(sorted), ty))
             }
+            (converted, _) => converted,
+        };
+        // The sorted rows, paged by the request's page (P2R-798).
+        let converted = match (converted, per_page) {
+            (Some((rows, RustType::Collection(row))), Some(n)) => Some((
+                RExpr::Raw(format!(
+                    "crate::php2rust::web::paginate({}, {n})",
+                    printer::expr(&rows, false)
+                )),
+                RustType::Paginator(row),
+            )),
             (converted, _) => converted,
         };
         // A form that throws converts as a call that throws (P2R-213, P2R-421).
@@ -440,6 +490,23 @@ impl Converter<'_> {
         &self,
         node: &'n Call<'a>,
     ) -> Option<(usize, StoreOp, &'n ArgumentList<'a>, Vec<Link<'n, 'a>>)> {
+        self.store_chain(node)
+            .map(|(index, op, arguments, wheres, _)| (index, op, arguments, wheres))
+    }
+
+    /// `store_form`, with the relation call `$m-><relation>()` where the chain starts at one
+    /// of P2R-786 rather than at `M::query()` (P2R-799).
+    #[allow(clippy::type_complexity)]
+    fn store_chain<'n, 'a>(
+        &self,
+        node: &'n Call<'a>,
+    ) -> Option<(
+        usize,
+        StoreOp,
+        &'n ArgumentList<'a>,
+        Vec<Link<'n, 'a>>,
+        Option<&'n MethodCall<'a>>,
+    )> {
         let named = |selector: &ClassLikeMemberSelector<'_>, name: &[u8]| {
             matches!(selector, ClassLikeMemberSelector::Identifier(method)
                 if method.value.eq_ignore_ascii_case(name))
@@ -449,14 +516,18 @@ impl Converter<'_> {
             Call::Method(call) => (&call.method, &call.argument_list, None, Some(call.object)),
             _ => return None,
         };
+        // `paginate()` has no store function of its own (P2R-798).
         let op = StoreOp::ALL
             .into_iter()
+            .chain([StoreOp::Paginate])
             .find(|op| named(method, op.entry().method))?;
         let mut wheres = Vec::new();
         // The relations each `with` link loads (P2R-786).
         let mut loads: Vec<Option<String>> = Vec::new();
+        // The chain's root: `M::query()`'s class, or a relation call (P2R-799).
+        let mut relation: Option<&'n MethodCall<'a>> = None;
         let class = match (class, object) {
-            (Some(class), _) => class,
+            (Some(class), _) => Some(class),
             (None, Some(mut object)) => loop {
                 match object {
                     Expression::Call(Call::Method(inner)) if named(&inner.method, b"where") => {
@@ -502,7 +573,14 @@ impl Converter<'_> {
                         if named(&inner.method, b"query")
                             && inner.argument_list.arguments.is_empty() =>
                     {
-                        break inner.class;
+                        break Some(inner.class);
+                    }
+                    Expression::Call(Call::Method(inner))
+                        if inner.argument_list.arguments.is_empty()
+                            && self.relation_target(inner).is_some() =>
+                    {
+                        relation = Some(inner);
+                        break None;
                     }
                     _ => return None,
                 }
@@ -517,7 +595,11 @@ impl Converter<'_> {
         ) {
             return None;
         }
-        let key = self.class_key(class)?;
+        let key = match (class, relation) {
+            (Some(class), _) => self.class_key(class)?,
+            (None, Some(call)) => self.relation_target(call)?,
+            (None, None) => return None,
+        };
         let index = self.classes.iter().position(|c| c.key == key && c.model)?;
         let model = self
             .models
@@ -532,7 +614,85 @@ impl Converter<'_> {
                     && matches!(model.relations.get(&lower), Some(Ok(())))
             })
         });
-        loaded.then_some((index, op, arguments, wheres))
+        loaded.then_some((index, op, arguments, wheres, relation))
+    }
+
+    /// The rows of a chain that starts at `$m-><relation>()`: the relation's SQL, which
+    /// `store_first` then filters by the links, for `get()` and `paginate()` after `where`,
+    /// `whereNull`, `whereNotNull`, `orderBy` and `orderByDesc` links whose columns the pivot
+    /// table does not have too (P2R-799).
+    fn relation_rows(
+        &mut self,
+        call: &Call<'_>,
+        node: &Expression<'_>,
+        relation: &MethodCall<'_>,
+        op: StoreOp,
+        wheres: &[Link<'_, '_>],
+    ) -> Option<RExpr> {
+        const FORM: &str = "a chain through a relation converts only to get() or paginate(), after where, whereNull, whereNotNull, orderBy and orderByDesc links (P2R-799)";
+        if op != StoreOp::Get {
+            self.refuse(node, FORM);
+            return None;
+        }
+        let mut columns: Vec<String> = Vec::new();
+        for link in wheres {
+            let (Link::Where(list) | Link::Null(list, _)) = link else {
+                self.refuse(node, FORM);
+                return None;
+            };
+            if let Some(Argument::Positional(first)) = list.arguments.first()
+                && let Some(column) = string_literal(first.value)
+            {
+                columns.push(column);
+            }
+        }
+        if let Ok(Some((column, _))) = self.store_order(call) {
+            columns.push(column);
+        }
+        let ClassLikeMemberSelector::Identifier(name) = &relation.method else {
+            return None;
+        };
+        let (rows, _, attached) =
+            self.attached_rows(relation.object, name.value, false, node)??;
+        let Some(pivot) = &attached.pivot_columns else {
+            self.refuse(
+                node,
+                "the migrations do not tell the columns of this relation's pivot table, so the tool cannot tell whether the chain names a column ambiguously (P2R-799)",
+            );
+            return None;
+        };
+        // Laravel names a link's column bare, and the join then holds it twice.
+        if let Some(column) = columns.iter().find(|column| pivot.contains(column)) {
+            self.refuse(
+                node,
+                format!("the column {column} is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)"),
+            );
+            return None;
+        }
+        Some(rows)
+    }
+
+    /// The lowercase name of the related model where `call` is `$m-><relation>()` of a
+    /// relation of P2R-786 that P2R-470 admits, in an app (P2R-799).
+    fn relation_target(&self, call: &MethodCall<'_>) -> Option<Vec<u8>> {
+        let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+            return None;
+        };
+        if !self.app {
+            return None;
+        }
+        let union = self.expression_type(call.object)?;
+        let Ok(RustType::Class(parent)) = types::rust_type(union, &self.type_names) else {
+            return None;
+        };
+        let parent = self.class_named(&parent)?;
+        let lower = name.value.to_ascii_lowercase();
+        let model = self
+            .models
+            .iter()
+            .find(|model| model.key == self.classes[parent].key)?;
+        let attached = model.belongs_to_many.get(&lower)?;
+        matches!(model.relations.get(&lower), Some(Ok(()))).then(|| attached.related.clone())
     }
 
     /// True when the model of `key` empties the response cache after a write (P2R-463).
@@ -611,22 +771,37 @@ impl Converter<'_> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return None;
         };
+        // A property reads the relation of its exact name.
+        self.attached_rows(access.object, name.value, true, node)
+            .map(|rows| rows.map(|(rows, ty, _)| (rows, ty)))
+    }
+
+    /// The rows of the relation `name` of P2R-786 of the model that `object` holds, from the
+    /// SQL of Laravel's lazy read, with the relation; `exact` asks for the name's letter case
+    /// too. `None` when `object` has no such relation.
+    pub(super) fn attached_rows(
+        &mut self,
+        object: &Expression<'_>,
+        name: &[u8],
+        exact: bool,
+        node: &Expression<'_>,
+    ) -> Option<Option<(RExpr, RustType, Attached)>> {
         if !self.app {
             return None;
         }
-        let union = self.expression_type(access.object)?;
+        let union = self.expression_type(object)?;
         let Ok(RustType::Class(parent)) = types::rust_type(union, &self.type_names) else {
             return None;
         };
         let parent = self.class_named(&parent)?;
-        let lower = name.value.to_ascii_lowercase();
+        let lower = name.to_ascii_lowercase();
         let model = self
             .models
             .iter()
             .find(|model| model.key == self.classes[parent].key)?;
         let attached = model.belongs_to_many.get(&lower)?.clone();
-        // A property reads the relation of its exact name.
-        if attached.name != name.value || !matches!(model.relations.get(&lower), Some(Ok(()))) {
+        if (exact && attached.name != name) || !matches!(model.relations.get(&lower), Some(Ok(())))
+        {
             return None;
         }
         let parent_key = foreign_key(&model.name);
@@ -687,7 +862,7 @@ impl Converter<'_> {
         if store.soft_deletes {
             sql.push_str(&format!(" and {table}.\"deleted_at\" is null"));
         }
-        let Some((object, _)) = self.expression(access.object) else {
+        let Some((object, _)) = self.expression(object) else {
             self.record_refused(node);
             return Some(None);
         };
@@ -696,13 +871,14 @@ impl Converter<'_> {
             .or_default()
             .insert(StoreOp::Attached);
         let rust_name = self.classes[index].rust_name.clone();
-        Some(Some(StoreOp::Attached.call(
+        let (rows, ty) = StoreOp::Attached.call(
             &rust_name,
             vec![
                 RExpr::Str(sql),
                 RExpr::Field(Box::new(object), "id".to_owned()),
             ],
-        )))
+        );
+        Some(Some((rows, ty, attached)))
     }
 
     /// `$m-><relation>()->create([..])` of P2R-718, as the `create` of the related model with
@@ -956,7 +1132,7 @@ impl Converter<'_> {
         index: usize,
         wheres: &[Link<'_, '_>],
         store: &StoreRules,
-        op: StoreOp,
+        (op, through): (StoreOp, Option<RExpr>),
     ) -> Option<(RExpr, RustType)> {
         let name = self.classes[index].rust_name.clone();
         let fields = self.classes[index].fields.clone();
@@ -987,6 +1163,13 @@ impl Converter<'_> {
                 }
                 Link::When(list) => Condition::When(self.when_test(node, list, &fields, store)?),
             });
+        }
+        // A relation's rows, from its SQL in SQLite's order (P2R-799).
+        if let (Some(rows), true) = (&through, tests.is_empty()) {
+            return Some((
+                rows.clone(),
+                RustType::Collection(Box::new(RustType::Class(name))),
+            ));
         }
         // `M::query()->get()` reads every row, as `M::all()` does (P2R-441).
         if tests.is_empty() {
@@ -1034,14 +1217,22 @@ impl Converter<'_> {
                 }
             })
             .reduce(|earlier, test| RExpr::Binary(Box::new(earlier), BinOp::And, Box::new(test)))?;
-        self.store_uses.entry(index).or_default().insert(op);
-        let (call, ty) = op.call(
-            &name,
-            vec![RExpr::Closure(
-                vec![format!("{row}: &{name}")],
-                Box::new(condition),
-            )],
-        );
+        let closure = RExpr::Closure(vec![format!("{row}: &{name}")], Box::new(condition));
+        let (call, ty) = match through {
+            // The relation's rows that the links keep, in their order (P2R-799).
+            Some(rows) => (
+                RExpr::Raw(format!(
+                    "{}.into_iter().filter({}).collect::<Vec<{name}>>()",
+                    printer::expr(&rows, true),
+                    printer::expr(&closure, false)
+                )),
+                RustType::Collection(Box::new(RustType::Class(name.clone()))),
+            ),
+            None => {
+                self.store_uses.entry(index).or_default().insert(op);
+                op.call(&name, vec![closure])
+            }
+        };
         if !reads_now && has.is_empty() {
             return Some((call, ty));
         }
@@ -1514,6 +1705,8 @@ pub(super) enum StoreOp {
     FindOrFail,
     /// The rows of a relation of P2R-786, in an app's store only; no chain names it.
     Attached,
+    /// `paginate(<n>)`, which `store_call` reads as `get()` and then pages (P2R-798).
+    Paginate,
 }
 
 /// The facts of one store operation, which its call and its store function share.
@@ -1562,6 +1755,7 @@ impl StoreOp {
             StoreOp::FirstOrFail => (b"firstorfail", "store_first_or_fail", true, StoreGives::Row),
             StoreOp::FindOrFail => (b"findorfail", "store_find_or_fail", true, StoreGives::Row),
             StoreOp::Attached => (b"", "store_attached", false, StoreGives::Rows),
+            StoreOp::Paginate => (b"paginate", "store_get", false, StoreGives::Rows),
         };
         StoreEntry {
             method,
@@ -1577,7 +1771,7 @@ impl StoreOp {
         match self {
             // `get()` comes through `query()`, after any number of `where`, and `M::all()`
             // on the class; `store_call` refuses the columns to load (P2R-441).
-            StoreOp::Get => query,
+            StoreOp::Get | StoreOp::Paginate => query,
             StoreOp::All => !query,
             // `first`, `sole` and `firstOrFail` follow one `where` or `when` link or more
             // (P2R-451). `M::first()` is no form; `first` comes only through `query()`, and
@@ -1681,6 +1875,8 @@ impl StoreOp {
             }
             // `app_store_lines` writes it, with the row's columns (P2R-786).
             StoreOp::Attached => unreachable!("only an app's store holds store_attached"),
+            // `store_call` reads it as `get()`, which the store records (P2R-798).
+            StoreOp::Paginate => unreachable!("paginate() reads its rows through store_get"),
         };
         let mut lines = vec![
             String::new(),
@@ -2092,6 +2288,29 @@ pub(super) fn find(
             }
         })
         .collect();
+    // The columns of each relation's pivot table, which a chain through the relation must
+    // not name bare, because Laravel's join would then name it ambiguously (P2R-799).
+    let names_of: HashMap<Vec<u8>, String> = models
+        .iter()
+        .map(|model| (model.key.clone(), model.name.clone()))
+        .collect();
+    for model in models.iter_mut() {
+        let parent = foreign_key(&model.name);
+        for attached in model.belongs_to_many.values_mut() {
+            let Some(related) = names_of.get(&attached.related) else {
+                continue;
+            };
+            let mut segments = [
+                parent.trim_end_matches("_id").to_owned(),
+                foreign_key(related).trim_end_matches("_id").to_owned(),
+            ];
+            segments.sort();
+            if let Some(Table::Known(columns)) = tables.and_then(|t| t.get(&segments.join("_"))) {
+                attached.pivot_columns =
+                    Some(columns.iter().map(|column| column.name.clone()).collect());
+            }
+        }
+    }
     // Two models of one table would keep two lists of its rows (P2R-410).
     let tables_of: Vec<Option<String>> = models
         .iter()
@@ -3317,6 +3536,7 @@ fn belongs_to_many(
                     related: class.to_ascii_lowercase(),
                     timestamps,
                     name: method.name.value.to_vec(),
+                    pivot_columns: None,
                 },
             );
         }
@@ -3333,6 +3553,9 @@ pub(super) struct Attached {
     pub(super) timestamps: bool,
     /// The method's name as written, which the property of the same name reads.
     pub(super) name: Vec<u8>,
+    /// The columns of the pivot table after the migrations, `None` where they are unknown
+    /// (P2R-799).
+    pub(super) pivot_columns: Option<Vec<String>>,
 }
 
 /// Tells Mago that each model of `models` has a property for each relation of P2R-786

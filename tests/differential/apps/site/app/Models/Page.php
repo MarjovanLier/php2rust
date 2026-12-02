@@ -63,4 +63,16 @@ final class Page extends Model
         return $query->whereNotNull('content')
             ->where('created_at', '<=', now());
     }
+
+    /**
+     * Pages with content. Through a tag's pivot table, which has its own created_at, the
+     * written scope's column would be ambiguous.
+     *
+     * @param Builder<Page> $query
+     * @return Builder<Page>
+     */
+    public function scopeNoted(Builder $query): Builder
+    {
+        return $query->whereNotNull('content');
+    }
 }

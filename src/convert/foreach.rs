@@ -133,6 +133,18 @@ impl Converter<'_> {
             let (element, by_ref, iter) = self.map_iteration(statement, expr, &ty, key, value);
             return (element, by_ref, iter, Some((**key).clone()));
         }
+        // A paginator iterates the rows of its page, without a key (P2R-798).
+        let (expr, ty) = match ty {
+            RustType::Paginator(element) if statement.target.key().is_none() => (
+                RExpr::Raw(format!("{}.items.clone()", printer::expr(&expr, true))),
+                RustType::Vec(element),
+            ),
+            RustType::Paginator(_) => {
+                self.refuse(list, super::paginators::PAGINATOR_USE);
+                return (None, false, String::new(), None);
+            }
+            other => (expr, other),
+        };
         // A collection iterates as a list of its elements, without a key, because Laravel
         // keeps the keys a collection had (P2R-442, P2R-443).
         let ty = match ty {

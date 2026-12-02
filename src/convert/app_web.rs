@@ -599,6 +599,149 @@ pub fn english_line(line: &str, key: &str) -> String {
     }
 }
 
+/// Laravel's `LengthAwarePaginator` of a store chain's rows: the rows of the request's page
+/// and the links that the site's pagination view reads (P2R-798).
+#[derive(Clone, Debug)]
+pub struct Paginated<T> {
+    pub items: Vec<T>,
+    pub links: PageLinks,
+}
+
+/// The current page, the last page and the path of a paginator (P2R-798).
+#[derive(Clone, Debug)]
+pub struct PageLinks {
+    pub current: i64,
+    pub last: i64,
+    pub path: String,
+}
+
+/// PHP's `filter_var($text, FILTER_VALIDATE_INT)`: an int of decimal digits without a
+/// leading zero, after an optional sign, with whitespace around it, inside the int range.
+pub fn filter_int(text: &str) -> Option<i64> {
+    let trimmed = text.trim_matches([' ', '\t', '\r', '\n', '\x0b']);
+    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if digits.is_empty()
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    trimmed.strip_prefix('+').unwrap_or(trimmed).parse().ok()
+}
+
+/// `paginate($perPage)` of a store chain whose rows are `rows`: Laravel's
+/// `resolveCurrentPage`, which takes the `page` input where `FILTER_VALIDATE_INT` accepts it
+/// and it is 1 or more, else 1, and the rows of that page; the path is `Request::url()`.
+pub fn paginate<T>(rows: Vec<T>, per_page: i64) -> Paginated<T> {
+    let current = current_request(|request| match request.value("page") {
+        Some(http::Input::Text(text)) => filter_int(text).filter(|page| *page >= 1),
+        _ => None,
+    })
+    .unwrap_or(1);
+    let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    let last = (total / per_page + i64::from(total % per_page != 0)).max(1);
+    // Laravel reads no rows when there are none, so only then the offset is computed.
+    let items = if total == 0 {
+        Vec::new()
+    } else {
+        // PHP 8.5 and 8.6 throw where the offset leaves the int range (P2R-60).
+        let offset = (current - 1)
+            .checked_mul(per_page)
+            .expect("the offset of the page fits an int");
+        rows.into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(usize::try_from(per_page).unwrap_or(usize::MAX))
+            .collect()
+    };
+    Paginated {
+        items,
+        links: PageLinks {
+            current,
+            last,
+            path: current_request(current_url),
+        },
+    }
+}
+
+impl PageLinks {
+    pub fn has_pages(&self) -> bool {
+        self.current != 1 || self.has_more_pages()
+    }
+
+    pub fn on_first_page(&self) -> bool {
+        self.current <= 1
+    }
+
+    pub fn has_more_pages(&self) -> bool {
+        self.current < self.last
+    }
+
+    pub fn current_page(&self) -> i64 {
+        self.current
+    }
+
+    pub fn previous_page_url(&self) -> Option<String> {
+        (self.current > 1).then(|| self.url(self.current - 1))
+    }
+
+    pub fn next_page_url(&self) -> Option<String> {
+        self.has_more_pages().then(|| self.url(self.current + 1))
+    }
+
+    /// `url($page)`: the path and `?page=<page>`, no other query parameter.
+    fn url(&self, page: i64) -> String {
+        format!("{}?page={}", self.path, page.max(1))
+    }
+
+    /// `getUrlRange($from, $to)`: each page with its URL.
+    fn range(&self, from: i64, to: i64) -> Vec<(i64, String)> {
+        (from..=to).map(|page| (page, self.url(page))).collect()
+    }
+
+    /// The `$elements` of Laravel's `LengthAwarePaginator::elements()`: `UrlWindow` with 3
+    /// pages on each side, its ranges of pages as `pages` and each `...` between them as
+    /// `text`.
+    pub fn elements<U>(
+        &self,
+        text: impl Fn(String) -> U,
+        pages: impl Fn(Vec<(i64, String)>) -> U,
+    ) -> Vec<U> {
+        const ON_EACH_SIDE: i64 = 3;
+        const WINDOW: i64 = ON_EACH_SIDE + 4;
+        let (first, slider, last) = if self.last < ON_EACH_SIDE * 2 + 8 {
+            (self.range(1, self.last), None, None)
+        } else if self.current <= WINDOW {
+            (
+                self.range(1, WINDOW + ON_EACH_SIDE),
+                None,
+                Some(self.range(self.last - 1, self.last)),
+            )
+        } else if self.current > self.last - WINDOW {
+            (
+                self.range(1, 2),
+                None,
+                Some(self.range(self.last - (WINDOW + ON_EACH_SIDE - 1), self.last)),
+            )
+        } else {
+            (
+                self.range(1, 2),
+                Some(self.range(self.current - ON_EACH_SIDE, self.current + ON_EACH_SIDE)),
+                Some(self.range(self.last - 1, self.last)),
+            )
+        };
+        let mut elements = vec![pages(first)];
+        if let Some(slider) = slider {
+            elements.push(text("...".to_owned()));
+            elements.push(pages(slider));
+        }
+        if let Some(last) = last {
+            elements.push(text("...".to_owned()));
+            elements.push(pages(last));
+        }
+        elements
+    }
+}
+
 /// `__($key, $replace)`: Laravel's `makeReplacements`, which writes `:Name` as the value
 /// with its first letter upper case, `:NAME` upper case and `:name` as it is, by `strtr`, the
 /// longest match first (P2R-796).

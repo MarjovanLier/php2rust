@@ -563,6 +563,10 @@ fn prop_hint(
             "float" => "float".to_owned(),
             "bool" | "true" | "false" => "bool".to_owned(),
             "array" => "array".to_owned(),
+            // A store chain's paginator (P2R-798).
+            _ if part.starts_with(PAGINATOR_TYPE) => {
+                format!("\\{}", &PAGINATOR_TYPE[..PAGINATOR_TYPE.len() - 1])
+            }
             _ if generic && part.contains('\\') => return None,
             _ if part.starts_with("list<")
                 || part.starts_with("list{")
@@ -598,7 +602,17 @@ fn prop_hint(
         parts
             .iter()
             .map(|part| {
-                if part.contains(['<', '{']) || !hint.starts_with('\\') {
+                // The paginator's model, named in full. A relation's paginator types it with
+                // its pivot too (`<C>&object{pivot: ..}`), which the converted rows do not
+                // carry (P2R-799).
+                if let Some((key, element)) = part
+                    .strip_prefix(PAGINATOR_TYPE)
+                    .and_then(|rest| rest.strip_suffix('>'))
+                    .and_then(|arguments| arguments.split_once(", "))
+                {
+                    let class = element.split('&').next().unwrap_or_default();
+                    format!("\\{PAGINATOR_TYPE}{key}, \\{class}>")
+                } else if part.contains(['<', '{']) || !hint.starts_with('\\') {
                     part.clone()
                 } else {
                     format!("\\{part}")
@@ -606,6 +620,8 @@ fn prop_hint(
             })
             .collect()
     }
+    .into_iter()
+    .collect::<std::collections::BTreeSet<String>>()
     .into_iter()
     .chain(nullable.then(|| "null".to_owned()))
     .collect();
@@ -897,7 +913,13 @@ fn lower_views(
             ));
             continue;
         }
-        if view.starts_with("vendor.") {
+        // The site's own pagination view, which `links()` renders with Laravel's two keys
+        // (P2R-798).
+        let pagination = view == PAGINATION_VIEW
+            && sources
+                .iter()
+                .any(|(_, _, other)| other.contains("->links()"));
+        if view.starts_with("vendor.") && !pagination {
             problems.push_str(&format!(
                 "{}:1:1: a site's own view of a package replaces the package's, which the converted site does not serve yet (P2R-760)\n",
                 below(name)
@@ -906,12 +928,24 @@ fn lower_views(
         }
         // Laravel renders a view only by its name: one the site names nowhere is never
         // rendered (P2R-760), apart from its own error views, which Laravel finds by status.
-        if !named(view) && !own_error {
+        if !named(view) && !own_error && !pagination {
             continue;
         }
         let own = component(view).unwrap_or_default();
         let function = convert::blade_lower::function_name(view);
         let typed = |prop: &str| {
+            if pagination {
+                return match prop {
+                    "paginator" => Some((
+                        "\\BladeViews\\PageLinks".to_owned(),
+                        "\\BladeViews\\PageLinks".to_owned(),
+                    )),
+                    _ => Some((
+                        "array".to_owned(),
+                        "list<string|array<int, string>>".to_owned(),
+                    )),
+                };
+            }
             let default = own
                 .iter()
                 .find(|other| other.name == prop)
@@ -928,11 +962,14 @@ fn lower_views(
             })
         };
         // The keys its controllers pass, all the same by P2R-782.
-        let keys = data
-            .iter()
-            .find(|(other, _)| other == view)
-            .map(|(_, keys)| keys.clone())
-            .unwrap_or_default();
+        let keys = if pagination {
+            vec!["paginator".to_owned(), "elements".to_owned()]
+        } else {
+            data.iter()
+                .find(|(other, _)| other == view)
+                .map(|(_, keys)| keys.clone())
+                .unwrap_or_default()
+        };
         match convert::blade_lower::lower(view, source, &own, &keys, &component, &typed) {
             Ok(done) => {
                 // The `use` statements of the view's `@php` blocks import for the whole
@@ -1008,6 +1045,13 @@ fn php_texts(directory: &Path) -> Vec<String> {
 fn view_problem(shown: String, source: &str, at: usize) -> String {
     problem_at(shown, source, at, convert::blade_lower::FORM)
 }
+
+/// The site's own view of Laravel's default pagination view, which `links()` renders
+/// (P2R-798).
+const PAGINATION_VIEW: &str = "vendor.pagination.tailwind";
+
+/// Mago's name of a paginator type up to its type arguments (P2R-798).
+const PAGINATOR_TYPE: &str = "Illuminate\\Pagination\\LengthAwarePaginator<";
 
 /// The statuses whose own error view a site may hold: 404, 419 and 500, which the converted
 /// site serves, and 403, 429 and 503, which it never answers (P2R-760, P2R-788).
@@ -1089,9 +1133,24 @@ fn lower_controllers(
         .collect();
     // A scope that Eloquent's Builder has a method of the name for is never reached, so its
     // calls stay as they are (P2R-474).
-    let mut scopes =
-        convert::controller_lower::scopes(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+    let sources: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut scopes = convert::controller_lower::scopes(&sources);
     scopes.retain(|(_, name, _)| !builder.contains(name));
+    // A scope reached through a relation of a variable, `$x-><relation>()`, by the owner
+    // `-><relation>` (P2R-799).
+    let through: Vec<convert::controller_lower::Scope> =
+        convert::controller_lower::relations(&sources)
+            .iter()
+            .flat_map(|(relation, target)| {
+                scopes
+                    .iter()
+                    .filter(move |(owner, _, _)| owner == target)
+                    .map(move |(_, name, links)| {
+                        (format!("->{relation}"), name.clone(), links.clone())
+                    })
+            })
+            .collect();
+    scopes.extend(through);
     for input in inputs.iter() {
         let source = String::from_utf8_lossy(&input.source).into_owned();
         match convert::controller_lower::lower(

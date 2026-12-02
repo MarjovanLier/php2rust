@@ -3787,6 +3787,242 @@ fn a_markdown_outside_its_form_stops() {
 
 /// The crate test that `storage_urls_are_laravels` adds to the converted demo site: each
 /// path's URL under each disk and `APP_URL`, against Laravel's, and the start check.
+const PAGINATION_TEST: &str = r#"
+#[test]
+fn every_page_number_and_window_is_laravels() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("values.txt").expect("values.txt");
+    let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    let mut answers = laravel.lines();
+    let mut wrong = Vec::new();
+    for value in values.lines() {
+        let text = unhex(value);
+        let php = answers.next().expect("an answer");
+        let rust = app::php2rust::web::filter_int(&text).map_or("false".to_owned(), |n| n.to_string());
+        if rust != php {
+            wrong.push(format!("{text:?}: PHP {php}, Rust {rust}"));
+        }
+    }
+    for last in 1..=40 {
+        for current in 1..=45 {
+            let php = answers.next().expect("an answer");
+            let links = app::php2rust::web::PageLinks { current, last, path: "http://example.test/p".to_owned() };
+            let rust = links
+                .elements(
+                    |text| text,
+                    |pages| pages.iter().map(|(page, url)| format!("{page}={url}")).collect::<Vec<_>>().join(","),
+                )
+                .join("|");
+            let rust = format!(
+                "{rust};{};{};{};{};{:?};{:?}",
+                links.has_pages(), links.on_first_page(), links.has_more_pages(), links.current_page(),
+                links.previous_page_url(), links.next_page_url()
+            );
+            if rust != php {
+                wrong.push(format!("{current} of {last}:\n  PHP  {php}\n  Rust {rust}"));
+            }
+        }
+    }
+    assert!(answers.next().is_none());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+"#;
+
+/// P2R-798: the page number that `FILTER_VALIDATE_INT` reads from seeded texts, and the
+/// window, links and methods of every paginator up to 40 pages, against Laravel's own
+/// `LengthAwarePaginator` on the demo site's vendor.
+#[test]
+fn pagination_is_laravels() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-pages-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pieces = [
+        " ",
+        "\t",
+        "\n",
+        "\r",
+        "\u{b}",
+        "\u{c}",
+        "\0",
+        "+",
+        "-",
+        "0",
+        "1",
+        "2",
+        "9",
+        "00",
+        "a",
+        ".",
+        "e",
+        "x",
+        "9223372036854775807",
+        "9223372036854775808",
+        "\u{a0}",
+    ];
+    let mut seed: u64 = 0x5d1c_7a39_e4b2_0f86;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let mut values: Vec<String> = vec![
+        String::new(),
+        "-0".to_owned(),
+        "+0".to_owned(),
+        "-9223372036854775808".to_owned(),
+    ];
+    values.extend((0..2000).map(|_| {
+        (0..1 + next(4))
+            .map(|_| pieces[next(pieces.len())])
+            .collect::<String>()
+    }));
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    fs::write(
+        dir.join("out/values.txt"),
+        values
+            .iter()
+            .map(|value| hex(value) + "\n")
+            .collect::<String>(),
+    )
+    .expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = r#"require $argv[1] . '/vendor/autoload.php';
+foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
+    $value = filter_var(hex2bin($line), FILTER_VALIDATE_INT);
+    echo $value === false ? 'false' : $value, "\n";
+}
+$bool = fn (bool $value): string => $value ? 'true' : 'false';
+$url = fn (?string $value): string => $value === null ? 'None' : 'Some("' . $value . '")';
+for ($last = 1; $last <= 40; $last++) {
+    for ($current = 1; $current <= 45; $current++) {
+        $paginator = new Illuminate\Pagination\LengthAwarePaginator([], $last, 1, $current, ['path' => 'http://example.test/p']);
+        $elements = (fn () => $this->elements())->call($paginator);
+        $parts = [];
+        foreach ($elements as $element) {
+            if (is_string($element)) {
+                $parts[] = $element;
+            } else {
+                $parts[] = implode(',', array_map(fn ($page, $link) => $page . '=' . $link, array_keys($element), $element));
+            }
+        }
+        echo implode('|', $parts), ';', $bool($paginator->hasPages()), ';', $bool($paginator->onFirstPage()), ';',
+            $bool($paginator->hasMorePages()), ';', $paginator->currentPage(), ';',
+            $url($paginator->previousPageUrl()), ';', $url($paginator->nextPageUrl()), "\n";
+    }
+}"#;
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/values.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/laravel.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/pages.rs"), PAGINATION_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+/// A copy of the demo site in `dir/app`, without its `storage/` and with its `vendor/`
+/// linked, for a test that changes its files.
+fn demo_copy(dir: &Path) {
+    fn copy(from: &Path, to: &Path, top: bool) {
+        fs::create_dir_all(to).expect("mkdir");
+        for entry in fs::read_dir(from).expect("read a directory").flatten() {
+            let name = entry.file_name();
+            if top && (name == "vendor" || name == "storage" || name == "node_modules") {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                copy(&path, &to.join(&name), false);
+            } else {
+                fs::copy(&path, to.join(&name)).expect("copy a file");
+            }
+        }
+    }
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    copy(&demo, &dir.join("app"), true);
+    std::os::unix::fs::symlink(demo.join("vendor"), dir.join("app/vendor")).expect("link vendor");
+}
+
+/// P2R-798, P2R-799: a paginator outside its forms, a relation chain whose column the pivot
+/// table has too, and `links()` without the site's own pagination view each stop.
+#[test]
+fn a_paginator_outside_its_forms_stops() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-pager-stops-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    demo_copy(&dir);
+    let edit = |path: &str, from: &str, to: &str| {
+        let file = dir.join("app").join(path);
+        let text = fs::read_to_string(&file).expect("read");
+        assert!(text.contains(from), "{path} holds {from}");
+        fs::write(&file, text.replacen(from, to, 1)).expect("write");
+    };
+    let controller = "app/Http/Controllers/PageController.php";
+    // The written scope's `created_at` is a column of the pivot table too.
+    edit(controller, "->noted()", "->written()");
+    edit(
+        controller,
+        "->paginate(1);\n\n        return view('pages.index', compact('pages'));",
+        "->paginate(0);\n\n        return view('pages.index', compact('pages'));",
+    );
+    edit(
+        "resources/views/pages/index.blade.php",
+        "<ol>",
+        "<p>{{ $pages->total() }}</p>\n<ol>",
+    );
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for expected in [
+        "PageController.php:53:18: paginate() converts only in a site, with one int literal of 1 or more (P2R-798)",
+        "PageController.php:69:18: the column created_at is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)",
+        "index.blade.php:8:7: a paginator converts only in a foreach without a key, in hasPages() and in links() without arguments, and its links only in hasPages(), onFirstPage(), hasMorePages(), currentPage(), previousPageUrl() and nextPageUrl() (P2R-798)",
+    ] {
+        assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
+    }
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!dir.join("out").exists(), "a crate was written");
+    // Without the site's own pagination view, `links()` has no view to render.
+    fs::remove_dir_all(&dir).expect("clean up");
+    demo_copy(&dir);
+    fs::remove_file(dir.join("app/resources/views/vendor/pagination/tailwind.blade.php"))
+        .expect("remove the pagination view");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let expected = "index.blade.php:16:8: links() converts only where the site has its own resources/views/vendor/pagination/tailwind.blade.php, because Laravel's own view uses forms the tool does not convert (P2R-798)";
+    assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
+    assert_eq!(out.status.code(), Some(1));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// The locale settings of the translation test, as `APP_LOCALE` and `APP_FALLBACK_LOCALE`;
 /// an empty value leaves the variable unset (P2R-796). The first is English, and
 /// `TRANSLATION_TEST` lists the same settings.
@@ -4389,7 +4625,7 @@ fn a_site_view_stops_at_its_own_line() {
         ),
     );
     fs::remove_dir_all(&dir).expect("clean up");
-    let page = "<x-layouts.page>\n    <p>{{ 5 }} and {{ $missing }}</p>\n</x-layouts.page>\n";
+    let page = "<x-layouts.page>\n    <p>{{ 1.5 }} and {{ $missing }}</p>\n</x-layouts.page>\n";
     let Some(dir) = site("view-values", views(page)) else {
         return;
     };
@@ -4397,7 +4633,7 @@ fn a_site_view_stops_at_its_own_line() {
         &dir,
         &format!(
             "app/resources/views/pages/start.blade.php:{}: a view converts e() only of a string and route() only of a route's name (P2R-761)\napp/resources/views/pages/start.blade.php:{}: the variable $missing is not assigned on every path to this read (P2R-34)\n",
-            at(page, "5 }}"),
+            at(page, "1.5 }}"),
             at(page, "$missing")
         ),
     );

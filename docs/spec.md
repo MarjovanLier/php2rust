@@ -752,6 +752,10 @@ requirement IDs.
   - A site's admin panel path and Livewire's paths (P2R-919): the
     converted server answers them as its own routes do, where PHP serves
     the panel; the split deployment sends them to PHP.
+  - A file under a site's `public/`: the converted server answers only the
+    app's routes, where `php -S` with `public/index.php` hands the request
+    to Laravel; the web server in front serves these files, as it does for
+    the PHP site.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -8197,6 +8201,18 @@ random token.
   its path only as ->path('<prefix>') of a string literal (P2R-919)`. A
   converted file that names a class of the files left out stops as it
   does for any class the input lacks.
+- **P2R-920** When a site's `vendor/livewire/livewire/src/Features/SupportNavigate/SupportNavigate.php`
+  sets `'data-navigate-track' => 'reload'` through both
+  `Vite::useScriptTagAttributes` and `Vite::useStyleTagAttributes`, and
+  the app's `composer.json` does not leave `livewire/livewire` (or `*`)
+  out of package discovery under `extra.laravel.dont-discover`, the
+  style sheet and script tags of P2R-765 MUST end their URL attribute
+  with ` data-navigate-track="reload"`, as Livewire's service provider,
+  which Laravel discovers, makes every `@vite` write them; the preload
+  links stay as they are. Measured on the private export with Livewire
+  4.4.8 on PHP 8.6 on 2 Dec 2026: with the attribute, its pages agree
+  byte for byte with PHP's, apart from the request time in the sitemap
+  and in `/up`.
 
 ## Spec checklist
 

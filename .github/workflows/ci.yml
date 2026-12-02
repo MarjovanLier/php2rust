@@ -1,25 +1,26 @@
 name: CI
 
+# Pull requests only: branch protection lets onto main only a commit whose checks passed
+# on top of the current main, so a run on the push to main would test that tree again
+# (ADR 0016, amended 2 Dec 2026).
 on:
-  push:
-    branches: [main]
   pull_request:
 
 # A later push to a pull request stops the run of the push before it, so the two
 # self-hosted runners do not work through superseded commits.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   # The folders run their PHP side under every target version (P2R-77, ADR 0009), each in
   # the CI image of .github/ci for that version. The repository is public, so a job goes
-  # to server-140 only for a push or a pull request whose head is this repository, and to a
-  # hosted runner otherwise, also when the head repository is gone; Actions also asks the
-  # owner to approve every outside contributor's run (ADR 0016).
+  # to server-140 only for a pull request whose head is this repository, and to a hosted
+  # runner otherwise, also when the head repository is gone; Actions also asks the owner
+  # to approve every outside contributor's run (ADR 0016).
   php:
     name: php ${{ matrix.php }}
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -56,7 +57,7 @@ jobs:
   test:
     needs: php
     if: always()
-    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - name: Every PHP version passed

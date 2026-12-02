@@ -6,6 +6,8 @@ The repository is public, and GitHub warns that a self-hosted runner on a public
 
 Facts this rests on, checked on 28 Nov 2026: server-140 runs Ubuntu 26.04.1 with 12 cores, 21 of 46 GB of memory in use and 140 GB free, and already hosts three runners for the Twin Stories repositories under the same user. The runners are version 2.338.2, checked against the release's SHA-256. The images `php:8.3-cli` to `php:8.6-cli` gave PHP 8.3.37, 8.4.28, 8.5.13 and 8.6.0; the 8.6 image lacks `mbstring`, which the Dockerfile builds. The first build of the 8.6 image took 77 s; later builds reuse Docker's layer cache.
 
+Amended on 2 Dec 2026 by the owner's choice: CI runs on pull requests only, not on a push to `main`. Branch protection on `main` requires the checks `test` and `conventional`, requires a branch to be up to date before it merges (`strict`), and applies to administrators, so a commit reaches `main` only after those checks passed on it on top of the current `main`; the push run tested that tree again. Each such run took four jobs of about 20 minutes on the two runners and held up the next pull request. A job now chooses the self-hosted labels only for a pull request whose head is this repository.
+
 ## Considered Options
 
 - GitHub's hosted runners for everything: rejected by the owner. Each push runs four jobs of 8 to 10 minutes there, and the account's hosted runners stopped starting for another repository in August 2026 on a spending limit.

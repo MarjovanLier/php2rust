@@ -2991,6 +2991,10 @@ impl Converter<'_> {
             self.refuse_expression(node, problem);
             return None;
         }
+        // `Log::<level>(..)` in a site (P2R-910).
+        if let Some(converted) = self.log_call(call, node) {
+            return converted;
+        }
         if let Some(converted) = self.store_call(node) {
             return converted.map(|(call, ty)| (call, Some(ty)));
         }

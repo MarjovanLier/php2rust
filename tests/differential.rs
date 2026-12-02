@@ -138,6 +138,8 @@ struct Fixture {
     masks: Vec<(Regex, String)>,
     // A seeder class that `artisan db:seed` runs after the migration (P2R-611).
     seed: Option<String>,
+    // The records of `storage/logs/laravel.log` after the cases, time masked (P2R-910).
+    log: Option<String>,
     cases: Vec<Map<String, Value>>,
 }
 
@@ -186,7 +188,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let app = tier == "e2e" && object.contains_key("app");
     let mut top = if app {
         // A site app's answers carry random cookies, which masks replace (P2R-611).
-        vec!["app", "php", "cases", "masks", "seed"]
+        vec!["app", "php", "cases", "masks", "seed", "log"]
     } else {
         vec!["subject", "php", "laravel", "cases"]
     };
@@ -250,6 +252,11 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         None => None,
         Some(seed) => Some(seed.as_str().ok_or("seed is not a string")?.to_owned()),
     };
+    // The records that the app's `Log` calls write, after the cases (P2R-910).
+    let log = match object.get("log") {
+        None => None,
+        Some(log) => Some(log.as_str().ok_or("log is not a string")?.to_owned()),
+    };
     let cases = cases(if app { "http" } else { tier }, object.get("cases"))?;
     Ok(Fixture {
         tier: tier.to_owned(),
@@ -261,6 +268,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         app,
         masks,
         seed,
+        log,
         cases,
     })
 }
@@ -1146,6 +1154,28 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     ] {
         fs::create_dir_all(fixture.subject.join(dir)).map_err(|err| err.to_string())?;
     }
+    // Every fixture of an app writes the app's one log file, so a fixture that compares the
+    // log runs alone, and the others run side by side (P2R-910).
+    static LOG: std::sync::RwLock<()> = std::sync::RwLock::new(());
+    let (_alone, _beside) = if fixture.log.is_some() {
+        (
+            Some(
+                LOG.write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
+            None,
+        )
+    } else {
+        (
+            None,
+            Some(
+                LOG.read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
+        )
+    };
+    let log_file = fixture.subject.join("storage/logs/laravel.log");
+    let _ = fs::remove_file(&log_file);
     let php_database = migrated(fixture, &work, "php")?;
     let in_app = |args: &[&str]| {
         let mut command = Command::new(php());
@@ -1168,6 +1198,8 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let _ = server.kill();
     let _ = server.wait();
     answered?;
+    logged(fixture, "PHP")?;
+    let _ = fs::remove_file(&log_file);
     // The Rust side: the converted app's server on its own migrated database.
     let crate_dir = work.join("crate");
     let _ = fs::remove_dir_all(&crate_dir);
@@ -1232,7 +1264,39 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let answered = served(fixture, port, "Rust");
     let _ = server.kill();
     let _ = server.wait();
-    answered
+    answered?;
+    logged(fixture, "Rust")
+}
+
+/// Compares the records of the app's `Log` calls with the fixture's `log`, the time of each
+/// masked; a record of an exception that Laravel reports, with its stack trace, is left
+/// out, because the converted site writes none (P2R-910, P2R-60).
+fn logged(fixture: &Fixture, side: &str) -> Result<(), String> {
+    let Some(expected) = &fixture.log else {
+        return Ok(());
+    };
+    let text =
+        fs::read_to_string(fixture.subject.join("storage/logs/laravel.log")).unwrap_or_default();
+    let stamp = Regex::new(r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ").expect("a valid pattern");
+    let mut records: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if stamp.is_match(line) {
+            records.push(stamp.replace(line, "[<time>] ").into_owned());
+        } else if let Some(last) = records.last_mut() {
+            last.push_str(line);
+        }
+    }
+    let kept: String = records
+        .into_iter()
+        .filter(|record| !record.contains("{\"exception\":\"[object] ("))
+        .collect();
+    if kept == *expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "the {side} log differs (P2R-910)\n-- expected\n{expected}\n-- actual\n{kept}"
+        ))
+    }
 }
 
 /// The environment of an app's server on `database` (P2R-610), with the key that a site

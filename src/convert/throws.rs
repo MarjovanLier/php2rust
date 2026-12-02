@@ -68,6 +68,15 @@ pub(super) const MAIL: &[(&str, &str)] = &[
         "Symfony\\Component\\Mime\\Exception\\LogicException",
         "LogicException",
     ),
+    // The SMTP transport's (P2R-921).
+    (
+        "Symfony\\Component\\Mailer\\Exception\\TransportException",
+        "RuntimeException",
+    ),
+    (
+        "Symfony\\Component\\Mailer\\Exception\\UnexpectedResponseException",
+        "Symfony\\Component\\Mailer\\Exception\\TransportException",
+    ),
 ];
 
 /// The class of P2R-210 that the resolved, lowercase name `key` names.

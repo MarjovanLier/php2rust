@@ -800,6 +800,13 @@ fn evaluated(expression: &Expression<'_>) -> Result<String, Span> {
                     };
                     format!("{web}::storage_path({})", printer::quote(path))
                 }
+                // Laravel's own `config/mail.php` greets with `APP_URL`'s host (P2R-921).
+                ("parse_url", [value, component])
+                    if matches!(unparenthesized(component), Expression::ConstantAccess(access)
+                        if access.name.value() == b"PHP_URL_HOST") =>
+                {
+                    format!("{web}::url_host({}?)", evaluated(value)?)
+                }
                 // Laravel's own `config/filesystems.php` trims `APP_URL` (P2R-785).
                 ("rtrim", [value, characters]) => {
                     // PHP reads the characters as bytes, and `..` as a range.

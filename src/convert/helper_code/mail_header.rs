@@ -334,6 +334,102 @@ fn rfc2822(seconds: i64) -> String {
     )
 }
 
+/// PHP's `quoted_printable_encode()` (`php_quot_print_encode`): lines of at most 75 bytes
+/// with a soft break `=\r\n`, a CRLF kept, every control byte, `=`, a byte above ASCII and a
+/// space before a CR as `=XX`, and a byte above ASCII kept with the rest of its UTF-8
+/// sequence on its line (P2R-921).
+fn php_quoted_printable(text: &[u8]) -> Vec<u8> {
+    const MAX: usize = 75;
+    let hex = b"0123456789ABCDEF";
+    let mut out = Vec::with_capacity(text.len() * 3);
+    let mut lp: usize = 0;
+    let mut at = 0;
+    while at < text.len() {
+        let c = text[at];
+        // The byte after `c`, or the NUL that ends a PHP string.
+        let next = text.get(at + 1).copied().unwrap_or(0);
+        if c == b'\r' && next == b'\n' && at + 1 < text.len() {
+            out.extend_from_slice(b"\r\n");
+            at += 2;
+            lp = 0;
+            continue;
+        }
+        let control = c < 0x20 || c == 0x7f;
+        if control || c & 0x80 != 0 || c == b'=' || (c == b' ' && next == b'\r') {
+            lp += 3;
+            let wrap = (lp > MAX && c <= 0x7f)
+                || (c > 0x7f && c <= 0xdf && lp + 3 > MAX)
+                || (c > 0xdf && c <= 0xef && lp + 6 > MAX)
+                || (c > 0xef && c <= 0xf4 && lp + 9 > MAX);
+            if wrap {
+                out.extend_from_slice(b"=\r\n");
+                lp = 3;
+            }
+            out.extend_from_slice(&[b'=', hex[usize::from(c >> 4)], hex[usize::from(c & 0xf)]]);
+        } else {
+            lp += 1;
+            if lp > MAX {
+                out.extend_from_slice(b"=\r\n");
+                lp = 1;
+            }
+            out.push(c);
+        }
+        at += 1;
+    }
+    out
+}
+
+/// `QpContentEncoder::encodeString`: PHP's quoted-printable, each lone `=0D` or `=0A` made
+/// `=0D=0A`, each encoded line break a CRLF, a space or tab before it and at the end
+/// encoded (P2R-921).
+fn qp_body(body: &[u8]) -> Vec<u8> {
+    let encoded = php_quoted_printable(body);
+    // `preg_replace('~=0D(?!=0A)|(?<!=0D)=0A~', '=0D=0A', ..)`, on the encoded text.
+    let mut paired = Vec::with_capacity(encoded.len());
+    let mut at = 0;
+    while at < encoded.len() {
+        let rest = &encoded[at..];
+        let lone_cr = rest.starts_with(b"=0D") && !rest[3..].starts_with(b"=0A");
+        let lone_lf = rest.starts_with(b"=0A") && !(at >= 3 && &encoded[at - 3..at] == b"=0D");
+        if lone_cr || lone_lf {
+            paired.extend_from_slice(b"=0D=0A");
+            at += 3;
+        } else {
+            paired.push(encoded[at]);
+            at += 1;
+        }
+    }
+    let replace = |text: Vec<u8>, from: &[u8], to: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len());
+        let mut at = 0;
+        while at < text.len() {
+            if text[at..].starts_with(from) {
+                out.extend_from_slice(to);
+                at += from.len();
+            } else {
+                out.push(text[at]);
+                at += 1;
+            }
+        }
+        out
+    };
+    let mut text = replace(paired, b"\t=0D=0A", b"=09\r\n");
+    text = replace(text, b" =0D=0A", b"=20\r\n");
+    text = replace(text, b"=0D=0A", b"\r\n");
+    match text.last() {
+        Some(b'\t') => {
+            text.pop();
+            text.extend_from_slice(b"=09");
+        }
+        Some(b' ') => {
+            text.pop();
+            text.extend_from_slice(b"=20");
+        }
+        _ => {}
+    }
+    text
+}
+
 /// The body as Laravel's `log` transport writes it: Symfony's quoted-printable of it,
 /// decoded again, which turns each lone CR and LF into CRLF and keeps the rest.
 fn canonical_lines(body: &str) -> String {

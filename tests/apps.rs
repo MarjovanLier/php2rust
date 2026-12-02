@@ -5398,6 +5398,10 @@ mod mail_header {
         canonical_lines(text)
     }
 
+    pub fn qp(text: &[u8]) -> Vec<u8> {
+        qp_body(text)
+    }
+
     pub fn date(seconds: i64) -> String {
         rfc2822(seconds)
     }
@@ -5503,6 +5507,19 @@ fn a_mail_is_written_as_symfony_writes_it() {
             .map(|body| format!("b {}", hex(body.as_bytes()))),
     );
     lines.extend(times.iter().map(|time| format!("d {time}")));
+    // Quoted-printable bodies: the seeded bodies, and long lines of words, UTF-8 and
+    // spaces before line breaks, which reach the 75-byte wrap at every offset.
+    let mut encoded_bodies: Vec<Vec<u8>> =
+        bodies.iter().map(|body| body.as_bytes().to_vec()).collect();
+    for length in 60..90 {
+        for piece in ["a", "\u{e9}", "\u{4e2d}", "\u{1f600}", " ", "=", "\t"] {
+            let mut body = "x".repeat(length);
+            body.push_str(piece);
+            body.push_str(" \r\nnext line\n\r.dot\r\n");
+            encoded_bodies.push(body.into_bytes());
+        }
+    }
+    lines.extend(encoded_bodies.iter().map(|body| format!("q {}", hex(body))));
     let dir = std::env::temp_dir().join(format!("php2rust-mail-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("mkdir");
@@ -5521,6 +5538,7 @@ foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
         'l' => (new MailboxListHeader('To', array_map(static fn (string $a): Address => new Address($a), explode(',', hex2bin($value)))))->toString(),
         'b' => quoted_printable_decode((new QpContentEncoder())->encodeString(hex2bin($value))),
         'd' => (new DateHeader('Date', new DateTimeImmutable('@' . $value)))->getBodyAsString(),
+        'q' => (new QpContentEncoder())->encodeString(hex2bin($value)),
     };
     echo bin2hex($out), \"\\n\";
 }";
@@ -5563,6 +5581,15 @@ foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
     for time in &times {
         let rust = hex(mail_header::date(*time).as_bytes());
         assert_eq!(&rust, answers.next().expect("an answer"), "time {time}");
+    }
+    for body in &encoded_bodies {
+        let rust = hex(&mail_header::qp(body));
+        assert_eq!(
+            &rust,
+            answers.next().expect("an answer"),
+            "qp body {:?}",
+            String::from_utf8_lossy(body)
+        );
     }
     fs::remove_dir_all(&dir).expect("clean up");
 }

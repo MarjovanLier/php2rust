@@ -231,6 +231,39 @@ pub fn rtrim(value: Value, characters: &str) -> Result<Value, String> {
     Ok(Value::Text(trimmed.to_owned()))
 }
 
+/// `parse_url($url, PHP_URL_HOST)`: the host after `://`, without user, password and port,
+/// null for a text without one; an empty host before a port, which PHP refuses with false,
+/// stops at start (P2R-921).
+pub fn url_host(value: Value) -> Result<Value, String> {
+    let Value::Text(text) = value else {
+        return Err(format!("parse_url is given {} (P2R-921)", value.shown()));
+    };
+    // A text without `://` has no host for PHP either.
+    let Some((_, rest)) = text.split_once("://") else {
+        return Ok(Value::Null);
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // An empty host before a port is a URL PHP refuses with false.
+    if authority.starts_with(':') {
+        return Err(format!("parse_url is given {text:?}, which PHP refuses (P2R-921)"));
+    }
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    // An IPv6 host keeps its brackets; a `:<digits>` after the host is its port.
+    let host = if host.starts_with('[') {
+        host.find(']').map_or(host, |end| &host[..=end])
+    } else {
+        match host.rsplit_once(':') {
+            Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+            _ => host,
+        }
+    };
+    Ok(if host.is_empty() {
+        Value::Null
+    } else {
+        Value::Text(host.to_owned())
+    })
+}
+
 /// `array_filter($list)`: the items PHP reads as true.
 pub fn array_filter(value: Value) -> Result<Value, String> {
     let Value::List(items) = value else {
@@ -1519,11 +1552,21 @@ pub fn start() -> Result<(), String> {
     // spaces and tabs, which Symfony writes as they are (P2R-918).
     if values.iter().any(|(key, _)| *key == "mail.default") {
         let default = value("mail.default");
-        let log = Value::Text("log".to_owned());
-        if default != log
-            || value("mail.mailers.log.transport") != log
-            || value("mail.mailers.log.url") != Value::Null
-        {
+        // The `log` mailer (P2R-918), or the `smtp` one with a host and a port (P2R-921).
+        let served = ["log", "smtp"].into_iter().any(|name| {
+            let text = Value::Text(name.to_owned());
+            default == text
+                && value(&format!("mail.mailers.{name}.transport")) == text
+                && value(&format!("mail.mailers.{name}.url")) == Value::Null
+        });
+        let smtp_ready = default != Value::Text("smtp".to_owned())
+            || (matches!(value("mail.mailers.smtp.host"), Value::Text(host) if !host.is_empty())
+                && match value("mail.mailers.smtp.port") {
+                    Value::Int(port) => (1..=65535).contains(&port),
+                    Value::Text(port) => port.parse::<u16>().is_ok_and(|port| port > 0),
+                    _ => false,
+                });
+        if !served || !smtp_ready {
             return Err(refused("mail.default", &default));
         }
         let address = value("mail.from.address");

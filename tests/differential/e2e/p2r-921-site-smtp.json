@@ -1,0 +1,15 @@
+{
+  "app": "site",
+  "env": {"MAIL_MAILER": "smtp", "MAIL_USERNAME": "user", "MAIL_PASSWORD": "secret"},
+  "masks": [
+    {"pattern": "name=\"_token\" value=\"[A-Za-z0-9]{40}\"", "with": "name=\"_token\" value=\"<token>\""},
+    {"pattern": "Date: [A-Z][a-z]{2}, \\d{2} [A-Z][a-z]{2} \\d{4} \\d{2}:\\d{2}:\\d{2} \\+0000", "with": "Date: <date>"},
+    {"pattern": "Message-ID: <[0-9a-f]{32}@example\\.com>", "with": "Message-ID: <id>"},
+    {"pattern": "left on \\d{1,2} [A-Z][a-z]+ \\d{4} at \\d{2}:\\d{2}", "with": "left on <time>"}
+  ],
+  "log": "[<time>] testing.ERROR: A note went through, {missing} stays  \n[<time>] testing.INFO: Note for studio@example.test {\"studio\":\"studio@example.test\"} \n[<time>] testing.ERROR: Note not passed on {\"letter\":1,\"error\":\"Configuration value for key [services.example.flag] must be a string, boolean given.\"} \n",
+  "cases": [
+    {"name":"the-form","request":{"method":"GET","path":"/note","headers":{"Host":"localhost"}},"response":{"status":200,"headers":{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-cache, private"},"body":"<!DOCTYPE html>\n<title>Leave a note</title>\n<form method=\"POST\" action=\"http://localhost/note\">\n    <input type=\"hidden\" name=\"_token\" value=\"<token>\" autocomplete=\"off\">    <input name=\"name\" value=\"\">\n        <input name=\"email\" value=\"\">\n        <input name=\"homepage\" value=\"\">\n    <textarea name=\"body\"></textarea>\n        <select name=\"mood\">\n        <option value=\"glad\" >Glad</option>\n        <option value=\"calm\" >Calm</option>\n    </select>\n        <input name=\"phone\" value=\"\">\n        <input name=\"check\" value=\"\">\n        <button>Send</button>\n</form>\n"}},
+    {"name":"a-note-is-mailed-over-smtp","request":{"method":"POST","path":"/note","headers":{"Host":"localhost","X-XSRF-TOKEN":"{cookie:XSRF-TOKEN}","Content-Type":"application/x-www-form-urlencoded"},"body":"name=Ann&email=ann%40example.test&body=Hello%20there.%0A.%20a%20line%20that%20starts%20with%20a%20dot%20and%20goes%20on%20past%20the%20quoted-printable%20wrap%20%C3%A9&mood=calm&check=person"},"response":{"status":302,"headers":{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-cache, private","Location":"http://localhost/note"},"body":"<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"UTF-8\" />\n        <meta http-equiv=\"refresh\" content=\"0;url='http://localhost/note'\" />\n\n        <title>Redirecting to http://localhost/note</title>\n    </head>\n    <body>\n        Redirecting to <a href=\"http://localhost/note\">http://localhost/note</a>.\n    </body>\n</html>"}}
+  ]
+}

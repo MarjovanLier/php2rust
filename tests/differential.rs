@@ -142,6 +142,8 @@ struct Fixture {
     log: Option<String>,
     // The requests to the check service, each as the stub records it (P2R-913).
     service: Option<Vec<String>>,
+    // Settings both servers of an app fixture get, such as the mailer (P2R-921).
+    env: Vec<(String, String)>,
     cases: Vec<Map<String, Value>>,
 }
 
@@ -190,7 +192,9 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let app = tier == "e2e" && object.contains_key("app");
     let mut top = if app {
         // A site app's answers carry random cookies, which masks replace (P2R-611).
-        vec!["app", "php", "cases", "masks", "seed", "log", "service"]
+        vec![
+            "app", "php", "cases", "masks", "seed", "log", "service", "env",
+        ]
     } else {
         vec!["subject", "php", "laravel", "cases"]
     };
@@ -270,6 +274,16 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         ),
         Some(_) => return Err("service is not a list of strings".to_owned()),
     };
+    // Settings both servers get, each a string (P2R-921).
+    let env = match object.get("env") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("env is not an object of strings")?,
+        Some(_) => return Err("env is not an object of strings".to_owned()),
+    };
     let cases = cases(if app { "http" } else { tier }, object.get("cases"))?;
     Ok(Fixture {
         tier: tier.to_owned(),
@@ -283,6 +297,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         seed,
         log,
         service,
+        env,
         cases,
     })
 }
@@ -1194,6 +1209,14 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     // The check service both sides post to (P2R-913).
     let service = Service::start()?;
     let check_url = format!("http://127.0.0.1:{}/check", service.port);
+    // The SMTP sink both sides' mail reaches when the fixture's `env` picks `smtp` (P2R-921).
+    let sink = Service::sink()?;
+    let mut shared: Vec<(String, String)> = vec![
+        ("CHECK_URL".to_owned(), check_url.clone()),
+        ("MAIL_HOST".to_owned(), "127.0.0.1".to_owned()),
+        ("MAIL_PORT".to_owned(), sink.port.to_string()),
+    ];
+    shared.extend(fixture.env.iter().cloned());
     let in_app = |args: &[&str]| {
         let mut command = Command::new(php());
         command
@@ -1201,7 +1224,7 @@ fn http(fixture: &Fixture) -> Result<(), String> {
             .args(args)
             .current_dir(&fixture.subject)
             .envs(app_env(&php_database))
-            .env("CHECK_URL", &check_url);
+            .envs(shared.iter().map(|(key, value)| (key, value)));
         command
     };
     let port = free_port()?;
@@ -1219,6 +1242,7 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     logged(fixture, "PHP")?;
     let php_sent = service.take();
     serviced(fixture, "PHP", &php_sent)?;
+    let php_mailed: Vec<String> = sink.take().iter().map(|line| fixture.mask(line)).collect();
     let _ = fs::remove_file(&log_file);
     // The Rust side: the converted app's server on its own migrated database.
     let crate_dir = work.join("crate");
@@ -1277,7 +1301,7 @@ fn http(fixture: &Fixture) -> Result<(), String> {
         // From the app's directory, as `php -S` runs (P2R-611).
         .current_dir(&fixture.subject)
         .envs(app_env(&rust_database))
-        .env("CHECK_URL", &check_url)
+        .envs(shared.iter().map(|(key, value)| (key, value)))
         .stdout(Stdio::null())
         .stderr(log)
         .spawn()
@@ -1288,13 +1312,22 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     answered?;
     logged(fixture, "Rust")?;
     let rust_sent = service.take();
-    if rust_sent == php_sent {
-        Ok(())
-    } else {
-        Err(format!(
+    if rust_sent != php_sent {
+        return Err(format!(
             "the Rust requests to the check service differ from PHP's (P2R-913)\n-- PHP\n{}\n-- Rust\n{}",
             php_sent.join("\n--\n"),
             rust_sent.join("\n--\n")
+        ));
+    }
+    // The SMTP dialogue, with what changes by run masked (P2R-921).
+    let rust_mailed: Vec<String> = sink.take().iter().map(|line| fixture.mask(line)).collect();
+    if rust_mailed == php_mailed {
+        Ok(())
+    } else {
+        Err(format!(
+            "the Rust SMTP lines differ from PHP's (P2R-921)\n-- PHP\n{}\n-- Rust\n{}",
+            php_mailed.concat(),
+            rust_mailed.concat()
         ))
     }
 }
@@ -1526,6 +1559,148 @@ fn service_answer(mut stream: TcpStream, requests: &std::sync::Mutex<Vec<String>
         )
         .as_bytes(),
     );
+}
+
+/// An SMTP sink that the site demo's mail reaches over SMTP (P2R-921): it offers `AUTH
+/// PLAIN LOGIN` and no `STARTTLS`, takes only `user` with `secret`, refuses the recipient
+/// `reject@example.test`, and records every line a client sends.
+struct Sink {
+    port: u16,
+    lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Service {
+    /// The SMTP sink beside the check service.
+    fn sink() -> Result<Sink, String> {
+        Sink::start()
+    }
+}
+
+impl Sink {
+    fn start() -> Result<Sink, String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| err.to_string())?;
+        let port = listener.local_addr().map_err(|err| err.to_string())?.port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|err| err.to_string())?;
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (kept, stopped) = (lines.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let kept = kept.clone();
+                        std::thread::spawn(move || sink_session(stream, &kept));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Ok(Sink { port, lines, stop })
+    }
+
+    /// The lines recorded since the last call.
+    fn take(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .lines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// One SMTP session of the sink.
+fn sink_session(stream: TcpStream, lines: &std::sync::Mutex<Vec<String>>) {
+    use std::io::BufRead;
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = std::io::BufReader::new(stream);
+    let mut say = |text: &str| {
+        let _ = writer.write_all(format!("{text}\r\n").as_bytes());
+    };
+    let record = |line: &str| {
+        lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line.to_owned());
+    };
+    say("220 sink.test ESMTP");
+    // `login` holds the answers to `AUTH LOGIN`'s challenges while it runs.
+    let (mut data, mut login): (bool, Option<Vec<String>>) = (false, None);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        record(&line);
+        if data {
+            if line == ".\r\n" {
+                data = false;
+                say("250 2.0.0 Ok: queued as ABC123");
+            }
+            continue;
+        }
+        let command = line.trim_end();
+        if command == "AUTH LOGIN" {
+            login = Some(Vec::new());
+            say("334 VXNlcm5hbWU6");
+            continue;
+        }
+        if let Some(answers) = login.as_mut() {
+            answers.push(command.to_owned());
+            if answers.len() == 1 {
+                say("334 UGFzc3dvcmQ6");
+            } else {
+                // `user` and `secret` in Base64.
+                let fine = answers.as_slice() == ["dXNlcg==", "c2VjcmV0"];
+                login = None;
+                say(if fine {
+                    "235 2.7.0 Authentication successful"
+                } else {
+                    "535 5.7.8 Authentication failed"
+                });
+            }
+            continue;
+        }
+        let verb = command.get(..4).unwrap_or(command).to_ascii_uppercase();
+        match verb.as_str() {
+            "EHLO" => {
+                say("250-sink.test");
+                say("250-AUTH PLAIN LOGIN");
+                say("250 8BITMIME");
+            }
+            "AUTH" => say(if command == "AUTH PLAIN dXNlcgB1c2VyAHNlY3JldA==" {
+                "235 2.7.0 Authentication successful"
+            } else {
+                "535 5.7.8 Authentication failed"
+            }),
+            "RCPT" if command.contains("<reject@example.test>") => say("550 5.1.1 No such user"),
+            "MAIL" | "RCPT" | "RSET" | "NOOP" => say("250 2.1.0 Ok"),
+            "DATA" => {
+                data = true;
+                say("354 End data with <CR><LF>.<CR><LF>");
+            }
+            "QUIT" => {
+                say("221 2.0.0 Bye");
+                return;
+            }
+            _ => say("502 5.5.2 Error"),
+        }
+    }
 }
 
 /// Compares the requests one side sent to the check service with the fixture's `service`

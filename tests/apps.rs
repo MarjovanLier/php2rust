@@ -3988,7 +3988,11 @@ fn a_paginator_outside_its_forms_stops() {
     };
     let controller = "app/Http/Controllers/PageController.php";
     // The written scope's `created_at` is a column of the pivot table too.
-    edit(controller, "->noted()", "->written()");
+    edit(
+        controller,
+        "->pages()\n            ->noted()",
+        "->pages()\n            ->written()",
+    );
     edit(
         controller,
         "->paginate(1);\n\n        return view('pages.index', compact('pages'));",
@@ -4003,7 +4007,7 @@ fn a_paginator_outside_its_forms_stops() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     for expected in [
         "PageController.php:53:18: paginate() converts only in a site, with one int literal of 1 or more (P2R-798)",
-        "PageController.php:69:18: the column created_at is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)",
+        "PageController.php:80:18: the column created_at is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)",
         "index.blade.php:12:7: a paginator converts only in a foreach without a key, in hasPages() and in links() without arguments, and its links only in hasPages(), onFirstPage(), hasMorePages(), currentPage(), previousPageUrl() and nextPageUrl() (P2R-798)",
     ] {
         assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");

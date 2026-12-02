@@ -32,6 +32,7 @@ Route::get('/written/{slug}', [PageController::class, 'written'])->name('pages.w
 // The written pages, one to a page of the list, and those of one tag.
 Route::get('/diary', [PageController::class, 'index'])->name('diary');
 Route::get('/tagged/{slug}', [PageController::class, 'tagged'])->name('tagged');
+Route::get('/notes', [PageController::class, 'notes'])->name('notes');
 Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap');
 // Paths of a former platform that no longer exist.
 Route::get('/{any}/feed', static fn() => response('', 410))->where('any', '.*');

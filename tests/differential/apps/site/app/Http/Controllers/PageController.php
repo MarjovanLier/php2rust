@@ -59,6 +59,17 @@ final class PageController extends Controller
         return view('pages.index', compact('pages'));
     }
 
+    public function notes(): View
+    {
+        // @mago-expect analysis:non-documented-method,mixed-assignment,mixed-method-access,mixed-method-access -- noted() is an Eloquent local scope, reached through Builder::__call
+        $pages = Page::query()
+            ->noted()
+            ->orderBy('title')
+            ->paginate(5);
+
+        return view('pages.index', compact('pages'));
+    }
+
     public function tagged(string $slug): View
     {
         $tag = Tag::query()

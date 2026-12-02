@@ -4402,42 +4402,42 @@ fn a_redirect_outside_its_form_stops() {
         (
             "->with('status', 'Thanks, your note is with us.');\n        }",
             "->with('status', 3);\n        }",
-            "NoteController.php:23:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
+            "NoteController.php:24:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
         ),
         (
             "return redirect()->route('note')->with('status', 'Thanks, your note is with us.');\n        }",
             "return redirect('/note');\n        }",
-            "NoteController.php:19:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
+            "NoteController.php:20:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
         ),
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
             "'mood' => ['required', 'email:rfc,dns'],",
-            "NoteController.php:26:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+            "NoteController.php:27:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
         ),
         (
             "->withErrors(['check' => self::CHECK_FAILED]);",
             "->withErrors(['check' => 3]);",
-            "NoteController.php:47:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
+            "NoteController.php:48:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
         ),
         (
             "$request->only('check'), ['check'",
             "$request->only('name'), ['check'",
-            "NoteController.php:35:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
+            "NoteController.php:36:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
         ),
         (
             "if ($checkRules->fails() ||",
             "if ($checkRules === null ||",
-            "NoteController.php:19:21: a page of a controller converts only as one return",
+            "NoteController.php:20:21: a page of a controller converts only as one return",
         ),
         (
             "'code' => 7,",
             "'code' => 7.5,",
-            "NoteController.php:39:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
+            "NoteController.php:40:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
         ),
         (
             "Log::error('A note",
             "Log::sum('A note",
-            "NoteController.php:50:9: Log converts only as a statement",
+            "NoteController.php:51:9: Log converts only as a statement",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);
@@ -4514,8 +4514,8 @@ fn a_paginator_outside_its_forms_stops() {
     let out = php2rust(&dir, &["app", "-o", "out"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     for expected in [
-        "PageController.php:53:18: paginate() converts only in a site, with one int literal of 1 or more (P2R-798)",
-        "PageController.php:80:18: the column created_at is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)",
+        "PageController.php:54:18: paginate() converts only in a site, with one int literal of 1 or more (P2R-798)",
+        "PageController.php:88:18: the column created_at is in both tables of the relation's join, which SQLite refuses as ambiguous, so Laravel answers 500 (P2R-799)",
         "index.blade.php:12:7: a paginator converts only in a foreach without a key, in hasPages() and in links() without arguments, and its links only in hasPages(), onFirstPage(), hasMorePages(), currentPage(), previousPageUrl() and nextPageUrl() (P2R-798)",
     ] {
         assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
@@ -4548,7 +4548,7 @@ fn a_paginator_outside_its_forms_stops() {
     .expect("write");
     let out = php2rust(&dir, &["app", "-o", "out"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let expected = "PageController.php:53:18: the order of rows with equal created_at depends on the index SQLite picks, because a link of this chain is not a where of a column without an index or of created_at itself (P2R-793)";
+    let expected = "PageController.php:54:18: the order of rows with equal created_at depends on the index SQLite picks, because a link of this chain is not a where of a column without an index or of created_at itself (P2R-793)";
     assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
     assert_eq!(out.status.code(), Some(1));
     fs::remove_dir_all(&dir).expect("clean up");

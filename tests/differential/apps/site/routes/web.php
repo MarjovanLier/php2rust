@@ -36,6 +36,7 @@ Route::get('/tagged/{slug}', [PageController::class, 'tagged'])->name('tagged');
 Route::get('/notes', [PageController::class, 'notes'])->name('notes');
 // The note form, and the note it sends.
 Route::get('/note', static fn() => view('pages.note'))->name('note');
+Route::get('/letter', [PageController::class, 'letter'])->name('letter');
 Route::post('/note', [NoteController::class, 'store'])->name('note.send');
 Route::get('/sitemap.xml', [SitemapController::class, 'index'])->name('sitemap');
 // Paths of a former platform that no longer exist.

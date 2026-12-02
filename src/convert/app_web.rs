@@ -1037,7 +1037,7 @@ pub fn log(level: &str, message: &str, context: &[(&str, LogValue)]) {
         return;
     }
     let record = log_record(
-        &log_time(),
+        &crate::php2rust::database::now_text(),
         &channel.name,
         level,
         message,
@@ -1057,31 +1057,6 @@ pub fn log(level: &str, message: &str, context: &[(&str, LogValue)]) {
         .unwrap_or_else(|error| {
             panic!("The stream or file \"{}\" could not be opened: {error}", channel.path)
         });
-}
-
-/// The time in UTC as `Y-m-d H:i:s`.
-fn log_time() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    let days = i64::try_from(seconds / 86_400).unwrap_or_default();
-    let rest = seconds % 86_400;
-    // Howard Hinnant's days-to-civil.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
 }
 
 /// `PsrLogMessageProcessor`: each `{<key>}` of a context key takes the value as `strtr`

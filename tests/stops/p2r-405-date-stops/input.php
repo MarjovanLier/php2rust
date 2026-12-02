@@ -15,7 +15,7 @@ use Illuminate\Support\Carbon;
  */
 final class Post extends Model
 {
-    protected $fillable = ['title'];
+    protected $fillable = ['title', 'created_at'];
 }
 
 function tomorrow(Post $post): string
@@ -30,5 +30,5 @@ function keep(Post $post): bool
 
 function write(): Post
 {
-    return Post::create(['title' => 'a']);
+    return Post::create(['title' => 'a', 'created_at' => '2020-01-01 00:00:00']);
 }

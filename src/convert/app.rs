@@ -40,6 +40,32 @@ pub fn connection() -> MutexGuard<'static, ::rusqlite::Connection> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The time now in UTC as `Y-m-d H:i:s`, as Laravel writes a timestamp and a log record
+/// under `app.timezone` `UTC` (P2R-411, P2R-910).
+pub fn now_text() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let days = i64::try_from(seconds / 86_400).unwrap_or_default();
+    let rest = seconds % 86_400;
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 /// The `count(*)` that `sql` gives with `parameters` (P2R-719).
 pub fn count(sql: &str, parameters: impl ::rusqlite::Params) -> i64 {
     connection()

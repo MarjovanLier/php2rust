@@ -722,6 +722,13 @@ requirement IDs.
     leaves the int range: PHP 8.3 and 8.4 cast the float offset to 0 and
     show the first rows, while PHP 8.5 and 8.6 throw; the Rust panics and
     the site answers 500, as on PHP 8.5 and 8.6.
+  - The `email` rule of P2R-906 under a PHP whose PCRE2 or ICU has other
+    Unicode tables than PCRE2 10.49 and ICU 79.1, or that lacks the intl
+    extension, so that symfony/polyfill-intl-idn gives `idn_to_ascii`: a
+    character that the tables class otherwise, or a domain label with a
+    character above U+007F whose ASCII form is near 63 bytes or the whole
+    form near 255, can pass on one side and fail on the other. The Rust
+    gives PHP's verdict with intl, ICU 79.1 and PCRE2 10.49.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -7838,8 +7845,9 @@ random token.
 - **P2R-905** In a method of P2R-903, `$request->validate([..])` as a
   statement, of one literal array of `'<key>' => [<rules>]` (or of
   `'<rule>|<rule>'`), each key of lower-case letters, digits, `_` and `-`
-  and each rule `required`, `nullable`, `string`, `min:<n>`, `max:<n>` or
-  `in:<a>,..` (values without `"`), MUST run Laravel 13's validator as
+  and each rule `required`, `nullable`, `string`, `email` (P2R-906),
+  `min:<n>`, `max:<n>` or `in:<a>,..` (values without `"`), MUST run
+  Laravel 13's validator as
   P2R-715 does, with `in` as `in_array((string) $value, ..)` and its
   message `The selected <key> is invalid.` (`_` written as a space). A key
   that fails ends the method with Laravel's `ValidationException`, which
@@ -7855,12 +7863,40 @@ random token.
   key, and `old('<key>')` the old input (P2R-763). Any other form stops
   with `validate() in a site converts only of one literal array of
   '<key>' => [<rules>], each key of lower-case letters, digits, _ and -,
-  and each rule required, nullable, string, min:<n>, max:<n> or in:<a>,..
-  (P2R-905)`. Measured on the note form on PHP 8.3 to 8.6: four failing
+  and each rule required, nullable, string, email, min:<n>, max:<n> or
+  in:<a>,.. (P2R-905, P2R-906)`. Measured on the note form on PHP 8.3 to
+  8.6: four failing
   keys show their messages and old input once; blank required keys show
   only `required`'s message; a `Referer` wins over the previous URL; a
   valid note redirects with its flash data. The session's payload after
   a failure, read from the `sessions` table, holds the bag in this form.
+- **P2R-906** The rule `email` of P2R-905, without parameters, MUST give
+  Laravel 13's `validateEmail` with egulias/email-validator 4.0.5's
+  `RFCValidation`, its message `The <key> field must be a valid email
+  address.`: a value that is not a string, has more than 254 bytes or
+  holds `\r` or `\n` fails; otherwise egulias's lexer and its local part,
+  quoted string, comment, folding white space, domain part and domain
+  literal parsers decide. The lexer's class of a character above U+007F
+  (`INVALID` when PCRE2's `[^\p{S}\p{C}]` finds nothing in the token)
+  MUST follow PCRE2 10.49's tables, Unicode 17, as a range table measured
+  from PHP; a domain label with such a character MUST fail as egulias
+  reads `idn_to_ascii` of ICU 79.1 with `IDNA_DEFAULT`: UTS 46 mapping
+  without the bidi and joiner checks, split at its dots, and a label of
+  more than 63 bytes as Punycode (or as kept ASCII, after
+  `markBadACELabel`) unless the label has a severe error. When ICU's
+  ASCII form takes 255 bytes or more, PHP fills no `$idnaInfo` and the
+  read's warning, an `ErrorException` under Laravel, fails the address.
+  The site crate MUST hold the check, with `icu_normalizer` and
+  `icu_properties` 2.4.0 and `idna` 1.1.0, only when a converted form
+  names the rule. `email:<flags>` stops by P2R-905. Other PHP builds
+  differ as P2R-60 lists. Measured on PHP 8.3 to 8.6 with intl (ICU
+  79.1) and PCRE2 10.49 on 2 Dec 2026 against the demo's vendor: no
+  difference over every code point in five forms (5,560,315 values, on
+  8.3 and 8.6) and over 600,000 seeded addresses; a crate test fuzzes the seeded
+  addresses against the PHP that runs it, with code points of Unicode 6
+  and short labels unless that PHP has the measured ICU and PCRE2, and
+  the note form's e2e case covers a failure, a pass and a label whose
+  ASCII form passes 255 bytes on both sides.
 
 ## Spec checklist
 

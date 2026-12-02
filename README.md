@@ -782,6 +782,10 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - `paginate(<n>)` on a page whose offset `(page - 1) * <n>` leaves the int range: PHP 8.3
   and 8.4 cast the float offset to 0 and show the first rows, PHP 8.5 and 8.6 throw; the Rust
   panics and the site answers 500, as on PHP 8.5 and 8.6.
+- A site form's `email` rule under a PHP whose PCRE2 or ICU has other Unicode tables than
+  PCRE2 10.49 and ICU 79.1, or without the intl extension: a character that those tables
+  class otherwise, or a domain label above ASCII whose ASCII form is near 63 bytes or the
+  whole form near 255, can pass on one side and fail on the other.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

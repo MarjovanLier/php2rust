@@ -193,20 +193,40 @@ fn errors() {
     check_kind("errors", error);
 }
 
-/// Checks every folder of `kind` with `check`. `PHP2RUST_FOLDER=<text>` keeps only the
+/// Checks every folder of `kind` with `check`, on as many threads as the machine has cores;
+/// each folder writes only files named after it. `PHP2RUST_FOLDER=<text>` keeps only the
 /// folders whose name holds that text.
-fn check_kind(kind: &str, check: impl Fn(&Path) -> Result<(), String>) {
+fn check_kind(kind: &str, check: impl Fn(&Path) -> Result<(), String> + Sync) {
     check_toolchain();
     let only = std::env::var("PHP2RUST_FOLDER").unwrap_or_default();
-    let mut failures: Vec<String> = Vec::new();
-    for dir in folders(kind) {
-        if !name(&dir).contains(&only) {
-            continue;
+    let dirs: Vec<PathBuf> = folders(kind)
+        .into_iter()
+        .filter(|dir| name(dir).contains(&only))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(dirs.len()) {
+            scope.spawn(|| {
+                while let Some(dir) =
+                    dirs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    if let Err(why) = check(dir) {
+                        let failure = format!("{kind}/{}: {why}", name(dir));
+                        found
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(failure);
+                    }
+                }
+            });
         }
-        if let Err(why) = check(&dir) {
-            failures.push(format!("{kind}/{}: {why}", name(&dir)));
-        }
-    }
+    });
+    let mut failures = found
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    failures.sort();
     assert!(
         failures.is_empty(),
         "{} folder(s) failed:\n\n{}",

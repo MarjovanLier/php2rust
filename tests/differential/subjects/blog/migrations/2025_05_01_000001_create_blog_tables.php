@@ -28,7 +28,7 @@ return new class extends Migration
             $table->string('title');
             $table->text('content');
         });
-        Schema::create('contact_submissions', function (Blueprint $table) {
+        Schema::create('enquiries', function (Blueprint $table) {
             $table->id();
             $table->string('name');
             $table->string('email');

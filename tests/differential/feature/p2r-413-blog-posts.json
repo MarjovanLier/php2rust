@@ -17,6 +17,6 @@
         {"name": "tag-second", "function": "Blog\\tagFor", "arguments": ["Mindfulness"], "type": "int", "returns": 2},
         {"name": "page", "function": "Blog\\addPage","arguments": ["about", "About Sam", "Hello."], "type": "int", "returns": 1},
         {"name": "page-title", "function": "Blog\\pageTitle", "arguments": ["about"], "type": "string", "returns": "About Sam"},
-        {"name": "page-missing", "function": "Blog\\pageTitle", "arguments": ["fees"], "type": "string", "returns": "no page"}
+        {"name": "page-missing", "function": "Blog\\pageTitle", "arguments": ["rates"], "type": "string", "returns": "no page"}
     ]
 }

@@ -32,14 +32,14 @@ final class Page extends Model
     public $timestamps = false;
 }
 
-final class ContactSubmission extends Model
+final class Enquiry extends Model
 {
     protected $fillable = ['name', 'email', 'phone', 'message', 'preferred_contact', 'read_at'];
 
     public $timestamps = false;
 }
 
-final readonly class SeoData
+final readonly class PageMeta
 {
     public function __construct(
         public string $title,
@@ -155,7 +155,7 @@ function pageTitle(string $slug): string
 
 function submit(string $name, string $email, ?string $phone, string $message, string $preferred): int
 {
-    $submission = ContactSubmission::create([
+    $submission = Enquiry::create([
         'name' => $name,
         'email' => $email,
         'phone' => $phone,
@@ -167,35 +167,35 @@ function submit(string $name, string $email, ?string $phone, string $message, st
 
 function preferredOf(int $id): string
 {
-    return ContactSubmission::findOrFail($id)->preferred_contact;
+    return Enquiry::findOrFail($id)->preferred_contact;
 }
 
 function phoneOf(int $id): ?string
 {
-    return ContactSubmission::findOrFail($id)->phone;
+    return Enquiry::findOrFail($id)->phone;
 }
 
 function unreadCount(): int
 {
-    return ContactSubmission::query()->where('read_at', null)->get()->count();
+    return Enquiry::query()->where('read_at', null)->get()->count();
 }
 
 function seoTitle(string $title): string
 {
-    $seo = new SeoData(title: $title, description: 'A page.');
+    $seo = new PageMeta(title: $title, description: 'A page.');
     return $seo->fullTitle();
 }
 
 function seoImage(?string $image): string
 {
-    $seo = new SeoData(title: 'Post', description: 'A post.', type: 'article', image: $image);
+    $seo = new PageMeta(title: 'Post', description: 'A post.', type: 'article', image: $image);
     return $seo->imageUrl();
 }
 
 function seoType(bool $article): string
 {
     $seo = $article
-        ? new SeoData(title: 'Post', description: 'A post.', type: 'article')
-        : new SeoData(title: 'Home', description: 'Welcome.');
+        ? new PageMeta(title: 'Post', description: 'A post.', type: 'article')
+        : new PageMeta(title: 'Home', description: 'Welcome.');
     return $seo->type;
 }

@@ -16,7 +16,7 @@
         {"name": "tag-2", "function": "Blog\\tagFor", "arguments": ["Growth"], "type": "int"},
         {"name": "tag-1-again", "function": "Blog\\tagFor", "arguments": [" mental health "], "type": "int"},
         {"name": "page-about", "function": "Blog\\addPage", "arguments": ["about", "About Sam", "Hello."], "type": "int"},
-        {"name": "page-fees", "function": "Blog\\addPage", "arguments": ["fees", "Fees", "€100 per session."], "type": "int"},
+        {"name": "page-rates", "function": "Blog\\addPage", "arguments": ["rates", "Rates", "€100 an hour."], "type": "int"},
         {"name": "title-about", "function": "Blog\\pageTitle", "arguments": ["about"], "type": "string"},
         {"name": "title-contact", "function": "Blog\\pageTitle", "arguments": ["contact"], "type": "string"},
         {"name": "submit-1", "function": "Blog\\submit", "arguments": ["Ann", "ann@example.org", null, "Hello there.", "email"], "type": "int"},

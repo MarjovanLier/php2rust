@@ -4020,6 +4020,25 @@ fn a_paginator_outside_its_forms_stops() {
     let expected = "index.blade.php:20:8: links() converts only where the site has its own resources/views/vendor/pagination/tailwind.blade.php, because Laravel's own view uses forms the tool does not convert (P2R-798)";
     assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
     assert_eq!(out.status.code(), Some(1));
+    // A where of another indexed column may make SQLite walk that index (P2R-793).
+    fs::remove_dir_all(&dir).expect("clean up");
+    demo_copy(&dir);
+    let file = dir.join("app").join(controller);
+    let text = fs::read_to_string(&file).expect("read");
+    fs::write(
+        &file,
+        text.replacen(
+            "->orderByDesc('created_at')",
+            "->where('title', 'Entry 3')->orderByDesc('created_at')",
+            1,
+        ),
+    )
+    .expect("write");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let expected = "PageController.php:53:18: the order of rows with equal created_at depends on the index SQLite picks, because a link of this chain is not a where of a column without an index or of created_at itself (P2R-793)";
+    assert!(stderr.contains(expected), "{expected}\n-- in --\n{stderr}");
+    assert_eq!(out.status.code(), Some(1));
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

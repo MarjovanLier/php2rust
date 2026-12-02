@@ -309,6 +309,53 @@ impl Converter<'_> {
                 return Some(None);
             }
         };
+        // SQLite walks an index of the ordered column, backwards for `desc`, so equal values
+        // come in falling id order there; a link on another indexed column may make it walk
+        // that index instead (P2R-793).
+        let indexed = |name: &str| {
+            let key = &self.classes[index].key;
+            self.models
+                .iter()
+                .find(|model| &model.key == key)
+                .and_then(|model| model.fields.as_ref().ok())
+                .is_some_and(|fields| {
+                    fields
+                        .iter()
+                        .any(|field| field.column == name && field.indexed && name != "id")
+                })
+        };
+        let walked = match (&order, relation) {
+            (Some(_), None) => {
+                let (column, descending) = self.store_order(call).ok().flatten()?;
+                if indexed(&column) {
+                    let mut other = None;
+                    for link in &wheres {
+                        let named = match link {
+                            Link::Where(list) | Link::Null(list, _) => match list.arguments.first()
+                            {
+                                Some(Argument::Positional(first)) => string_literal(first.value),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        match named {
+                            Some(name) if name == column || !indexed(&name) => {}
+                            _ => other = Some(()),
+                        }
+                    }
+                    if other.is_some() {
+                        self.refuse(
+                            node,
+                            format!("the order of rows with equal {column} depends on the index SQLite picks, because a link of this chain is not a where of a column without an index or of {column} itself (P2R-793)"),
+                        );
+                        self.record_refused(node);
+                        return Some(None);
+                    }
+                }
+                indexed(&column) && descending
+            }
+            _ => false,
+        };
         let key = &self.classes[index].key;
         let model = self.models.iter().find(|model| &model.key == key)?;
         let store = model.store.clone();
@@ -390,7 +437,9 @@ impl Converter<'_> {
         };
         let converted = match (converted, order) {
             (Some((rows, ty)), Some((field, descending))) => {
-                let compare = if descending {
+                let compare = if walked {
+                    format!("|a, b| b.{field}.cmp(&a.{field}).then_with(|| b.id.cmp(&a.id))")
+                } else if descending {
                     format!("|a, b| b.{field}.cmp(&a.{field})")
                 } else {
                     format!("|a, b| a.{field}.cmp(&b.{field})")
@@ -2173,6 +2222,8 @@ pub(super) struct Field {
     pub(super) rust_name: String,
     pub(super) kind: Kind,
     pub(super) nullable: bool,
+    /// An index starts with the column (P2R-793).
+    pub(super) indexed: bool,
 }
 
 /// Finds the models of the input, folds the migrations for their tables, and tells Mago the
@@ -2712,6 +2763,7 @@ fn model_fields(
             rust_name,
             kind,
             nullable: column.nullable,
+            indexed: column.indexed,
         });
     }
     let store = store_rules(
@@ -4068,6 +4120,9 @@ pub(super) struct Column {
     pub(super) increments: bool,
     /// `float()` or `double()`, whose values SQLite stores as REAL (P2R-411).
     pub(super) real: bool,
+    /// An index, unique or primary key starts with the column, so SQLite may walk it for an
+    /// order by the column (P2R-793).
+    pub(super) indexed: bool,
 }
 
 /// A table after the migrations: its columns in the order of their first declaration, or
@@ -4679,11 +4734,32 @@ impl Reader<'_> {
         // Table methods that change no column, and the drop of columns.
         match lower.as_slice() {
             b"unique" | b"index" | b"primary" | b"dropforeign" | b"dropunique" | b"dropindex" => {
-                return if modifiers.is_empty() {
-                    Ok(())
-                } else {
-                    unknown("a modifier on a table method")
-                };
+                if !modifiers.is_empty() {
+                    return unknown("a modifier on a table method");
+                }
+                if matches!(lower.as_slice(), b"dropunique" | b"dropindex") {
+                    return unknown(
+                        "a dropped index, which changes the order SQLite reads rows in",
+                    );
+                }
+                // The first column of a new index (P2R-793).
+                if matches!(lower.as_slice(), b"unique" | b"index" | b"primary") {
+                    let first = match positional_list(arguments).first() {
+                        Some(Expression::Array(array)) => match array.elements.first() {
+                            Some(ArrayElement::Value(value)) => string_literal(value.value),
+                            _ => None,
+                        },
+                        Some(other) => string_literal(other),
+                        None => None,
+                    };
+                    let Some(at) =
+                        first.and_then(|name| columns.iter().position(|c| c.name == name))
+                    else {
+                        return unknown("an index of a column that no earlier statement declares");
+                    };
+                    columns[at].indexed = true;
+                }
+                return Ok(());
             }
             b"foreign" => {
                 let fine = modifiers.iter().all(|(name, _)| {
@@ -4784,6 +4860,7 @@ impl Reader<'_> {
         );
         let mut current = false;
         let mut change = false;
+        let mut indexed = false;
         let mut foreign = false;
         for (name, arguments) in modifiers {
             let lower = name.to_ascii_lowercase();
@@ -4835,6 +4912,7 @@ impl Reader<'_> {
                     return unknown("constrained() after a column that is not a foreign id");
                 }
                 b"change" if !foreign => change = true,
+                b"unique" | b"index" | b"primary" if !foreign => indexed = true,
                 b"nullable"
                 | b"default"
                 | b"unsigned"
@@ -4858,17 +4936,22 @@ impl Reader<'_> {
             let Some(name) = name else {
                 return unknown("a column name that is not a string literal");
             };
-            let column = Column {
+            let mut column = Column {
                 name,
                 kind,
                 nullable: nullable_set.unwrap_or(nullable),
                 default: default || (current && dated),
                 increments: lower.as_slice() == b"id",
                 real: matches!(lower.as_slice(), b"float" | b"double"),
+                indexed,
             };
             let existing = columns.iter().position(|c| c.name == column.name);
             match (change, existing) {
-                (true, Some(at)) => columns[at] = column,
+                // A changed column keeps its indexes.
+                (true, Some(at)) => {
+                    column.indexed |= columns[at].indexed;
+                    columns[at] = column;
+                }
                 (false, None) => columns.push(column),
                 (true, None) => return unknown("change() of a column the table does not have"),
                 (false, Some(_)) => return unknown("a column declared again without change()"),

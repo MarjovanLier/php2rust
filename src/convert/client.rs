@@ -16,6 +16,31 @@ pub(super) const ANSWER: &str = "an HTTP answer converts only through status(), 
 /// The facade's resolved, lowercase name.
 const FACADE: &[u8] = b"illuminate\\support\\facades\\http";
 
+/// The guzzlehttp/guzzle releases whose requests, redirects and messages P2R-913 measures:
+/// 8.6.0 against a stub, and 8.5.2 by a diff of its sources, which differ only for hosts
+/// and URIs that Guzzle refuses (P2R-60).
+const RELEASES: [&str; 2] = ["8.5.2", "8.6.0"];
+
+/// The problem of a site whose `vendor/composer/installed.php` gives another Guzzle release
+/// than those of `RELEASES`, or none (P2R-913).
+pub fn release_problem(installed: Option<&str>) -> Option<String> {
+    let version = installed.and_then(|text| {
+        let at = text.find("'guzzlehttp/guzzle' => array(")?;
+        let rest = &text[at..];
+        let key = "'pretty_version' => '";
+        let start = rest.find(key)? + key.len();
+        let end = rest[start..].find('\'')?;
+        Some(rest[start..start + end].to_owned())
+    });
+    match version {
+        Some(version) if RELEASES.contains(&version.as_str()) => None,
+        found => Some(format!(
+            "Http converts only with guzzlehttp/guzzle 8.5.2 or 8.6.0, whose requests P2R-913 measures, and the site has {} (P2R-913)",
+            found.unwrap_or_else(|| "none".to_owned())
+        )),
+    }
+}
+
 /// The name of a method link, lowercase.
 fn link_name(selector: &ClassLikeMemberSelector<'_>) -> Option<String> {
     match selector {
@@ -277,5 +302,26 @@ impl Converter<'_> {
             Expression::Call(Call::Method(call)) => self.http_post_call(call),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_problem;
+
+    #[test]
+    fn only_the_measured_releases_pass() {
+        let installed = |version: &str| {
+            format!(
+                "<?php return array(\n    'versions' => array(\n        'guzzlehttp/guzzle' => array(\n            'pretty_version' => '{version}',\n            'version' => '{version}.0',\n        ),\n    ),\n);\n"
+            )
+        };
+        assert_eq!(release_problem(Some(&installed("8.5.2"))), None);
+        assert_eq!(release_problem(Some(&installed("8.6.0"))), None);
+        assert!(
+            release_problem(Some(&installed("7.10.0")))
+                .is_some_and(|problem| problem.contains("the site has 7.10.0"))
+        );
+        assert!(release_problem(None).is_some_and(|problem| problem.contains("the site has none")));
     }
 }

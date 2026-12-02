@@ -7835,6 +7835,32 @@ random token.
   for a string that PHP's `trim()` leaves empty after `TrimStrings`
   (spaces, tabs, `\r`, `\n`, `\0`, `\v`); true for any other string, a
   number, a bool and an array.
+- **P2R-905** In a method of P2R-903, `$request->validate([..])` as a
+  statement, of one literal array of `'<key>' => [<rules>]` (or of
+  `'<rule>|<rule>'`), each key of lower-case letters, digits, `_` and `-`
+  and each rule `required`, `nullable`, `string`, `min:<n>`, `max:<n>` or
+  `in:<a>,..` (values without `"`), MUST run Laravel 13's validator as
+  P2R-715 does, with `in` as `in_array((string) $value, ..)` and its
+  message `The selected <key> is invalid.` (`_` written as a space). A key
+  that fails ends the method with Laravel's `ValidationException`, which
+  the server MUST answer as its handler does: a 302 to
+  `url()->previous()` (the `Referer`, a URL as it is and a path below the
+  root, else the session's `_previous.url`, else the root), with the
+  request's input but `password`, `password_confirmation` and
+  `current_password` flashed as `_old_input`, and an
+  `Illuminate\Support\ViewErrorBag` whose `default` `MessageBag` holds each
+  failed key's messages flashed as `errors`, both in PHP's `serialize`
+  form that Laravel writes into the `sessions` table. A later view's
+  `@error('<key>')` and `$message` read the bag's first message of the
+  key, and `old('<key>')` the old input (P2R-763). Any other form stops
+  with `validate() in a site converts only of one literal array of
+  '<key>' => [<rules>], each key of lower-case letters, digits, _ and -,
+  and each rule required, nullable, string, min:<n>, max:<n> or in:<a>,..
+  (P2R-905)`. Measured on the note form on PHP 8.3 to 8.6: four failing
+  keys show their messages and old input once; blank required keys show
+  only `required`'s message; a `Referer` wins over the previous URL; a
+  valid note redirects with its flash data. The session's payload after
+  a failure, read from the `sessions` table, holds the bag in this form.
 
 ## Spec checklist
 

@@ -60,6 +60,13 @@ trust its proxies (`trustProxies(at: '*')`), which makes the server read the
 convert as ordinary classes whose `handle()` takes the rest of the pipeline as `$next`
 (P2R-730 to P2R-734).
 
+A site with a Filament admin panel keeps the panel in PHP (ADR 0018 decision 2, P2R-919):
+when the panel's provider names its path as `->path('<prefix>')`, php2rust leaves out the
+files under `app/Filament/` and `app/Providers/Filament/` and the user model that implements
+`FilamentUser`, and converts the rest. Deploy both apps on one database and one `storage/`,
+and send `/<prefix>`, the paths under it and Livewire's paths under `/livewire/` to the PHP
+app, every other path to the converted server.
+
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
 behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all
 four. php2rust analyses the input once per version and writes Rust only when every version
@@ -803,6 +810,9 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   name `0` is left out, where 7.4.24 and the Rust write it; a domain above ASCII that ICU's
   `idn_to_ascii` refuses for a reason other than its length gives the `idna` crate's
   verdict; only the `log` mailer sends.
+- A site's admin panel path and Livewire's paths (P2R-919): the converted server answers
+  them as its own routes do, where PHP serves the panel; the split deployment sends them to
+  PHP, so a visitor never sees the difference.
 - Comments and docblocks are not copied (version 1).
 
 ## Development

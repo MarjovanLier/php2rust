@@ -749,6 +749,9 @@ requirement IDs.
     out, where 7.4.24 and the Rust write it; a domain above ASCII that
     ICU's `idn_to_ascii` refuses for a reason other than its length gives
     the `idna` crate's verdict; only the `log` mailer sends.
+  - A site's admin panel path and Livewire's paths (P2R-919): the
+    converted server answers them as its own routes do, where PHP serves
+    the panel; the split deployment sends them to PHP.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -6792,12 +6795,12 @@ on each version apart from those P2R-712 already lists.
   ?>` (the CSS without its surrounding whitespace, as `include` trims it)
   and no other `<?`, or the conversion stops with the message above.
 
-- **P2R-728** In a site app, each `.php` file under `app/Filament/` or
-  `app/Providers/Filament/` MUST stop the conversion with `<path>:1:1: an
-  admin panel built on Filament does not convert, because its behaviour
-  lives in vendor/filament and vendor/livewire, which php2rust does not
-  convert (P2R-728)`, printed with the lines of P2R-700, and the file is
-  not converted (ADR 0018).
+- **P2R-728** In a site app outside P2R-919, each `.php` file under
+  `app/Filament/` or `app/Providers/Filament/` MUST stop the conversion
+  with `<path>:1:1: an admin panel built on Filament does not convert,
+  because its behaviour lives in vendor/filament and vendor/livewire,
+  which php2rust does not convert (P2R-728)`, printed with the lines of
+  P2R-700, and the file is not converted (ADR 0018).
 
 Not converted: a request when `storage/framework/maintenance.php` exists,
 which the converted server answers with exit code 1 and one line, where
@@ -8179,6 +8182,21 @@ random token.
   above ASCII and the refused addresses above; crate tests fuzz the
   header and body writing against Symfony's classes and the address
   check against `Address`, on the demo's vendor.
+- **P2R-919** In a site app whose files under `app/Providers/Filament/`
+  each name the panel's path as `->path('<prefix>')` with a string
+  literal, the `.php` files under `app/Filament/` and
+  `app/Providers/Filament/`, and each file under `app/` that declares a
+  class implementing `Filament\Models\Contracts\FilamentUser`, MUST be
+  read and not converted, and the conversion goes on without them (ADR
+  0018 decision 2). The deployment sends `/<prefix>`, the paths under it
+  and Livewire's paths under `/livewire/` to the PHP app, which shares
+  the database and `storage/` with the converted server; the converted
+  server answers those paths as its own routes do, a known difference
+  (P2R-60) that the deployment does not show. A provider file without
+  such a path stops with `<path>:1:1: the admin panel's provider names
+  its path only as ->path('<prefix>') of a string literal (P2R-919)`. A
+  converted file that names a class of the files left out stops as it
+  does for any class the input lacks.
 
 ## Spec checklist
 

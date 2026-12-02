@@ -61,7 +61,7 @@ fn plain_key(key: &str) -> bool {
 
 impl Converter<'_> {
     /// The type of `object` when it is an app's request or form request (P2R-713, P2R-715).
-    fn request_type(&self, object: &Expression<'_>) -> Option<RustType> {
+    pub(super) fn request_type(&self, object: &Expression<'_>) -> Option<RustType> {
         let union = self.expression_type(object)?;
         match types::rust_type(union, &self.type_names) {
             Ok(ty @ (RustType::Request | RustType::FormRequest(_))) => Some(ty),
@@ -258,6 +258,8 @@ impl Converter<'_> {
             Some(b"has") => self.read(call, node, "has"),
             // P2R-904.
             Some(b"filled") => self.read(call, node, "filled"),
+            // P2R-905.
+            Some(b"validate") if self.site => self.site_validate(call, node),
             Some(b"boolean") => self.read(call, node, "boolean"),
             // An `integer` rule refuses each value whose `(int)` differs by version (P2R-708).
             Some(b"integer") => {
@@ -287,6 +289,104 @@ impl Converter<'_> {
                 None
             }
         })
+    }
+
+    /// `$request->validate(['<key>' => [<rules>], ..])` in a site: Laravel's validator, whose
+    /// failure ends the method with its `ValidationException`, which the server answers
+    /// with a redirect back (P2R-905).
+    fn site_validate(
+        &mut self,
+        call: &MethodCall<'_>,
+        node: &Expression<'_>,
+    ) -> Option<(RExpr, Option<RustType>)> {
+        const FORM: &str = "validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, min:<n>, max:<n> or in:<a>,.. (P2R-905)";
+        let literal = |expression: &Expression<'_>| match unparenthesized(expression) {
+            Expression::Literal(Literal::String(text)) => text
+                .value
+                .and_then(|value| String::from_utf8(value.to_vec()).ok()),
+            _ => None,
+        };
+        let rule = |text: &str| -> Option<String> {
+            let path = "crate::php2rust::http::Rule";
+            Some(match text.split_once(':') {
+                None => match text {
+                    "required" => format!("{path}::Required"),
+                    "nullable" => format!("{path}::Nullable"),
+                    "string" => format!("{path}::String"),
+                    _ => return None,
+                },
+                Some(("min", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
+                    format!("{path}::Min({})", n.parse::<u64>().ok()?)
+                }
+                Some(("max", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {
+                    format!("{path}::Max({})", n.parse::<u64>().ok()?)
+                }
+                // `str_getcsv` reads the values; one without a quote reads as written.
+                Some(("in", values)) if !values.contains('"') => {
+                    let values: Vec<String> = values.split(',').map(printer::quote).collect();
+                    format!("{path}::In(&[{}])", values.join(", "))
+                }
+                _ => return None,
+            })
+        };
+        let entries: Option<Vec<String>> = (|| {
+            let [Argument::Positional(argument)] = call.argument_list.arguments.as_slice() else {
+                return None;
+            };
+            let Expression::Array(array) = unparenthesized(argument.value) else {
+                return None;
+            };
+            array
+                .elements
+                .iter()
+                .map(|element| {
+                    let ArrayElement::KeyValue(pair) = element else {
+                        return None;
+                    };
+                    let key = literal(pair.key).filter(|key| {
+                        !key.is_empty()
+                            && key.bytes().all(|b| {
+                                b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'_'
+                                    || b == b'-'
+                            })
+                    })?;
+                    let rules: Vec<String> = match unparenthesized(pair.value) {
+                        Expression::Array(rules) => rules
+                            .elements
+                            .iter()
+                            .map(|element| match element {
+                                ArrayElement::Value(value) => literal(value.value),
+                                _ => None,
+                            })
+                            .collect::<Option<_>>()?,
+                        other => literal(other)?.split('|').map(str::to_owned).collect(),
+                    };
+                    let rules: Vec<String> =
+                        rules.iter().map(|text| rule(text)).collect::<Option<_>>()?;
+                    Some(format!(
+                        "({}, &[{}])",
+                        printer::quote(&key),
+                        rules.join(", ")
+                    ))
+                })
+                .collect()
+        })();
+        let Some(entries) = entries else {
+            self.refuse_expression(node, FORM);
+            return None;
+        };
+        let (request, _) = self.expression(call.object)?;
+        let request = printer::expr(&request, false);
+        self.uses_exceptions = true;
+        self.laravel_exceptions = true;
+        let checked = RExpr::Raw(format!(
+            "crate::php2rust::web::validate_back({request}, &[{}]).map_err(|(class, message)| crate::PhpException::new(class, &message, 0))",
+            entries.join(", ")
+        ));
+        let checked = self.raised(node, checked, true)?;
+        Some((checked, None))
     }
 
     /// `<request>.<read>(<key>)` for a call with one string argument; `string` answers 500

@@ -230,9 +230,15 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Found<'_, '_>> for Throwing {
         found.throws |= found.protected == 0;
     }
 
-    /// `sole()`, `firstOrFail()` and `findOrFail()` on a model's store throw (P2R-421).
+    /// `sole()`, `firstOrFail()` and `findOrFail()` on a model's store throw (P2R-421), and
+    /// so does a site request's `validate()` (P2R-905).
     fn walk_in_call(&self, call: &'ast Call<'arena>, found: &mut Found<'_, '_>) {
-        found.throws |= found.protected == 0 && found.converter.store_throws(call);
+        let validates = found.converter.site
+            && matches!(call, Call::Method(method)
+                if matches!(&method.method, ClassLikeMemberSelector::Identifier(name)
+                    if name.value.eq_ignore_ascii_case(b"validate"))
+                    && found.converter.request_type(method.object).is_some());
+        found.throws |= found.protected == 0 && (validates || found.converter.store_throws(call));
     }
 
     fn walk_in_function_call(&self, call: &'ast FunctionCall<'arena>, found: &mut Found<'_, '_>) {

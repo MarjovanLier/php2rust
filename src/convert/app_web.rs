@@ -425,15 +425,69 @@ pub fn old(request: &http::Request, key: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
-/// `@error('<key>')` in a view: whether the error bag has a message for the key. The
-/// converted site flashes no error bag yet, so it has none (P2R-763).
-pub fn error_has(_request: &http::Request, _key: &str) -> bool {
-    false
+/// `@error('<key>')` in a view: whether the session's error bag has a message for the key
+/// (P2R-763, P2R-905).
+pub fn error_has(request: &http::Request, key: &str) -> bool {
+    request
+        .errors
+        .iter()
+        .any(|(other, messages)| other == key && !messages.is_empty())
 }
 
-/// `$message` of `@error('<key>')`: the key's first message (P2R-763).
-pub fn error_first(_request: &http::Request, _key: &str) -> String {
-    String::new()
+/// `$message` of `@error('<key>')`: the key's first message (P2R-763, P2R-905).
+pub fn error_first(request: &http::Request, key: &str) -> String {
+    request
+        .errors
+        .iter()
+        .find(|(other, _)| other == key)
+        .and_then(|(_, messages)| messages.first().cloned())
+        .unwrap_or_default()
+}
+
+/// The class of Laravel's exception for a failed validation (P2R-905).
+const VALIDATION: &str = "Illuminate\\Validation\\ValidationException";
+
+thread_local! {
+    /// The messages of a failed `validate()`, which the redirect back flashes (P2R-905).
+    static INVALID: std::cell::RefCell<Vec<(String, Vec<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `$request->validate([..])` in a site's controller: `Err` with Laravel's
+/// `ValidationException` and its summary when a key fails, whose messages the redirect back
+/// flashes (P2R-905).
+pub fn validate_back(
+    request: &http::Request,
+    rules: &[(&str, &[http::Rule])],
+) -> Result<(), (&'static str, String)> {
+    let failed = http::failures(request, rules);
+    match http::summary(&failed) {
+        None => Ok(()),
+        Some(message) => {
+            INVALID.with(|invalid| *invalid.borrow_mut() = failed);
+            Err((VALIDATION, message))
+        }
+    }
+}
+
+/// `url()->previous()`, where a failed validation redirects: the `Referer`, a URL as it is
+/// and a path below the root, else the session's previous URL, else the root (P2R-905).
+fn previous_url(request: &http::Request, previous: Option<&str>) -> String {
+    match header(request, "Referer").filter(|referer| !referer.is_empty()) {
+        Some(referer) => {
+            let absolute = ["#", "//", "mailto:", "tel:", "sms:", "http://", "https://"]
+                .iter()
+                .any(|prefix| referer.starts_with(prefix))
+                || referer.contains("://");
+            if absolute {
+                referer
+            } else {
+                url(request, &referer)
+            }
+        }
+        None => previous
+            .map(str::to_owned)
+            .unwrap_or_else(|| url(request, "/")),
+    }
 }
 
 /// `route('<name>')`: the request's root, its scheme and host through the trusted proxies
@@ -1905,6 +1959,28 @@ fn web(
                             body,
                         },
                     },
+                    // A failed validation redirects back with the old input and the errors,
+                    // which `ValidationException`'s handler flashes (P2R-905).
+                    Ok(Err((VALIDATION, _))) => {
+                        let failed = INVALID.with(|invalid| invalid.take());
+                        let old = request
+                            .inputs()
+                            .iter()
+                            .filter(|(key, _)| {
+                                !["current_password", "password", "password_confirmation"]
+                                    .contains(&key.as_str())
+                            })
+                            .map(|(key, value)| (array_key(key), session_value(value)))
+                            .collect();
+                        session.flash("_old_input", Value::Array(old));
+                        session.flash("errors", error_bag(&failed));
+                        let previous = session.previous_url().map(str::to_owned);
+                        let mut answer = redirect_to(previous_url(&request, previous.as_deref()), 302);
+                        answer
+                            .headers
+                            .insert(0, ("Cache-Control", b"no-cache, private".to_vec()));
+                        answer
+                    }
                     // Laravel turns a missing model into its 404 inside the web group, so
                     // the session's cookies follow (P2R-783).
                     Ok(Err((MODEL_NOT_FOUND, message))) => {
@@ -2528,8 +2604,13 @@ enum Value {
     Null,
     Bool(bool),
     Int(i64),
+    /// A float of a JSON body's old input (P2R-905).
+    Float(f64),
     Text(String),
     Array(Vec<(Key, Value)>),
+    /// An object's class and properties, a protected one's name as `\0*\0<name>`, such as
+    /// the error bag a failed validation flashes (P2R-905).
+    Object(String, Vec<(Key, Value)>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2614,6 +2695,10 @@ impl Session {
                         }
                     }
                 }
+                // The default bag of a `ViewErrorBag`, which `@error` reads (P2R-905).
+                Value::Object(class, bags) if key == "errors" && class == VIEW_ERROR_BAG => {
+                    request.errors = error_messages(bags);
+                }
                 _ => {}
             }
         }
@@ -2648,6 +2733,17 @@ impl Session {
                 Some(item) => item.1 = value,
                 None => items.push((key, value)),
             }
+        }
+    }
+
+    /// The session's `_previous.url`, which the last `GET` put (P2R-723, P2R-905).
+    fn previous_url(&self) -> Option<&str> {
+        match self.attributes.iter().find(|(key, _)| key == "_previous") {
+            Some((_, Value::Array(items))) => items.iter().find_map(|(key, value)| match (key, value) {
+                (Key::Text(key), Value::Text(url)) if key == "url" => Some(url.as_str()),
+                _ => None,
+            }),
+            _ => None,
         }
     }
 
@@ -2740,26 +2836,194 @@ impl Session {
     }
 }
 
+/// Laravel's error bags and its bag of messages, as a session stores them (P2R-905).
+const VIEW_ERROR_BAG: &str = "Illuminate\\Support\\ViewErrorBag";
+const MESSAGE_BAG: &str = "Illuminate\\Support\\MessageBag";
+
+/// The name of a protected property in `serialize`.
+fn protected(name: &str) -> Key {
+    Key::Text(format!("\0*\0{name}"))
+}
+
+/// The messages of each key in the `default` bag of a `ViewErrorBag`'s properties.
+fn error_messages(bags: &[(Key, Value)]) -> Vec<(String, Vec<String>)> {
+    let Some((_, Value::Array(bags))) = bags.iter().find(|(key, _)| *key == protected("bags"))
+    else {
+        return Vec::new();
+    };
+    let Some((_, Value::Object(class, bag))) = bags
+        .iter()
+        .find(|(key, _)| *key == Key::Text("default".to_owned()))
+    else {
+        return Vec::new();
+    };
+    if class != MESSAGE_BAG {
+        return Vec::new();
+    }
+    let Some((_, Value::Array(messages))) =
+        bag.iter().find(|(key, _)| *key == protected("messages"))
+    else {
+        return Vec::new();
+    };
+    messages
+        .iter()
+        .filter_map(|(key, list)| {
+            let key = match key {
+                Key::Text(text) => text.clone(),
+                Key::Int(number) => number.to_string(),
+            };
+            let Value::Array(list) = list else {
+                return None;
+            };
+            let texts = list
+                .iter()
+                .filter_map(|(_, value)| match value {
+                    Value::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            Some((key, texts))
+        })
+        .collect()
+}
+
+/// The `ViewErrorBag` that `withErrors` flashes: the failed keys' messages in the
+/// `default` bag, with the bag's format `:message` (P2R-905).
+fn error_bag(failed: &[(String, Vec<String>)]) -> Value {
+    let messages = failed
+        .iter()
+        .map(|(key, list)| {
+            let list = list
+                .iter()
+                .enumerate()
+                .map(|(at, text)| {
+                    (
+                        Key::Int(i64::try_from(at).unwrap_or(i64::MAX)),
+                        Value::Text(text.clone()),
+                    )
+                })
+                .collect();
+            (Key::Text(key.clone()), Value::Array(list))
+        })
+        .collect();
+    let bag = Value::Object(
+        MESSAGE_BAG.to_owned(),
+        vec![
+            (protected("messages"), Value::Array(messages)),
+            (protected("format"), Value::Text(":message".to_owned())),
+        ],
+    );
+    Value::Object(
+        VIEW_ERROR_BAG.to_owned(),
+        vec![(
+            protected("bags"),
+            Value::Array(vec![(Key::Text("default".to_owned()), bag)]),
+        )],
+    )
+}
+
+/// A request's input as the session keeps old input: PHP's array keys, a decimal one as an
+/// int (P2R-905).
+fn session_value(input: &http::Input) -> Value {
+    match input {
+        http::Input::Null => Value::Null,
+        http::Input::Bool(flag) => Value::Bool(*flag),
+        http::Input::Int(number) => Value::Int(*number),
+        http::Input::Float(number) => Value::Float(*number),
+        http::Input::Text(text) => Value::Text(text.clone()),
+        http::Input::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|(key, value)| (array_key(key), session_value(value)))
+                .collect(),
+        ),
+    }
+}
+
+/// PHP's key of an array: a decimal int without a leading zero or sign `+` is an int.
+fn array_key(key: &str) -> Key {
+    let digits = key.strip_prefix('-').unwrap_or(key);
+    let canonical = !digits.is_empty()
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && (digits == "0" || !digits.starts_with('0'))
+        && key != "-0";
+    match key.parse::<i64>() {
+        Ok(number) if canonical => Key::Int(number),
+        _ => Key::Text(key.to_owned()),
+    }
+}
+
 /// PHP's `serialize` of a value of a session.
 fn serialize(value: &Value) -> String {
     match value {
         Value::Null => "N;".to_owned(),
         Value::Bool(flag) => format!("b:{};", u8::from(*flag)),
         Value::Int(number) => format!("i:{number};"),
+        Value::Float(number) => format!("d:{};", serialized_float(*number)),
         Value::Text(text) => format!("s:{}:\"{text}\";", text.len()),
-        Value::Array(items) => {
-            let inner: String = items
-                .iter()
-                .map(|(key, value)| {
-                    let key = match key {
-                        Key::Int(number) => format!("i:{number};"),
-                        Key::Text(text) => format!("s:{}:\"{text}\";", text.len()),
-                    };
-                    format!("{key}{}", serialize(value))
-                })
-                .collect();
-            format!("a:{}:{{{inner}}}", items.len())
-        }
+        Value::Array(items) => format!("a:{}:{{{}}}", items.len(), serialized_items(items)),
+        Value::Object(class, items) => format!(
+            "O:{}:\"{class}\":{}:{{{}}}",
+            class.len(),
+            items.len(),
+            serialized_items(items)
+        ),
+    }
+}
+
+/// The keys and values of an array or an object, as `serialize` writes them inside `{}`.
+fn serialized_items(items: &[(Key, Value)]) -> String {
+    items
+        .iter()
+        .map(|(key, value)| {
+            let key = match key {
+                Key::Int(number) => format!("i:{number};"),
+                Key::Text(text) => format!("s:{}:\"{text}\";", text.len()),
+            };
+            format!("{key}{}", serialize(value))
+        })
+        .collect()
+}
+
+/// A float as `serialize` writes it under `serialize_precision` -1: the shortest digits
+/// that read back the same, in the form `1.0E+20` when the point would stand more than 17
+/// digits in or more than 3 zeros out, and without `.0` otherwise.
+fn serialized_float(number: f64) -> String {
+    if number.is_nan() {
+        return "NAN".to_owned();
+    }
+    if number.is_infinite() {
+        return if number > 0.0 { "INF" } else { "-INF" }.to_owned();
+    }
+    if number == 0.0 {
+        return if number.is_sign_negative() { "-0" } else { "0" }.to_owned();
+    }
+    let sign = if number < 0.0 { "-" } else { "" };
+    let scientific = format!("{:e}", number.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let point = exponent.parse::<i64>().unwrap_or(0) + 1;
+    let length = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+    if point < -3 || point > 17 {
+        let (first, rest) = digits.split_at(1);
+        let rest = if rest.is_empty() { "0" } else { rest };
+        let exponent = point - 1;
+        let shown = if exponent < 0 {
+            format!("-{}", -exponent)
+        } else {
+            format!("+{exponent}")
+        };
+        format!("{sign}{first}.{rest}E{shown}")
+    } else if point <= 0 {
+        format!("{sign}0.{}{digits}", "0".repeat(usize::try_from(-point).unwrap_or(0)))
+    } else if point >= length {
+        format!(
+            "{sign}{digits}{}",
+            "0".repeat(usize::try_from(point - length).unwrap_or(0))
+        )
+    } else {
+        let (whole, fraction) = digits.split_at(usize::try_from(point).unwrap_or(0));
+        format!("{sign}{whole}.{fraction}")
     }
 }
 
@@ -2832,6 +3096,48 @@ fn unserialized(bytes: &[u8], at: &mut usize) -> Option<Value> {
             }
             *at += 1;
             Some(Value::Array(items))
+        }
+        b'd' if rest.starts_with(b"d:") => {
+            let (end, digits) = until(b';', *at + 2)?;
+            *at = end + 1;
+            let text = std::str::from_utf8(digits).ok()?;
+            match text {
+                "NAN" => Some(Value::Float(f64::NAN)),
+                "INF" => Some(Value::Float(f64::INFINITY)),
+                "-INF" => Some(Value::Float(f64::NEG_INFINITY)),
+                _ => text.parse::<f64>().ok().map(Value::Float),
+            }
+        }
+        // `O:<length>:"<class>":<count>:{..}`, an object's class and properties.
+        b'O' if rest.starts_with(b"O:") => {
+            let (end, digits) = until(b':', *at + 2)?;
+            let length = usize::try_from(number(digits)?).ok()?;
+            let start = end + 2;
+            let class = String::from_utf8(bytes.get(start..start + length)?.to_vec()).ok()?;
+            if bytes.get(end + 1) != Some(&b'"') || bytes.get(start + length) != Some(&b'"') {
+                return None;
+            }
+            let (end, digits) = until(b':', start + length + 2)?;
+            let count = usize::try_from(number(digits)?).ok()?;
+            if bytes.get(start + length + 1) != Some(&b':') || bytes.get(end + 1) != Some(&b'{') {
+                return None;
+            }
+            *at = end + 2;
+            let mut items = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                let key = match unserialized(bytes, at)? {
+                    Value::Int(number) => Key::Int(number),
+                    Value::Text(text) => Key::Text(text),
+                    _ => return None,
+                };
+                let value = unserialized(bytes, at)?;
+                items.push((key, value));
+            }
+            if bytes.get(*at) != Some(&b'}') {
+                return None;
+            }
+            *at += 1;
+            Some(Value::Object(class, items))
         }
         _ => None,
     }

@@ -3966,6 +3966,11 @@ fn a_redirect_outside_its_form_stops() {
             "return redirect('/note');\n        }",
             "NoteController.php:15:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
         ),
+        (
+            "'mood' => ['required', 'in:glad,calm,busy'],",
+            "'mood' => ['required', 'email'],",
+            "NoteController.php:22:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, min:<n>, max:<n> or in:<a>,.. (P2R-905)",
+        ),
     ] {
         let _ = fs::remove_dir_all(&dir);
         demo_copy(&dir);

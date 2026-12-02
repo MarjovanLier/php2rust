@@ -617,6 +617,9 @@ pub struct Request {
     pub session: Vec<(String, String)>,
     /// The flashed old input's strings, which a view's `old()` reads (P2R-763).
     pub old: Vec<(String, String)>,
+    /// The flashed error bag's messages of each key, which a view's `@error` reads
+    /// (P2R-905).
+    pub errors: Vec<(String, Vec<String>)>,
 }
 
 impl Request {
@@ -665,6 +668,7 @@ impl Request {
             token: String::new(),
             session: Vec::new(),
             old: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
@@ -687,6 +691,12 @@ impl Request {
     /// of a file part, which the other reads do not see.
     pub fn has(&self, key: &str) -> bool {
         self.value(key).is_some() || self.files.iter().any(|file| file == key)
+    }
+
+    /// `$request->input()`: every key and value after the middleware, which a failed
+    /// validation flashes as old input (P2R-905).
+    pub fn inputs(&self) -> &[(String, Input)] {
+        &self.input
     }
 
     /// `$request->filled('<key>')`: Laravel's `isEmptyString` is false, so the value is a
@@ -754,13 +764,47 @@ pub enum Rule {
     Integer,
     Min(u64),
     Max(u64),
+    /// `in:<a>,<b>,..`, of a site's form (P2R-905).
+    In(&'static [&'static str]),
 }
 
 /// Validates `request` by `rules`, each key's rules in their order, as Laravel 13's
 /// validator does; `Err` is the 422 with every message (P2R-715).
 pub fn validate(request: &Request, rules: &[(&str, &[Rule])]) -> Result<(), Response> {
-    let mut errors: Vec<(String, Json)> = Vec::new();
-    let mut all: Vec<String> = Vec::new();
+    let failed = failures(request, rules);
+    let errors: Vec<(String, Json)> = failed
+        .iter()
+        .map(|(key, messages)| {
+            let list = messages.iter().cloned().map(Json::Text).collect();
+            (key.clone(), Json::List(list))
+        })
+        .collect();
+    let Some(message) = summary(&failed) else {
+        return Ok(());
+    };
+    let body = Json::Object(vec![
+        ("message".to_owned(), Json::Text(message)),
+        ("errors".to_owned(), Json::Object(errors)),
+    ]);
+    Err(json_response(422, &body))
+}
+
+/// `ValidationException::summarize`: the first message, then how many more there are;
+/// `None` when no key failed.
+pub fn summary(failed: &[(String, Vec<String>)]) -> Option<String> {
+    let all: Vec<&String> = failed.iter().flat_map(|(_, messages)| messages).collect();
+    let (first, rest) = all.split_first()?;
+    Some(match rest.len() {
+        0 => (*first).clone(),
+        1 => format!("{first} (and 1 more error)"),
+        more => format!("{first} (and {more} more errors)"),
+    })
+}
+
+/// The messages of each key that fails its rules, in the rules' order, as Laravel 13's
+/// validator writes them in English (P2R-715, P2R-905).
+pub fn failures(request: &Request, rules: &[(&str, &[Rule])]) -> Vec<(String, Vec<String>)> {
+    let mut errors: Vec<(String, Vec<String>)> = Vec::new();
     for (key, key_rules) in rules {
         let value = request.value(key);
         let numeric = key_rules.contains(&Rule::Integer);
@@ -800,6 +844,20 @@ pub fn validate(request: &Request, rules: &[(&str, &[Rule])]) -> Result<(), Resp
                     size() <= *most as f64,
                     format!("The {shown} field must not be greater than {most}{unit}."),
                 ),
+                // `in_array((string) $value, $values)`, which no array passes.
+                Rule::In(allowed) => (
+                    match value {
+                        Some(Input::Text(text)) => allowed.contains(&text.as_str()),
+                        Some(Input::Int(number)) => allowed.contains(&number.to_string().as_str()),
+                        Some(Input::Bool(true)) => allowed.contains(&"1"),
+                        Some(Input::Bool(false) | Input::Null) => allowed.contains(&""),
+                        Some(Input::Float(number)) => {
+                            allowed.contains(&float_string(*number).as_str())
+                        }
+                        Some(Input::Array(_)) | None => false,
+                    },
+                    format!("The selected {shown} is invalid."),
+                ),
                 Rule::Nullable => continue,
             };
             if !passes {
@@ -811,24 +869,10 @@ pub fn validate(request: &Request, rules: &[(&str, &[Rule])]) -> Result<(), Resp
             }
         }
         if !messages.is_empty() {
-            all.extend(messages.iter().cloned());
-            let list = messages.into_iter().map(Json::Text).collect();
-            errors.push(((*key).to_owned(), Json::List(list)));
+            errors.push(((*key).to_owned(), messages));
         }
     }
-    let Some((first, rest)) = all.split_first() else {
-        return Ok(());
-    };
-    let message = match rest.len() {
-        0 => first.clone(),
-        1 => format!("{first} (and 1 more error)"),
-        more => format!("{first} (and {more} more errors)"),
-    };
-    let body = Json::Object(vec![
-        ("message".to_owned(), Json::Text(message)),
-        ("errors".to_owned(), Json::Object(errors)),
-    ]);
-    Err(json_response(422, &body))
+    errors
 }
 
 /// PHP's `trim` without a mask.

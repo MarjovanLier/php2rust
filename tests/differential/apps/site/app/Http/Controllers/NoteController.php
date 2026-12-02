@@ -19,6 +19,13 @@ final class NoteController extends Controller
             return redirect()->route('note')->with('status', 'Thanks, your note is with us.');
         }
 
+        $request->validate([
+            'name' => ['required', 'string', 'min:2', 'max:40'],
+            'note-text' => ['required', 'string', 'min:5', 'max:500'],
+            'mood' => ['required', 'in:glad,calm,busy'],
+            'phone' => ['nullable', 'string', 'max:20'],
+        ]);
+
         return redirect()->route('note')->with('status', 'Thanks, your note is with us.');
     }
 }

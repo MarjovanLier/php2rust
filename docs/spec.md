@@ -736,6 +736,15 @@ requirement IDs.
   - An exception that Laravel reports in a site (a 500 of P2R-788):
     Laravel writes its record with the stack trace into the log of
     P2R-910, the converted site writes none.
+  - The HTTP client of P2R-913: the text after `cURL error <n>:` follows
+    curl 8 and differs from PHP's under another libcurl; a failure
+    outside the four numbers gives `cURL error 56` with the client's own
+    text; https checks the server against the Mozilla roots of
+    `webpki-roots`, where curl reads the system's store; no proxy from
+    the environment is used; the connect time also bounds the host
+    lookup; a relative `Location` with `.` or `..` segments, one that
+    Guzzle refuses and one of another scheme join the request's URL as
+    text. The site's one thread waits for each exchange.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -2417,8 +2426,8 @@ Section 40 adds exception classes that the input declares.
   `break` or `continue` that leaves the body, and one that leaves a handler
   when a path reaches the end of the body, which Rust rejects inside a
   labelled block; a class in a `catch` that is
-  neither in P2R-210, an exception class of the input (P2R-392) nor one
-  of Laravel's classes of P2R-420
+  neither in P2R-210, an exception class of the input (P2R-392), one
+  of Laravel's classes of P2R-420 nor one of its HTTP client's of P2R-913
   (`Error`, `TypeError` and the input's other classes included); a clause after a catch-all, which PHP never runs; clauses of
   one `try` with different variable names; a clause that tests a class
   when no clause has a variable; a catch variable whose name the function
@@ -8018,6 +8027,84 @@ random token.
   string. With arguments it stops by P2R-713. Measured on the note form's
   log on PHP 8.3 and 8.6 on 2 Dec 2026: `127.0.0.1` without
   `X-Forwarded-For`, and `203.0.113.9` for `203.0.113.9, 10.0.0.1`.
+- **P2R-913** In a site, `Http::asForm()`, where `Http` resolves to
+  `Illuminate\Support\Facades\Http`, then `->connectTimeout(<n>)` and
+  `->timeout(<n>)` at most once each in either order with `<n>` an int
+  literal of 1 or more, then `->post(<url>, [<'key'> => <value>, ..])`
+  with `<url>` a string, each key a string literal that PHP does not read
+  as an int and that appears once, and each `<value>` a string, a
+  nullable string or `null`, MUST send the request that Laravel 13's
+  client sends through Guzzle 7: `POST` to `<url>` with `User-Agent:
+  GuzzleHttp/8`, `Content-Type: application/x-www-form-urlencoded`,
+  `Content-Length` and no other header of its own, and the body
+  `http_build_query()` writes, each pair in order as `urlencode()` writes
+  key and value, joined by `&`, with a null value left out. It waits at
+  most the connect time (10 s without `connectTimeout`) to connect and
+  the whole time (30 s without `timeout`) for each exchange. It follows
+  an answer of a `3xx` status with a `Location` as Guzzle's redirect
+  middleware does with Laravel's settings: at most 5 times; after a 303,
+  or a status of 302 or lower, with a `GET` that keeps the `Content-Type`
+  and has no body, else with the same method and body; to the location
+  resolved against the request's URL. The call throws
+  `Illuminate\Http\Client\ConnectionException`, under
+  `Illuminate\Http\Client\HttpClientException` under `Exception` in the
+  class tree of P2R-210, with code `0`: `Will not follow more than 5
+  redirects` for a sixth, `URI must include a scheme and host. Use an
+  absolute URI, a network-path reference starting with //, or configure a
+  base_uri.` for a URL without both, and otherwise libcurl's message
+  `cURL error <n>: <text> (see
+  https://curl.se/libcurl/c/libcurl-errors.html) for <url>`, `<n>` 6 for
+  a host that does not resolve, 7 for a refused connection, 28 when a
+  time runs out and 52 for an empty answer. The two classes are in the
+  class tree only when the call converts or a `catch` names one of them,
+  and `throw new` of either stops, as P2R-420's classes do. Any other
+  form of `Http` stops with `Http converts only as $<v> =
+  Http::asForm()->connectTimeout(<n>)->timeout(<n>)->post(<url>,
+  ['<key>' => <value>, ..]) of a string URL and string or null values
+  (P2R-913)`. Measured with a stub service on PHP 8.3 and 8.6 on 2 Dec
+  2026: the body of `x y+z&w=v~é`, an empty string, null and
+  `line\nbreak*-._!'()`, the 302 and 307 redirects, a redirect loop, an
+  empty answer, a timeout, a refused port, an unknown host and a URL
+  without a scheme.
+- **P2R-914** The answer of P2R-913 MUST give `->status()` as the int
+  status, `->serverError()` as true for a status from 500 to 599, and
+  `->json('<key>') === true`, with `<key>` a string literal of letters,
+  digits, `_` and `-` that PHP does not read as an int, as true only when
+  the body is JSON that `json_decode()` reads, its top is an object, and
+  the last member named `<key>` is `true`. Any other read of the answer
+  stops with `an HTTP answer converts only through status(),
+  serverError() and json('<key>') === true (P2R-914)`. Measured on PHP
+  8.3 and 8.6 on 2 Dec 2026: `{"success":true}` gives true, while
+  `{"success":1}`, `{"success":"true"}`, `true`, `[{"success":true}]`,
+  a body after a byte order mark and a body that is not JSON give false;
+  the status of a 503 is a server error and of a 404 not. A crate test
+  compares 4,000 seeded bodies, broken ones included, and nesting at
+  `json_decode()`'s depth limit (511 levels pass, 512 fail) with
+  Laravel's `Response` on the demo's vendor.
+- **P2R-915** In a site, `(string) config('<key>')` in the code under
+  `app/`, with `<key>` one single-quoted literal without a backslash,
+  MUST give the value that the server evaluates at start for that key,
+  as P2R-753 does for a view: as PHP's `(string)` writes it, null as an
+  empty string. The tool collects these keys with the views' keys, so a
+  key outside the forms the server evaluates stops as a view's does.
+  Measured on the note form's check service on PHP 8.3 and 8.6 on 2 Dec
+  2026: its URL from the environment reaches the request on both sides.
+- **P2R-916** In a site, `config()->string('<key>')` and
+  `config()->string('<key>', default: <string>)` (the default also as
+  the second positional argument), with `<key>` as P2R-915 takes it, MUST
+  give what Laravel 13's `Repository::string` gives: the key's string;
+  the default when no config file holds the key; otherwise it throws
+  `InvalidArgumentException` with code `0` and the message
+  `Configuration value for key [<key>] must be a string, <type> given.`,
+  `<type>` as `gettype()` names the value (`NULL` also for a missing key
+  without a default and for a key whose value is null, default or not).
+  Any other form stops with `config()->string() converts only as
+  config()->string('<file>.<key>') or config()->string('<file>.<key>',
+  default: <string>) (P2R-916)`. Measured on the demo's config on PHP
+  8.3 and 8.6 on 2 Dec 2026: a string key, a null key with and without a
+  default, a bool key, a missing key with and without a default; the
+  note form reads its check service's secret this way and logs the
+  exception of a bool key in a `catch (Throwable $e)`.
 
 ## Spec checklist
 

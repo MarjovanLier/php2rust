@@ -161,6 +161,15 @@ const ANSWER_JSON: &str = include_str!("helper_code/answer_json.rs");
 /// The path a converted `Http` call names, which also tells the crate to hold the module.
 pub const CLIENT_MODULE: &str = "crate::php2rust::client::";
 
+/// The module `php2rust/mail.rs` of a site crate that sends mail (P2R-918).
+const MAIL: &str = include_str!("helper_code/mail.rs");
+
+/// The header and body writing of the mail module; the file is also the code the tests run.
+const MAIL_HEADER: &str = include_str!("helper_code/mail_header.rs");
+
+/// The path a converted `Mail` call names, which also tells the crate to hold the module.
+pub const MAIL_MODULE: &str = "crate::php2rust::mail::";
+
 /// The crate of a site app: its converted modules (or a `lib.rs` of its own when `app/`
 /// holds no code), the module `php2rust` with `config`, `database`, `http`, `routes`, `views`
 /// and `web`, and the server; `None` when a namespace of the app gives `php2rust`.
@@ -192,19 +201,29 @@ pub fn site_crate(
         .iter()
         .chain([(String::new(), views.to_owned())].iter())
         .any(|(_, text)| text.contains(super::markdown::FUNCTION));
+    // The mail module where a converted file sends mail (P2R-918); it checks addresses
+    // with the `email` rule's parsers.
+    let mail = files.iter().any(|(_, text)| text.contains(MAIL_MODULE));
     // The `email` rule's module only where a converted form names it (P2R-906).
-    let email = files.iter().any(|(_, text)| text.contains(EMAIL_CHECK));
+    let email = mail || files.iter().any(|(_, text)| text.contains(EMAIL_CHECK));
     // The HTTP client's module only where a converted file posts a form (P2R-913).
     let client = files.iter().any(|(_, text)| text.contains(CLIENT_MODULE));
     files.push((
         "php2rust.rs".to_owned(),
         format!(
-            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\n{}pub mod config;\npub mod database;\n{}pub mod http;\n{}pub mod routes;\npub mod views;\npub mod web;\n",
+            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\n{}pub mod config;\npub mod database;\n{}pub mod http;\n{}{}pub mod routes;\npub mod views;\npub mod web;\n",
             if client { "pub mod client;\n" } else { "" },
             if email { "pub mod email;\n" } else { "" },
+            if mail { "pub mod mail;\n" } else { "" },
             if markdown { "pub mod markdown;\n" } else { "" }
         ),
     ));
+    if mail {
+        files.push((
+            "php2rust/mail.rs".to_owned(),
+            format!("{header}\n\n{MAIL}\n{MAIL_HEADER}"),
+        ));
+    }
     if client {
         files.push((
             "php2rust/client.rs".to_owned(),

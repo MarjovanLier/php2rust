@@ -524,6 +524,10 @@ impl Converter<'_> {
         if let Some(converted) = self.view_call(call, node) {
             return converted;
         }
+        // A lowered mailable's send (P2R-918).
+        if let Some(converted) = self.mail_send(call, node) {
+            return converted;
+        }
         let Expression::Identifier(name) = call.function else {
             self.refuse_expression(
                 node,

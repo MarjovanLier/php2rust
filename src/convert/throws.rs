@@ -53,6 +53,23 @@ pub(super) const HTTP_CLIENT: &[(&str, &str)] = &[
     (CONNECTION, HTTP_CLIENT_EXCEPTION),
 ];
 
+/// The exception classes of Symfony's mail that a send throws, each with its parent
+/// (P2R-918).
+pub(super) const MAIL: &[(&str, &str)] = &[
+    (
+        "Symfony\\Component\\Mime\\Exception\\InvalidArgumentException",
+        "InvalidArgumentException",
+    ),
+    (
+        "Symfony\\Component\\Mime\\Exception\\RfcComplianceException",
+        "InvalidArgumentException",
+    ),
+    (
+        "Symfony\\Component\\Mime\\Exception\\LogicException",
+        "LogicException",
+    ),
+];
+
 /// The class of P2R-210 that the resolved, lowercase name `key` names.
 pub(super) fn built_in(key: &[u8]) -> Option<&'static str> {
     CLASSES
@@ -256,6 +273,10 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Found<'_, '_>> for Throwing {
     }
 
     fn walk_in_function_call(&self, call: &'ast FunctionCall<'arena>, found: &mut Found<'_, '_>) {
+        // A lowered mailable's send throws Symfony's exceptions (P2R-918).
+        if found.protected == 0 && found.converter.mail_send_call(call) {
+            found.throws = true;
+        }
         if found.protected == 0
             && let Expression::Identifier(name) = call.function
         {
@@ -945,6 +966,8 @@ impl Converter<'_> {
                             classes.push(class.to_owned());
                             if HTTP_CLIENT.iter().any(|(name, _)| *name == class) {
                                 self.http_exceptions = true;
+                            } else if MAIL.iter().any(|(name, _)| *name == class) {
+                                self.mail_exceptions = true;
                             } else {
                                 self.laravel_exceptions = true;
                             }
@@ -952,7 +975,7 @@ impl Converter<'_> {
                         None => {
                             self.refuse(
                                 hint,
-                                "a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input, Laravel's classes of a missing or doubled row and of its HTTP client (P2R-214, P2R-392, P2R-420, P2R-913)",
+                                "a catch converts only for PHP's built-in exception classes, Exception, Throwable, the exception classes of the input, Laravel's classes of a missing or doubled row and of its HTTP client, and Symfony's mail classes (P2R-214, P2R-392, P2R-420, P2R-913, P2R-918)",
                             );
                             fine = false;
                         }

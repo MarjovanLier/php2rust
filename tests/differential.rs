@@ -1314,6 +1314,9 @@ fn logged(fixture: &Fixture, side: &str) -> Result<(), String> {
     let took = Regex::new(r"after \d+ (milliseconds|ms)").expect("a valid pattern");
     let text = port.replace_all(&text, "127.0.0.1:<port>");
     let text = took.replace_all(&text, "after <n> $1");
+    // The fixture's masks hide what changes by run in a record too, such as a mail's
+    // `Date` and `Message-ID` (P2R-918).
+    let text = fixture.mask(&text);
     let mut records: Vec<String> = Vec::new();
     for line in text.split_inclusive('\n') {
         if stamp.is_match(line) {

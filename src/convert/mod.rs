@@ -59,6 +59,8 @@ pub mod laravel_config;
 mod laravel_data;
 mod lists;
 mod logs;
+pub mod mail_lower;
+pub mod mails;
 mod maps;
 pub mod markdown;
 mod matching;
@@ -1178,6 +1180,9 @@ struct Converter<'c> {
     /// True once the HTTP client's call converts or a `catch` names one of its classes
     /// (P2R-913).
     http_exceptions: bool,
+    /// True once a mail send converts or a `catch` names one of Symfony's mail exception
+    /// classes (P2R-918).
+    mail_exceptions: bool,
     /// The variables of the open `catch` clauses: PHP name with `$`, Rust name, and
     /// whether a handler read it (P2R-214).
     caught: Vec<(Vec<u8>, String, bool)>,
@@ -1264,6 +1269,7 @@ impl<'c> Converter<'c> {
             uses_exceptions: false,
             laravel_exceptions: false,
             http_exceptions: false,
+            mail_exceptions: false,
             caught: Vec::new(),
             scalar_guard: None,
             scalar_returns: Vec::new(),

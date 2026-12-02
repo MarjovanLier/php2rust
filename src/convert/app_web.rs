@@ -1509,6 +1509,31 @@ pub fn start() -> Result<(), String> {
             return Err(refused("filesystems.default", &disk));
         }
     }
+    // Mail goes through the `log` mailer only, from an address and a name of atoms between
+    // spaces and tabs, which Symfony writes as they are (P2R-918).
+    if values.iter().any(|(key, _)| *key == "mail.default") {
+        let default = value("mail.default");
+        let log = Value::Text("log".to_owned());
+        if default != log
+            || value("mail.mailers.log.transport") != log
+            || value("mail.mailers.log.url") != Value::Null
+        {
+            return Err(refused("mail.default", &default));
+        }
+        let address = value("mail.from.address");
+        if !matches!(&address, Value::Text(text) if text.contains('@')) {
+            return Err(refused("mail.from.address", &address));
+        }
+        let name = value("mail.from.name");
+        let atom = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~".contains(c);
+        let phrase = matches!(&name, Value::Text(text)
+            if text.is_empty()
+                || (text.trim_matches([' ', '\t']) == text
+                    && text.split([' ', '\t']).all(|word| word.is_empty() || word.chars().all(atom))));
+        if !phrase {
+            return Err(refused("mail.from.name", &name));
+        }
+    }
     // Sentry reports nothing without a DSN; the converted server reports to none.
     let dsn = value("sentry.dsn");
     if !matches!(&dsn, Value::Null) && dsn != Value::Text(String::new()) {

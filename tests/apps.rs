@@ -3965,13 +3965,23 @@ fn every_seeded_address_is_judged_as_laravel_does() {
     assert!(answers.next().is_none());
     assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
 }
+
+#[test]
+fn the_class_table_is_pcres() {
+    // Written only by a PHP with the build that P2R-906 measured.
+    let Ok(measured) = std::fs::read_to_string("email-plain.txt") else {
+        return;
+    };
+    let table: String = app::php2rust::email::PLAIN.iter().map(|(from, to)| format!("0x{from:X}-0x{to:X}\n")).collect();
+    assert_eq!(table, measured);
+}
 "#;
 
 /// P2R-906: seeded addresses, random pieces and near-valid ones, against Laravel's
 /// `validateEmail` on the demo site's vendor, with warnings thrown as Laravel's handler
-/// throws them. Code points from Unicode 6 and labels below the length limits only,
-/// unless the PHP has the intl extension with ICU 79.1 and PCRE2 10.49, which P2R-906
-/// measured; other builds differ there (P2R-60).
+/// throws them. Code points from Unicode 6 only, and no label above ASCII of more than 40
+/// bytes, unless the PHP has the intl extension with ICU 79.1 and PCRE2 10.49, which
+/// P2R-906 measured; other builds differ there (P2R-60).
 #[test]
 fn email_is_laravels() {
     let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
@@ -4092,6 +4102,13 @@ fn email_is_laravels() {
             }
             _ => format!("{}@{}", part(&mut next, 4), part(&mut next, 6)),
         })
+        // Another build's `idn_to_ascii` may judge a long label above ASCII otherwise.
+        .filter(|value| {
+            measured
+                || value
+                    .split(['.', '@'])
+                    .all(|label| label.len() <= 40 || (label.is_ascii() && !label.contains("xn--")))
+        })
         .collect();
     let hex = |text: &str| {
         text.bytes()
@@ -4132,6 +4149,27 @@ foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
         String::from_utf8_lossy(&run.stderr)
     );
     fs::write(dir.join("out/email-laravel.txt"), &run.stdout).expect("write");
+    if measured {
+        // The ranges above U+007F that EmailLexer's INVALID_CHARS_REGEX matches.
+        let ranges = r#"$start = null;
+for ($cp = 0x80; $cp <= 0x110000; $cp++) {
+    $plain = $cp < 0x110000 && ($cp < 0xD800 || $cp > 0xDFFF)
+        && preg_match('/[^\p{S}\p{C}\p{Cc}]+/iu', mb_chr($cp, 'UTF-8')) === 1;
+    if ($plain && $start === null) {
+        $start = $cp;
+    } elseif (!$plain && $start !== null) {
+        printf("0x%X-0x%X\n", $start, $cp - 1);
+        $start = null;
+    }
+}"#;
+        let run = Command::new(&php)
+            .arg("-r")
+            .arg(ranges)
+            .output()
+            .expect("PHP runs");
+        assert!(run.status.success());
+        fs::write(dir.join("out/email-plain.txt"), &run.stdout).expect("write");
+    }
     fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
     fs::write(dir.join("out/tests/email.rs"), EMAIL_TEST).expect("write");
     cargo_test(&dir);

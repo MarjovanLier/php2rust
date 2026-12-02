@@ -114,9 +114,10 @@ fn plain(c: char) -> bool {
 
 /// The ranges above U+007F of the characters that are neither a symbol nor an other in
 /// PCRE2 10.49 (Unicode 17), as measured from PHP 8.3 to 8.6; a Unicode table of a
-/// Rust crate gives another Unicode version (P2R-906).
+/// Rust crate gives another Unicode version (P2R-906). Public for the test that measures
+/// it again from PHP.
 #[rustfmt::skip]
-const PLAIN: &[(u32, u32)] = &[
+pub const PLAIN: &[(u32, u32)] = &[
     (0xA0, 0xA1), (0xA7, 0xA7), (0xAA, 0xAB), (0xB2, 0xB3), (0xB5, 0xB7),
     (0xB9, 0xD6), (0xD8, 0xF6), (0xF8, 0x2C1), (0x2C6, 0x2D1), (0x2E0, 0x2E4),
     (0x2EC, 0x2EC), (0x2EE, 0x2EE), (0x300, 0x374), (0x376, 0x377), (0x37A, 0x37F),

@@ -9,6 +9,10 @@
     @error('name')
         <p class="error">{{ $message }}</p>
     @enderror
+    <input name="email" value="{{ old('email') }}">
+    @error('email')
+        <p class="error">{{ $message }}</p>
+    @enderror
     <input name="homepage" value="">
     <textarea name="note-text">{{ old('note-text') }}</textarea>
     @error('note-text')

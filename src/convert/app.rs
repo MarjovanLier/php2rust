@@ -120,6 +120,12 @@ const SITE_SERVER: &str = include_str!("app_site_main.rs");
 /// PHP 8's comparison of two strings, which `ksort` uses on a query's keys (P2R-723).
 const COMPARE: &str = include_str!("helper_code/php_compare.rs");
 
+/// The module `php2rust/email.rs` of a site crate whose form has the `email` rule (P2R-906).
+const EMAIL: &str = include_str!("helper_code/email.rs");
+
+/// The check a converted `email` rule names, which also tells the crate to hold the module.
+pub const EMAIL_CHECK: &str = "crate::php2rust::email::valid";
+
 /// The crate of a site app: its converted modules (or a `lib.rs` of its own when `app/`
 /// holds no code), the module `php2rust` with `config`, `database`, `http`, `routes`, `views`
 /// and `web`, and the server; `None` when a namespace of the app gives `php2rust`.
@@ -151,13 +157,19 @@ pub fn site_crate(
         .iter()
         .chain([(String::new(), views.to_owned())].iter())
         .any(|(_, text)| text.contains(super::markdown::FUNCTION));
+    // The `email` rule's module only where a converted form names it (P2R-906).
+    let email = files.iter().any(|(_, text)| text.contains(EMAIL_CHECK));
     files.push((
         "php2rust.rs".to_owned(),
         format!(
-            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\npub mod http;\n{}pub mod routes;\npub mod views;\npub mod web;\n",
+            "{header}\n\n//! The modules php2rust adds to the crate of an app (P2R-705).\n\npub mod config;\npub mod database;\n{}pub mod http;\n{}pub mod routes;\npub mod views;\npub mod web;\n",
+            if email { "pub mod email;\n" } else { "" },
             if markdown { "pub mod markdown;\n" } else { "" }
         ),
     ));
+    if email {
+        files.push(("php2rust/email.rs".to_owned(), EMAIL.to_owned()));
+    }
     if markdown {
         files.push((
             "php2rust/markdown.rs".to_owned(),
@@ -1247,6 +1259,16 @@ pub fn cargo_toml(files: &[(String, String)]) -> String {
     // `Str::markdown()` (P2R-900).
     if names("comrak") {
         dependencies.push("comrak = { version = \"=1.2.0\", default-features = false }".to_owned());
+    }
+    // The `email` rule: ICU's UTS 46 mapping and categories, and Punycode (P2R-906).
+    for (crate_name, line) in [
+        ("icu_normalizer", "icu_normalizer = \"=2.4.0\""),
+        ("icu_properties", "icu_properties = \"=2.4.0\""),
+        ("idna", "idna = \"=1.1.0\""),
+    ] {
+        if names(crate_name) {
+            dependencies.push(line.to_owned());
+        }
     }
     // The cookies of a site app: Laravel's `Encrypter` and the random ids (P2R-723).
     for (crate_name, line) in [

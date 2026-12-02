@@ -3946,6 +3946,198 @@ for ($last = 1; $last <= 40; $last++) {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
+/// The crate test of `email_is_laravels`: each seeded address against Laravel's verdict.
+const EMAIL_TEST: &str = r#"
+#[test]
+fn every_seeded_address_is_judged_as_laravel_does() {
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let values = std::fs::read_to_string("email-values.txt").expect("email-values.txt");
+    let laravel = std::fs::read_to_string("email-laravel.txt").expect("email-laravel.txt");
+    let mut answers = laravel.lines();
+    let mut wrong = Vec::new();
+    for value in values.lines() {
+        let text = unhex(value);
+        let php = answers.next().expect("an answer") == "1";
+        if app::php2rust::email::valid(&text) != php {
+            wrong.push(format!("{text:?}: PHP {php}"));
+        }
+    }
+    assert!(answers.next().is_none());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(10)].join("\n"));
+}
+"#;
+
+/// P2R-906: seeded addresses, random pieces and near-valid ones, against Laravel's
+/// `validateEmail` on the demo site's vendor, with warnings thrown as Laravel's handler
+/// throws them. Code points from Unicode 6 and labels below the length limits only,
+/// unless the PHP has the intl extension with ICU 79.1 and PCRE2 10.49, which P2R-906
+/// measured; other builds differ there (P2R-60).
+#[test]
+fn email_is_laravels() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let build = Command::new(&php)
+        .arg("-r")
+        .arg("echo extension_loaded('intl') ? INTL_ICU_VERSION : 'none', ' ', PCRE_VERSION;")
+        .output()
+        .expect("PHP runs");
+    let measured = String::from_utf8_lossy(&build.stdout).starts_with("79.1 10.49 ");
+    let dir = std::env::temp_dir().join(format!("php2rust-email-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut pieces = vec![
+        "a", "b", "Z", "x4", "q6", "IPv6", "ipv6", "1", "0", "255", "256", ".", "@", "\"", "\\",
+        "(", ")", "[", "]", "-", " ", "\t", ":", "::", ",", ";", "<", ">", "/", "\0", "\u{1}",
+        "\u{7f}", "\u{b}", "\u{c}", "!", "#", "_", "+", "'", "=", "?", "{", "}", "~", "\r", "\n",
+        "xn--", "xn--zca", "\u{e9}", "\u{fc}", "\u{20ac}", "\u{200b}", "\u{a0}", "\u{17f}",
+        "\u{212a}", "\u{bf}", "\u{a1}", "\u{4e2d}", "\u{3000}", "\u{e000}", "\u{301}", "\u{5d0}",
+        "\u{3002}", "\u{ad}",
+    ];
+    let mut repeated = vec!["a", "x."];
+    if measured {
+        pieces.extend([
+            "\u{df}",
+            "\u{3c2}",
+            "\u{1f600}",
+            "\u{378}",
+            "\u{ff21}",
+            "\u{fb01}",
+            "\u{200d}",
+            "\u{200c}",
+            "\u{627}",
+            "\u{2024}",
+            "\u{ff0e}",
+            "\u{2160}",
+            "\u{1e9e}",
+            "\u{130}",
+            "\u{fdfa}",
+            "\u{3300}",
+            "\u{88f}",
+            "\u{10940}",
+        ]);
+        repeated.extend([
+            "\u{fc}",
+            "\u{df}",
+            "\u{4e2d}",
+            "\u{ff21}",
+            "\u{17f}",
+            "a\u{2024}",
+            "\u{301}",
+            "\u{5d0}",
+            "\u{200d}",
+            "\u{fdfa}",
+            "\u{3300}",
+            "xn--a",
+        ]);
+    }
+    let words = [
+        "ab",
+        "x",
+        "Z9",
+        "\u{fc}ber",
+        "q-r",
+        "a_b",
+        "1",
+        "\u{4e2d}\u{6587}",
+        "xn--zca",
+        "\"q d\"",
+        "(c)",
+        "[1.2.3.4]",
+        "[IPv6::1]",
+        "\\@",
+    ];
+    let mut seed: u64 = 0x2b7e_1516_28ae_d2a6;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let part = |next: &mut dyn FnMut(usize) -> usize, most: usize| -> String {
+        (0..1 + next(most))
+            .map(|_| {
+                if next(12) == 0 {
+                    repeated[next(repeated.len())].repeat(5 + next(65))
+                } else {
+                    pieces[next(pieces.len())].to_owned()
+                }
+            })
+            .collect()
+    };
+    let values: Vec<String> = (0..20_000)
+        .map(|_| match next(4) {
+            0 => part(&mut next, 8),
+            1 => {
+                let word = |next: &mut dyn FnMut(usize) -> usize| {
+                    if next(6) == 0 {
+                        pieces[next(pieces.len())].to_owned()
+                    } else {
+                        words[next(words.len())].to_owned()
+                    }
+                };
+                let local: Vec<String> = (0..1 + next(3)).map(|_| word(&mut next)).collect();
+                let domain: Vec<String> = (0..1 + next(4)).map(|_| word(&mut next)).collect();
+                format!("{}@{}", local.join("."), domain.join("."))
+            }
+            _ => format!("{}@{}", part(&mut next, 4), part(&mut next, 6)),
+        })
+        .collect();
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    fs::write(
+        dir.join("out/email-values.txt"),
+        values
+            .iter()
+            .map(|value| hex(value) + "\n")
+            .collect::<String>(),
+    )
+    .expect("write");
+    let script = r#"require $argv[1] . '/vendor/autoload.php';
+set_error_handler(function (int $level, string $message, string $file = '', int $line = 0): bool {
+    if (in_array($level, [E_DEPRECATED, E_USER_DEPRECATED], true)) {
+        return true;
+    }
+    throw new ErrorException($message, 0, $level, $file, $line);
+});
+$validator = new Illuminate\Validation\Validator(
+    new Illuminate\Translation\Translator(new Illuminate\Translation\ArrayLoader(), 'en'), [], []
+);
+foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
+    echo $validator->validateEmail('email', hex2bin($line), []) ? 1 : 0, "\n";
+}"#;
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/email-values.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/email-laravel.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/email.rs"), EMAIL_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-903: a redirect outside its form, and a `with` of a value that is no string, stop.
 #[test]
 fn a_redirect_outside_its_form_stops() {
@@ -3968,8 +4160,8 @@ fn a_redirect_outside_its_form_stops() {
         ),
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
-            "'mood' => ['required', 'email'],",
-            "NoteController.php:22:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, min:<n>, max:<n> or in:<a>,.. (P2R-905)",
+            "'mood' => ['required', 'email:rfc,dns'],",
+            "NoteController.php:22:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);

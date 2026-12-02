@@ -299,7 +299,7 @@ impl Converter<'_> {
         call: &MethodCall<'_>,
         node: &Expression<'_>,
     ) -> Option<(RExpr, Option<RustType>)> {
-        const FORM: &str = "validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, min:<n>, max:<n> or in:<a>,.. (P2R-905)";
+        const FORM: &str = "validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)";
         let literal = |expression: &Expression<'_>| match unparenthesized(expression) {
             Expression::Literal(Literal::String(text)) => text
                 .value
@@ -313,6 +313,7 @@ impl Converter<'_> {
                     "required" => format!("{path}::Required"),
                     "nullable" => format!("{path}::Nullable"),
                     "string" => format!("{path}::String"),
+                    "email" => format!("{path}::Email({})", super::app::EMAIL_CHECK),
                     _ => return None,
                 },
                 Some(("min", n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => {

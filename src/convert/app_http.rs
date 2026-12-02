@@ -756,7 +756,7 @@ impl Request {
 }
 
 /// A rule of a form request's `rules()` (P2R-715).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Rule {
     Required,
     Nullable,
@@ -766,6 +766,9 @@ pub enum Rule {
     Max(u64),
     /// `in:<a>,<b>,..`, of a site's form (P2R-905).
     In(&'static [&'static str]),
+    /// `email`, of a site's form, with the check of the module `email`, which a crate has
+    /// only where a rule names it (P2R-906).
+    Email(fn(&str) -> bool),
 }
 
 /// Validates `request` by `rules`, each key's rules in their order, as Laravel 13's
@@ -807,12 +810,12 @@ pub fn failures(request: &Request, rules: &[(&str, &[Rule])]) -> Vec<(String, Ve
     let mut errors: Vec<(String, Vec<String>)> = Vec::new();
     for (key, key_rules) in rules {
         let value = request.value(key);
-        let numeric = key_rules.contains(&Rule::Integer);
-        let nullable = key_rules.contains(&Rule::Nullable);
+        let numeric = key_rules.iter().any(|rule| matches!(rule, Rule::Integer));
+        let nullable = key_rules.iter().any(|rule| matches!(rule, Rule::Nullable));
         let shown = key.replace('_', " ");
         let mut messages = Vec::new();
         for rule in key_rules.iter() {
-            let implicit = *rule == Rule::Required;
+            let implicit = matches!(rule, Rule::Required);
             // Laravel runs a rule other than `required` only on a present, non-blank value,
             // and not on `null` when the key is nullable.
             let skipped = match value {
@@ -821,7 +824,7 @@ pub fn failures(request: &Request, rules: &[(&str, &[Rule])]) -> Vec<(String, Ve
                 Some(Input::Null) => !implicit && nullable,
                 Some(_) => false,
             };
-            if skipped || *rule == Rule::Nullable {
+            if skipped || matches!(rule, Rule::Nullable) {
                 continue;
             }
             let size = || size(value, numeric);
@@ -857,6 +860,11 @@ pub fn failures(request: &Request, rules: &[(&str, &[Rule])]) -> Vec<(String, Ve
                         Some(Input::Array(_)) | None => false,
                     },
                     format!("The selected {shown} is invalid."),
+                ),
+                // `is_string($value)` first, which no other input passes.
+                Rule::Email(check) => (
+                    matches!(value, Some(Input::Text(text)) if check(text)),
+                    format!("The {shown} field must be a valid email address."),
                 ),
                 Rule::Nullable => continue,
             };

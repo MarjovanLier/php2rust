@@ -7342,7 +7342,11 @@ view's variables; a null model takes the view's `@else`.
   `@isset($<key>)` and the next `@endif` or `@endisset`, or in the true
   branch of `isset($<key>) ? <a> : <b>` on one line, which PHP runs only
   where the key is set (no `:` other than `::` between the `?` and the
-  read); otherwise the
+  read). There the test alone is the condition: the text before it on
+  its line, without whitespace, is empty or ends with `{{`, `{!!`, `(`,
+  `[`, `,`, `=>` or a plain `=` (not the end of `==`, `<=`, `>=` or a
+  compound assignment), so `!isset(..)`, `isset(..) || isset(..)` and
+  `$a == isset(..)` do not guard; otherwise the
   first other read MUST stop with `the view <name> reads $<key>, which a
   call leaves unset, outside isset($<key>) (P2R-782)`. Measured on the demo
   site on PHP 8.3 to 8.6 on 1 Dec 2026: the `isset` block is left out
@@ -7631,9 +7635,19 @@ list of entries, writes them as XML text and answers it with
   case), `:<NAME>` and `:<name>` with the value written as PHP writes an
   int. The tool reads the lines when it converts, and a view gives
   `__()` the type `string`, which Mago otherwise types as
-  `array|string|null`. Any other argument stops with `__() converts only
-  of a single-quoted literal key, with a literal array of int
-  replacements (P2R-796)`. Measured on the demo site's 404 view on PHP
+  `array|string|null`. Laravel ships only `lang/en`, so the converted
+  site MUST give such a line where `app.locale` or `app.fallback_locale`
+  is `en` and the key itself where neither is; it evaluates both keys at
+  start as it evaluates a view's `config()` keys (P2R-753), and a key outside the evaluated forms stops with `the
+  config key <key>, which __() reads, is outside the forms the server
+  evaluates (P2R-796)`. An item that is no string (`validation.between`
+  is an array, which `__()` returns as it is) stops with `__('<key>')
+  reads an item of Laravel's lang/en files that is no string, which __()
+  returns as it is (P2R-796)`. Any other argument stops with `__()
+  converts only of a single-quoted literal key, with a literal array of
+  int replacements (P2R-796)`. Measured on the demo site on PHP 8.3 and
+  8.6 on 2 Dec 2026: `APP_LOCALE=nl` alone, or `APP_FALLBACK_LOCALE=nl`
+  alone, gives the English lines; both `nl` gives `pagination.next`. Measured on the demo site's 404 view on PHP
   8.3 and 8.6 on 1 Dec 2026: `pagination.next` and `pagination.previous`
   give Laravel's lines, `Go to page :page` with 3 gives `Go to page 3`,
   and `Pagination Navigation` gives itself.
@@ -7646,15 +7660,19 @@ list of entries, writes them as XML text and answers it with
   whose type is neither `U` nor a member of `U` stops with `an element of
   a list of a union must have the union's type or a member type
   (P2R-797)`, because PHP keeps the value in the list unconverted (an
-  `int` in a `list<float|string>` stays an int). Where `U` is due, an
-  array literal MUST convert as the union's one list or map member and go
-  into its variant; with no such member, or with a shape member that
-  could take it too, P2R-231 still stops it.
+  `int` in a `list<float|string>` stays an int). The array members of `U`
+  are its list (P2R-230), map (P2R-270) and shape (P2R-200) members,
+  because PHP holds each as an array. Where `U` is due, an array literal
+  MUST convert as the one array member of `U` and go into its variant;
+  with no array member, or with two or more, P2R-231 still stops it.
   `is_array($v)` MUST be a test of P2R-251 and P2R-252 whose member is
-  the one list (P2R-230) or map (P2R-270) member of `U`, so it binds a
-  `&Vec<T>` or `&IndexMap<K, V>`; on a union with no list or map member,
-  or with both, it stops with `is_array() converts only on a union with
-  one list or map member, which <U> does not have (P2R-797)`. A list
+  the one array member of `U`, so it binds a `&Vec<T>`, a
+  `&IndexMap<K, V>` or a `&S`; on a union with no array member, or with
+  two or more, it stops with `is_array() converts only on a union with
+  one list, map or shape member, which <U> does not have (P2R-797)`.
+  Measured on PHP 8.3 and 8.6 on 2 Dec 2026 with the case folder: a
+  positional literal into an `array<int, string>` member keeps its keys
+  0, 1, and so on. A list
   whose element is `U|null`, and a list of a union that a body builds
   without a declared type, keep P2R-22. A site's pagination view walks a
   `list<string|array<int, string>>` this way.

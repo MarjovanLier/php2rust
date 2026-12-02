@@ -791,11 +791,14 @@ requirement IDs.
   file of the harness (P2R-605); CI MUST NOT run it. A
   failing folder MUST be reported by name with its expected and actual
   output, and every folder MUST run when one fails.
-- **P2R-77** CI MUST run on every push and pull request, with the pinned
+- **P2R-77** CI MUST run on every pull request, with the pinned
   toolchain (P2R-83): `cargo test`, which holds the `Cargo.lock` check of
   P2R-81, once for each of PHP 8.3, 8.4, 8.5 and 8.6, so the folders of
   P2R-72 run under every target's binary, and `cargo fmt --check` and
-  `cargo clippy --all-targets -- -D warnings` once.
+  `cargo clippy --all-targets -- -D warnings` once. A push to `main`
+  runs no CI: branch protection lets a commit onto `main` only when the
+  required checks passed on it on top of the current `main`, so `main`
+  gets a tree that CI tested (ADR 0016, amended 2 Dec 2026).
 
 ## 9. Repository
 

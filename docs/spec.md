@@ -7999,6 +7999,19 @@ random token.
   and contexts against Monolog's `LineFormatter` and
   `PsrLogMessageProcessor` on the demo's vendor, with placeholders,
   `%..%` words, escapes, U+2028 and every value kind.
+- **P2R-911** In a method of P2R-903, `$<v> = $request->validate([..]);`
+  of P2R-905, where each key's rules hold `string`, `email` or `in:..`,
+  and whose `$<v>` only `->create($<v>)` of P2R-411 reads, MUST convert
+  as the validation and a create of the map of each rule's key to
+  `$request->string('<key>')->toString()`, or for a key with `nullable`
+  to null when the request's value is empty, as Laravel's `validated()`
+  gives them after `TrimStrings` and `ConvertEmptyStringsToNull`. Any
+  other read of `$<v>` or a second assignment leaves the method outside
+  the form (P2R-781); with a key whose rules fix no string type, or
+  rules outside P2R-905, the assignment is not lowered, so the call's
+  own stop or `create`'s of P2R-411 names the problem. Measured on
+  the note form on PHP 8.3 and 8.6 on 2 Dec 2026: a valid note stores the
+  same row on both sides, which P2R-411's fixture reads back.
 
 ## Spec checklist
 

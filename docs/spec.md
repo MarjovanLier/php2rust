@@ -745,6 +745,10 @@ requirement IDs.
     lookup; a relative `Location` with `.` or `..` segments, one that
     Guzzle refuses and one of another scheme join the request's URL as
     text. The site's one thread waits for each exchange.
+  - Mail of P2R-918: under symfony/mime 8.1.10, a display name `0` is left
+    out, where 7.4.24 and the Rust write it; a domain above ASCII that
+    ICU's `idn_to_ascii` refuses for a reason other than its length gives
+    the `idna` crate's verdict; only the `log` mailer sends.
   - Comments and docblocks are not copied (version 1).
 
 ## 8. Tests and CI
@@ -2427,7 +2431,8 @@ Section 40 adds exception classes that the input declares.
   when a path reaches the end of the body, which Rust rejects inside a
   labelled block; a class in a `catch` that is
   neither in P2R-210, an exception class of the input (P2R-392), one
-  of Laravel's classes of P2R-420 nor one of its HTTP client's of P2R-913
+  of Laravel's classes of P2R-420, of its HTTP client's of P2R-913 nor
+  of Symfony's mail classes of P2R-918
   (`Error`, `TypeError` and the input's other classes included); a clause after a catch-all, which PHP never runs; clauses of
   one `try` with different variable names; a clause that tests a class
   when no clause has a variable; a catch variable whose name the function
@@ -8111,6 +8116,69 @@ random token.
   default, a bool key, a missing key with and without a default; the
   note form reads its check service's secret this way and logs the
   exception of a bool key in a `catch (Throwable $e)`.
+- **P2R-917** In a site, a final class under `app/` that extends
+  `Illuminate\Mail\Mailable` MUST convert when it uses only the traits
+  `Illuminate\Bus\Queueable` and `Illuminate\Queue\SerializesModels`,
+  implements nothing, has a constructor whose parameters are all promoted
+  `public readonly` properties of a model of P2R-410 or a string, and
+  has exactly these methods: `envelope()` returning `new Envelope(..)`
+  with the named arguments `subject: <string>` and `replyTo:
+  [<string>, ..]`, each optional; `content()` returning `new
+  Content(view: '<name>')`; and `attachments()` returning `[]`. The view
+  `<name>` lowers as P2R-781 lowers a page's view, with each promoted
+  property as a data key of its declared type. Any other form of such a
+  class, `implements ShouldQueue` included, stops with `a mailable
+  converts only as a final class with promoted public readonly
+  properties, envelope(), content() and attachments() of P2R-917
+  (P2R-917)`.
+- **P2R-918** In a method of P2R-903, `Mail::to(<address>)->send(new
+  <C>(<args>));` as a statement, with `Mail` resolving to
+  `Illuminate\Support\Facades\Mail`, `<address>` a string and `<C>` a
+  class of P2R-917, MUST send the message Laravel 13 sends through
+  symfony/mime 7.4.24 or 8.1.10 with the mailer `mail.default` names:
+  the headers `From` (`mail.from.name` and `mail.from.address`), `To`,
+  `Reply-To` (when the envelope names one), `Subject`, `MIME-Version:
+  1.0`, `Date` (RFC 2822 in UTC), `Message-ID` (`<` 32 lowercase hex
+  digits `@` the domain of the From address `>`), `Content-Type:
+  text/html; charset=utf-8` and `Content-Transfer-Encoding:
+  quoted-printable`, each written as Symfony's header classes write it,
+  with encoded words and folding at 76 bytes; and the rendered view as
+  the body, its lone CR and LF written as CRLF. With the `log`
+  transport, the message, its body decoded from quoted-printable, is one
+  `debug` record of P2R-910 on the default channel. The addresses are
+  checked as Laravel and Symfony's `Address` check them: an address that
+  PHP reads as false (`''` or `'0'`) is left out; any other is trimmed
+  (a display name such as `Ann <a@b.test>` is no address); a control
+  character throws `Symfony\Component\Mime\Exception\InvalidArgumentException`
+  (under `InvalidArgumentException`) `Email address contains control
+  characters.`; an address that egulias 4.0.5's
+  `MessageIDValidation` refuses, or with two `@` that its
+  `RFCValidation` refuses unless its local part does so `@example.com`,
+  throws `Symfony\Component\Mime\Exception\RfcComplianceException` (under
+  `InvalidArgumentException`) `Email "<address>" does not comply with
+  addr-spec of RFC 2822.`, with the address as given; the `To` address
+  is checked before the `Reply-To` ones; a `To` left out throws
+  `Symfony\Component\Mime\Exception\LogicException` (under `LogicException`)
+  `An email must have a "To", "Cc", or "Bcc" header.`; a domain above
+  ASCII is written as ICU's UTS 46 ASCII form, as P2R-906 computes it.
+  The three classes are in the class tree only when the call converts or
+  a `catch` names one of them. At start the server MUST end with P2R-752's
+  line unless `mail.default` is `log`, the `log` mailer's `transport` is
+  `log` and its `url` null, `mail.from.address` holds an `@`, and
+  `mail.from.name` is empty or RFC 5322 atoms between spaces and tabs,
+  which Symfony writes as they are. Any other form of `Mail` stops with `Mail
+  converts only as the statement Mail::to(<address>)->send(new
+  <Mailable>(..)) of P2R-917 (P2R-918)`. A site whose
+  `vendor/composer/installed.php` names another symfony/mime release, or
+  none, stops with `Mail converts only with symfony/mime v7.4.24 or
+  v8.1.10, whose messages P2R-918 measures, and the site has <release>
+  (P2R-918)`; 8.1.10's writers differ from 7.4.24's only for a display
+  name `0`. Measured on the note form on PHP
+  8.3 and 8.6 on 2 Dec 2026: the record of a message with a long body, a
+  subject with a line break and one of 150 bytes above ASCII, an address
+  above ASCII and the refused addresses above; crate tests fuzz the
+  header and body writing against Symfony's classes and the address
+  check against `Address`, on the demo's vendor.
 
 ## Spec checklist
 

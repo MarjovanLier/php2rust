@@ -1200,7 +1200,9 @@ fn http(fixture: &Fixture) -> Result<(), String> {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let target = root().join("target/differential-apps").join(app_name);
+        // Without debug info, which no case reads, an app's build takes a third of the disk.
         let build = Command::new("cargo")
+            .env("CARGO_PROFILE_DEV_DEBUG", "false")
             .args(["build", "--quiet", "--bin", "app", "--manifest-path"])
             .arg(crate_dir.join("Cargo.toml"))
             .arg("--target-dir")

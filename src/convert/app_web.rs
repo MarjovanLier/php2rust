@@ -432,11 +432,17 @@ pub fn vite(request: &http::Request, entries: &[&str]) -> String {
         out.push_str(&format!("<link rel=\"modulepreload\" as=\"script\" href=\"{url}\" />"));
     }
     let (sheets, scripts): (Vec<String>, Vec<String>) = tags.into_iter().partition(|url| css(url));
+    // Livewire, which Laravel discovers, tracks the style sheets and scripts (P2R-920).
+    let track = if routes::VITE_TRACK {
+        " data-navigate-track=\"reload\""
+    } else {
+        ""
+    };
     for url in &sheets {
-        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{url}\" />"));
+        out.push_str(&format!("<link rel=\"stylesheet\" href=\"{url}\"{track} />"));
     }
     for url in &scripts {
-        out.push_str(&format!("<script type=\"module\" src=\"{url}\"></script>"));
+        out.push_str(&format!("<script type=\"module\" src=\"{url}\"{track}></script>"));
     }
     out
 }

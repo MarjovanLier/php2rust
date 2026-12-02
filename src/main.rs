@@ -188,6 +188,33 @@ fn read_inputs(
     Ok(inputs)
 }
 
+/// True when the site's Livewire sets `data-navigate-track` on `@vite`'s script and style
+/// tags and the app leaves Livewire in Laravel's package discovery (P2R-920).
+fn vite_track(input: &Path) -> bool {
+    let navigate = fs::read_to_string(
+        input.join("vendor/livewire/livewire/src/Features/SupportNavigate/SupportNavigate.php"),
+    )
+    .unwrap_or_default();
+    let sets = |call: &str| {
+        navigate.split(call).nth(1).is_some_and(|rest| {
+            rest.split(']')
+                .next()
+                .is_some_and(|list| list.contains("'data-navigate-track' => 'reload'"))
+        })
+    };
+    if !sets("Vite::useScriptTagAttributes(") || !sets("Vite::useStyleTagAttributes(") {
+        return false;
+    }
+    // `extra.laravel.dont-discover`, the one list of that name in a Composer file.
+    let composer = fs::read_to_string(input.join("composer.json")).unwrap_or_default();
+    let left_out = composer
+        .split("\"dont-discover\"")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .is_some_and(|list| list.contains("\"livewire/livewire\"") || list.contains("\"*\""));
+    !left_out
+}
+
 /// The prefix a Filament panel provider gives as `->path('<prefix>')`, one string literal
 /// without a backslash or quote (P2R-919).
 fn panel_path(source: &str) -> Option<String> {
@@ -1797,8 +1824,9 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                 );
             }
             let routes = format!(
-                "{routes}{}{settings}",
-                convert::app::pipeline(&paths, app.site.trusted)
+                "{routes}{}{settings}\n/// Whether Livewire, which Laravel discovers, tracks the `@vite` tags (P2R-920).\npub const VITE_TRACK: bool = {};\n",
+                convert::app::pipeline(&paths, app.site.trusted),
+                vite_track(app.input)
             );
             let config = convert::app::config_module(&app.read.config);
             // `Str::markdown()` needs a league release that its fuzz compares (P2R-901).

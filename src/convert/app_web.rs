@@ -633,10 +633,18 @@ pub fn filter_int(text: &str) -> Option<i64> {
 /// `resolveCurrentPage`, which takes the `page` input where `FILTER_VALIDATE_INT` accepts it
 /// and it is 1 or more, else 1, and the rows of that page; the path is `Request::url()`.
 pub fn paginate<T>(rows: Vec<T>, per_page: i64) -> Paginated<T> {
+    // A JSON body's value, which `filter_var` reads through its string: `2.0` is `"2"` and
+    // `true` is `"1"`; a float from 1e15 on is written with an exponent.
     let current = current_request(|request| match request.value("page") {
-        Some(http::Input::Text(text)) => filter_int(text).filter(|page| *page >= 1),
+        Some(http::Input::Text(text)) => filter_int(text),
+        Some(http::Input::Int(number)) => Some(*number),
+        Some(http::Input::Float(number)) if number.fract() == 0.0 && number.abs() < 1e15 => {
+            Some(*number as i64)
+        }
+        Some(http::Input::Bool(true)) => Some(1),
         _ => None,
     })
+    .filter(|page| *page >= 1)
     .unwrap_or(1);
     let total = i64::try_from(rows.len()).unwrap_or(i64::MAX);
     let last = (total / per_page + i64::from(total % per_page != 0)).max(1);

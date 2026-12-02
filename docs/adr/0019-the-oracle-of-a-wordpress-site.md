@@ -25,7 +25,7 @@ This ADR is implemented only in part: the site, `run.sh` and the plugin part of 
 - Keep the site's oracle local, as ADR 0011 keeps the corpus: the site fixtures then run only on a machine with the corpus, and CI shows nothing of the site. Simpler, but a site fixture would be evidence in a pull request, not a check.
 - Fetch WordPress through Composer (`johnpbloch/wordpress`, `roots/wordpress`) in CI: rejected for the reason ADR 0011 gives, one more dependency manager for one download, and those packages are not wordpress.org's own checksummed release.
 - Commit the release or the plugin: rejected, GPL code next to MIT or Apache code (ADR 0011).
-- MySQL in a CI service as the site's database: see ADR 0019.
+- MySQL in a CI service as the site's database: see ADR 0021.
 - License the site's theme and plugin GPL-2.0-or-later, apart from the rest of the repository, to follow wordpress.org's position: the owner's decision; it would make the repository hold two licences.
 
 ## Consequences

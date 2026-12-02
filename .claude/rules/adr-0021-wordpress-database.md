@@ -4,9 +4,9 @@ paths:
   - "tests/differential/**"
 ---
 
-# ADR 0019: The database of a WordPress site
+# ADR 0021: The database of a WordPress site
 
-Rationale: `docs/adr/0019-the-database-of-a-wordpress-site.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
+Rationale: `docs/adr/0021-the-database-of-a-wordpress-site.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
 Not implemented yet, and the database waits for the owner: these checks apply to the work that models WordPress's queries.
 

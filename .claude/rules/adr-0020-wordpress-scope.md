@@ -4,9 +4,9 @@ paths:
   - "tests/differential/**"
 ---
 
-# ADR 0018: What of a WordPress site converts
+# ADR 0020: What of a WordPress site converts
 
-Rationale: `docs/adr/0018-what-of-a-wordpress-site-converts.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
+Rationale: `docs/adr/0020-what-of-a-wordpress-site-converts.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
 Not implemented yet, and the scope of ADR 0001 for WordPress waits for the owner: these checks apply to the work that converts a site.
 

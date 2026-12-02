@@ -188,6 +188,31 @@ fn read_inputs(
     Ok(inputs)
 }
 
+/// The prefix a Filament panel provider gives as `->path('<prefix>')`, one string literal
+/// without a backslash or quote (P2R-919).
+fn panel_path(source: &str) -> Option<String> {
+    let at = source.find("->path('")? + "->path('".len();
+    let rest = &source[at..];
+    let end = rest.find('\'')?;
+    let prefix = &rest[..end];
+    (rest[end..].starts_with("')") && !prefix.contains(['\\', '"'])).then(|| prefix.to_owned())
+}
+
+/// True for a file that imports Filament's `FilamentUser` and declares a class that
+/// implements it, which only the admin panel reads (P2R-919).
+fn panel_user(source: &str) -> bool {
+    source.contains("use Filament\\Models\\Contracts\\FilamentUser;")
+        && source.lines().any(|line| {
+            let line = line.trim_start();
+            (line.starts_with("class ") || line.starts_with("final class "))
+                && line.split_once(" implements ").is_some_and(|(_, names)| {
+                    names
+                        .split(',')
+                        .any(|name| name.trim().trim_end_matches('{').trim() == "FilamentUser")
+                })
+        })
+}
+
 /// The check of a vendor release that a converted part needs: the problem of a site's
 /// `installed.php`, if any (P2R-913, P2R-918).
 type ReleaseCheck = fn(Option<&str>) -> Option<String>;
@@ -1464,19 +1489,46 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
             below(&name)
         ));
     }
-    // An admin panel on Filament stops by name and is not converted (P2R-728).
+    // An admin panel on Filament stays in PHP behind a split deployment when its provider
+    // names its path: its files, and the user model only it reads, are left out (P2R-919);
+    // otherwise each file stops by name (P2R-728).
     let (panel, converted): (Vec<&PathBuf>, Vec<&PathBuf>) =
         app.converted.iter().partition(|path| {
             path.starts_with("app/Filament") || path.starts_with("app/Providers/Filament")
         });
-    for path in panel {
+    let providers: Vec<&&PathBuf> = panel
+        .iter()
+        .filter(|path| path.starts_with("app/Providers/Filament"))
+        .collect();
+    let named = |path: &Path| {
+        fs::read_to_string(app.input.join(path)).is_ok_and(|source| panel_path(&source).is_some())
+    };
+    let split = !providers.is_empty() && providers.iter().all(|path| named(path));
+    for path in &panel {
         let name = path.to_string_lossy().replace('\\', "/");
-        problems.push_str(&format!(
-            "{}:1:1: an admin panel built on Filament does not convert, because its behaviour lives in vendor/filament and vendor/livewire, which php2rust does not convert (P2R-728)\n",
-            below(&name)
-        ));
+        if split {
+            continue;
+        }
+        if !providers.is_empty() && providers.contains(&path) && !named(path) {
+            problems.push_str(&format!(
+                "{}:1:1: the admin panel's provider names its path only as ->path('<prefix>') of a string literal (P2R-919)\n",
+                below(&name)
+            ));
+        } else {
+            problems.push_str(&format!(
+                "{}:1:1: an admin panel built on Filament does not convert, because its behaviour lives in vendor/filament and vendor/livewire, which php2rust does not convert (P2R-728)\n",
+                below(&name)
+            ));
+        }
     }
-    let converted: Vec<PathBuf> = converted.into_iter().cloned().collect();
+    let converted: Vec<PathBuf> = converted
+        .into_iter()
+        .filter(|path| {
+            !(split
+                && fs::read_to_string(app.input.join(path)).is_ok_and(|source| panel_user(&source)))
+        })
+        .cloned()
+        .collect();
     // Laravel's own views that a site app answers with, from its vendor/ (P2R-727).
     let source = |name: &str, path: &str| convert::blade::Source {
         name: name.to_owned(),

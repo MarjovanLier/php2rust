@@ -4191,17 +4191,32 @@ fn a_redirect_outside_its_form_stops() {
         (
             "->with('status', 'Thanks, your note is with us.');\n        }",
             "->with('status', 3);\n        }",
-            "NoteController.php:19:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
+            "NoteController.php:22:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
         ),
         (
             "return redirect()->route('note')->with('status', 'Thanks, your note is with us.');\n        }",
             "return redirect('/note');\n        }",
-            "NoteController.php:15:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
+            "NoteController.php:18:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
         ),
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
             "'mood' => ['required', 'email:rfc,dns'],",
-            "NoteController.php:22:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+            "NoteController.php:25:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+        ),
+        (
+            "->withErrors(['check' => self::CHECK_FAILED]);",
+            "->withErrors(['check' => 3]);",
+            "NoteController.php:38:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
+        ),
+        (
+            "$request->only('check'), ['check'",
+            "$request->only('name'), ['check'",
+            "NoteController.php:34:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
+        ),
+        (
+            "if ($checkRules->fails() ||",
+            "if ($checkRules === null ||",
+            "NoteController.php:18:21: a page of a controller converts only as one return",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);

@@ -29,5 +29,9 @@
     @error('phone')
         <p class="error">{{ $message }}</p>
     @enderror
+    <input name="check" value="{{ old('check') }}">
+    @error('check')
+        <p class="error">{{ $message }}</p>
+    @enderror
     <button>Send</button>
 </form>

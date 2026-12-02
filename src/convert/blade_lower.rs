@@ -152,6 +152,20 @@ function __(string $key, array $replace = []): string {}
 /** `->with($key, $value)` on a redirect to `$to`, which a controller's lowering writes (P2R-903). */
 function flash_with(string $to, string $key, string $value): string {}
 
+/**
+ * `Validator::make($data, $rules)->fails()`, which a controller's lowering writes (P2R-908).
+ *
+ * @param array<array-key, mixed> $data
+ * @param array<array-key, mixed> $rules
+ */
+function validator_fails(array $data, array $rules): bool {}
+
+/** `->withInput()` on a redirect to `$to` (P2R-907). */
+function flash_input(string $to): string {}
+
+/** One pair of `->withErrors([..])` on a redirect to `$to`; `$first` starts the bag (P2R-907). */
+function flash_error(string $to, string $key, string $message, bool $first): string {}
+
 /** The paginator that a site's pagination view reads (P2R-798). */
 interface PageLinks
 {

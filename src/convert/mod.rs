@@ -38,7 +38,7 @@ pub mod blade_lower;
 mod booleans;
 mod changes;
 mod classes;
-mod client;
+pub mod client;
 mod closures;
 mod collections;
 mod control;

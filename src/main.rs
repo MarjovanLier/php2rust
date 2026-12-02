@@ -1701,6 +1701,15 @@ fn convert_site(mut app: SiteApp<'_>) -> ExitCode {
                     return ExitCode::from(1);
                 }
             }
+            // The HTTP client needs a Guzzle release that P2R-913 measures.
+            let client = convert::app::CLIENT_MODULE;
+            if files.iter().any(|(_, text)| text.contains(client)) {
+                let installed = fs::read_to_string(app.input.join("vendor/composer/installed.php"));
+                if let Some(problem) = convert::client::release_problem(installed.ok().as_deref()) {
+                    eprintln!("{}:1:1: {problem}", below("vendor/composer/installed.php"));
+                    return ExitCode::from(1);
+                }
+            }
             let files = convert::app::site_crate(files, &routes, &config, &views).ok_or_else(|| {
                 Failure::Refused(format!(
                     "{shown}: a namespace of the app gives a module php2rust, which the crate of an app holds (P2R-705)\n"

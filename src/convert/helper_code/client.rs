@@ -1,4 +1,4 @@
-//! Laravel 13's HTTP client through Guzzle 7, for `Http::asForm()->post(..)` (P2R-913):
+//! Laravel 13's HTTP client through Guzzle 8, for `Http::asForm()->post(..)` (P2R-913):
 //! the request Guzzle writes, its redirects, and libcurl's messages for a failure. The JSON
 //! check of P2R-914 follows.
 
@@ -59,7 +59,16 @@ fn origin(url: &str) -> Option<(&str, &str)> {
 /// `location` resolved against `base`: as it is with a scheme, else joined as text
 /// (P2R-60).
 fn resolved(base: &str, location: &str) -> String {
-    if location.contains("://") {
+    // A scheme is letters, digits, `+`, `-` and `.` after a letter, then `:` (RFC 3986); a
+    // `://` later in a query does not make the location absolute.
+    let scheme = location.split_once(':').map(|(scheme, _)| scheme);
+    let absolute = scheme.is_some_and(|scheme| {
+        scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if absolute {
         return location.to_string();
     }
     let Some((scheme, authority)) = origin(base) else {

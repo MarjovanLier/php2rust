@@ -718,6 +718,7 @@ fn view_config_keys(input: &Path, views: &[PathBuf]) -> Vec<String> {
                 "mail.mailers.smtp.password",
                 "mail.mailers.smtp.timeout",
                 "mail.mailers.smtp.local_domain",
+                "mail.mailers.smtp.require_tls",
                 "mail.from.address",
                 "mail.from.name",
             ] {

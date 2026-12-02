@@ -49,6 +49,8 @@ mod smtp {
         pub username: Option<String>,
         pub password: String,
         pub implicit_tls: bool,
+        /// Symfony's `require_tls`: no login and no message over a link without TLS.
+        pub require_tls: bool,
         pub timeout: u64,
         pub local_domain: String,
     }
@@ -185,6 +187,14 @@ mod smtp {
                 host: settings.host.clone(),
             };
             offers = session.command(&ehlo, &[250])?;
+        }
+        // A plain link sends the login in clear text, as Symfony does unless `require_tls`
+        // is set, which then fails before any login or message.
+        if settings.require_tls && matches!(session.reader.get_ref(), Link::Plain(_)) {
+            return Err((
+                TRANSPORT,
+                "TLS required but neither TLS or STARTTLS are in use.".to_string(),
+            ));
         }
         if let Some(username) = &settings.username {
             authenticate(&mut session, &offers, username, &settings.password)?;

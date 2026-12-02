@@ -183,6 +183,10 @@ fn smtp_settings() -> smtp::Settings {
         username: setting_text("mail.mailers.smtp.username").filter(|name| !name.is_empty()),
         password: setting_text("mail.mailers.smtp.password").unwrap_or_default(),
         implicit_tls: scheme == "smtps" || (scheme.is_empty() && port == 465),
+        // `filter_var(.., FILTER_VALIDATE_BOOL)` of Symfony's `require_tls` option.
+        require_tls: setting_text("mail.mailers.smtp.require_tls").is_some_and(|flag| {
+            matches!(flag.to_ascii_lowercase().trim(), "1" | "true" | "on" | "yes")
+        }),
         timeout: setting_text("mail.mailers.smtp.timeout")
             .and_then(|seconds| seconds.parse().ok())
             .unwrap_or(60),

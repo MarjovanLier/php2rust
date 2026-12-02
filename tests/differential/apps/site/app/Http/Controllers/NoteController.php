@@ -24,10 +24,10 @@ final class NoteController extends Controller
             return redirect()->route('note')->with('status', 'Thanks, your note is with us.');
         }
 
-        $request->validate([
+        $validated = $request->validate([
             'name' => ['required', 'string', 'min:2', 'max:40'],
             'email' => ['required', 'email', 'max:255'],
-            'note-text' => ['required', 'string', 'min:5', 'max:500'],
+            'body' => ['required', 'string', 'min:5', 'max:500'],
             'mood' => ['required', 'in:glad,calm,busy'],
             'phone' => ['nullable', 'string', 'max:20'],
         ]);
@@ -50,13 +50,7 @@ final class NoteController extends Controller
 
         Log::error('A note went through, {missing} stays');
 
-        Letter::query()->create([
-            'name' => $request->string('name')->toString(),
-            'email' => $request->string('email')->toString(),
-            'phone' => $request->filled('phone') ? $request->string('phone')->toString() : null,
-            'body' => $request->string('note-text')->toString(),
-            'mood' => $request->string('mood')->toString(),
-        ]);
+        Letter::query()->create($validated);
 
         return redirect()->route('note')->with('status', 'Thanks, your note is with us.');
     }

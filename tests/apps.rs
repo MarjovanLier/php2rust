@@ -2186,10 +2186,12 @@ Route::permanentRedirect('/blog', '/posts');
 Route::get('/old/{any?}', static fn() => response('', 410))->where('any', '.*');
 ";
 
-/// The files of Laravel and Symfony that a site app's views come from (P2R-727).
-const SITE_VENDOR: [&str; 9] = [
+/// The files of Laravel and Symfony that a site app's views come from (P2R-727), and
+/// Laravel's own config files that the server evaluates (P2R-751, P2R-910).
+const SITE_VENDOR: [&str; 10] = [
     "vendor/laravel/framework/config/app.php",
     "vendor/laravel/framework/config/session.php",
+    "vendor/laravel/framework/config/logging.php",
     "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/404.blade.php",
     "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/419.blade.php",
     "vendor/laravel/framework/src/Illuminate/Foundation/Exceptions/views/500.blade.php",
@@ -3032,7 +3034,7 @@ fn a_middleware_answer_outside_a_middleware_stops() {
 #[test]
 fn a_config_file_laravel_reads_and_dotenv_stop() {
     let session = "<?php\n\nreturn [\n    'lifetime' => 1,\n    'files' => strtoupper('x'),\n];\n";
-    let app = "<?php\n\nreturn [\n    'url' => storage_path('x'),\n    'name' => storage_path('x'),\n];\n";
+    let app = "<?php\n\nreturn [\n    'url' => storage_path('x'),\n    'name' => database_path('x'),\n];\n";
     let Some(dir) = site("laravel-config", |root| {
         let file = root.join("config/session.php");
         fs::create_dir_all(file.parent().expect("a parent")).expect("mkdir");
@@ -3051,7 +3053,7 @@ fn a_config_file_laravel_reads_and_dotenv_stop() {
         &dir,
         &format!(
             "app/config/app.php:{}: config key app.name is outside the forms the converted site evaluates (P2R-751)\napp/config/session.php:{}: this config value is outside the forms the tool reads in Laravel's config files (P2R-750)\napp/.env: Laravel reads .env, which a converted app does not read; give its values in the environment (P2R-702)\n",
-            at(app, "storage_path('x'),\n];"),
+            at(app, "database_path('x'),\n];"),
             at(session, "strtoupper")
         ),
     );
@@ -3187,8 +3189,8 @@ fn a_name_is_slugged_as_laravel_does() {
     fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// The keys of P2R-751, in the order `site_config()` gives them.
-const EVALUATED_KEYS: [&str; 23] = [
+/// The keys of P2R-751 and P2R-910, in the order `site_config()` gives them.
+const EVALUATED_KEYS: [&str; 30] = [
     "app.name",
     "app.env",
     "app.debug",
@@ -3212,10 +3214,20 @@ const EVALUATED_KEYS: [&str; 23] = [
     "session.http_only",
     "session.same_site",
     "session.partitioned",
+    "logging.default",
+    "logging.channels.stack.driver",
+    "logging.channels.stack.channels",
+    "logging.channels.single.driver",
+    "logging.channels.single.path",
+    "logging.channels.single.level",
+    "logging.channels.single.replace_placeholders",
 ];
 
 /// The variables the evaluated keys read.
-const CONFIG_VARIABLES: [&str; 20] = [
+const CONFIG_VARIABLES: [&str; 23] = [
+    "LOG_CHANNEL",
+    "LOG_STACK",
+    "LOG_LEVEL",
     "APP_NAME",
     "APP_ENV",
     "APP_DEBUG",
@@ -3262,6 +3274,8 @@ fn every_config_evaluates_as_laravel_does() {
     let names: Vec<&str> = names.split_whitespace().collect();
     let variables = std::fs::read_to_string("variables.txt").expect("variables.txt");
     let laravel = std::fs::read_to_string("laravel.txt").expect("laravel.txt");
+    // The server runs in the app's folder, as `php -S` does, where `storage_path()` points.
+    std::env::set_current_dir("../app").expect("the app beside the crate");
     let (mut compared, mut wrong) = (0, Vec::new());
     for (set, php) in variables.lines().zip(laravel.lines()) {
         // SAFETY: this crate's one test sets the variables on this thread only.
@@ -3979,6 +3993,203 @@ fn the_class_table_is_pcres() {
 }
 "#;
 
+/// The crate test of `log_is_monologs`: each seeded record against Monolog's bytes.
+const LOG_TEST: &str = r#"
+#[test]
+fn every_seeded_record_is_monologs() {
+    use app::php2rust::web::LogValue;
+    let unhex = |text: &str| String::from_utf8((0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex")).collect()).expect("UTF-8");
+    let cases = std::fs::read_to_string("log-cases.txt").expect("log-cases.txt");
+    let monolog = std::fs::read_to_string("log-monolog.txt").expect("log-monolog.txt");
+    let mut answers = monolog.lines();
+    let mut wrong = Vec::new();
+    for line in cases.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let message = unhex(fields[1]);
+        let keys: Vec<String> = fields[2..].iter().map(|entry| unhex(entry.split(',').next().expect("a key"))).collect();
+        let context: Vec<(&str, LogValue)> = fields[2..]
+            .iter()
+            .zip(&keys)
+            .map(|(entry, key)| {
+                let parts: Vec<&str> = entry.split(',').collect();
+                let value = match parts[1] {
+                    "n" => LogValue::Null,
+                    "b" => LogValue::Bool(parts[2] == "1"),
+                    "i" => LogValue::Int(parts[2].parse().expect("an int")),
+                    _ => LogValue::Text(unhex(parts[2])),
+                };
+                (key.as_str(), value)
+            })
+            .collect();
+        let php = unhex(answers.next().expect("an answer"));
+        let rust = app::php2rust::web::log_record("2026-01-02 03:04:05", "testing", fields[0], &message, &context, true);
+        if rust != php {
+            wrong.push(format!("{line}\n  PHP  {php:?}\n  Rust {rust:?}"));
+        }
+    }
+    assert!(answers.next().is_none());
+    assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong[..wrong.len().min(8)].join("\n"));
+}
+"#;
+
+/// P2R-910: seeded messages and contexts against Monolog 3.13's `PsrLogMessageProcessor`
+/// and Laravel's `LineFormatter` on the demo site's vendor, with a fixed time.
+#[test]
+fn log_is_monologs() {
+    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/differential/apps/site");
+    if !demo.join("vendor/autoload.php").is_file() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("php2rust-log-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+    std::os::unix::fs::symlink(&demo, dir.join("app")).expect("link the demo site");
+    let out = php2rust(&dir, &["app", "-o", "out"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pieces = [
+        "{a}",
+        "{b}",
+        "{ab}",
+        "{a}}",
+        "{",
+        "}",
+        "%message%",
+        "%context%",
+        "%level%",
+        "%level_name%",
+        "%channel%",
+        "%datetime%",
+        "%extra%",
+        "%context.x%",
+        "%extra.y%",
+        "%context.%",
+        "%",
+        "\n",
+        "\r",
+        "\\n",
+        "\\r",
+        "\\\\n",
+        "[",
+        "{\"",
+        "\u{e9}",
+        "\u{2028}",
+        "/",
+        "\"",
+        "\\",
+        "x",
+        " ",
+        "\t",
+        "\u{1}",
+        "{a}{b}",
+        "1.5",
+        "\u{7f}",
+        "{x y}",
+        "{}",
+    ];
+    let keys = [
+        "a",
+        "b",
+        "ab",
+        "a}",
+        "x y",
+        "\u{e9}",
+        "",
+        "level",
+        "context.x",
+    ];
+    let levels = [
+        "debug",
+        "info",
+        "notice",
+        "warning",
+        "error",
+        "critical",
+        "alert",
+        "emergency",
+    ];
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let hex = |text: &str| {
+        text.bytes()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let mut lines = String::new();
+    for _ in 0..3000 {
+        let message: String = (0..next(7)).map(|_| pieces[next(pieces.len())]).collect();
+        let mut used: Vec<&str> = Vec::new();
+        let mut fields = vec![levels[next(levels.len())].to_owned(), hex(&message)];
+        for _ in 0..next(4) {
+            let key = keys[next(keys.len())];
+            if used.contains(&key) {
+                continue;
+            }
+            used.push(key);
+            let value = match next(4) {
+                0 => "n,".to_owned(),
+                1 => format!("b,{}", next(2)),
+                2 => format!("i,{}", [0, 7, -12, i64::MAX, i64::MIN][next(5)]),
+                _ => {
+                    let text: String = (0..next(4)).map(|_| pieces[next(pieces.len())]).collect();
+                    format!("t,{}", hex(&text))
+                }
+            };
+            fields.push(format!("{},{value}", hex(key)));
+        }
+        lines.push_str(&fields.join("\t"));
+        lines.push('\n');
+    }
+    fs::write(dir.join("out/log-cases.txt"), &lines).expect("write");
+    let php = std::env::var("PHP2RUST_PHP").unwrap_or_else(|_| "php".to_owned());
+    let script = r#"require $argv[1] . '/vendor/autoload.php';
+$formatter = new Monolog\Formatter\LineFormatter(null, 'Y-m-d H:i:s', true, true, true);
+$processor = new Monolog\Processor\PsrLogMessageProcessor();
+$time = new Monolog\JsonSerializableDateTimeImmutable(true, new DateTimeZone('UTC'));
+$time = $time->setDate(2026, 1, 2)->setTime(3, 4, 5);
+foreach (file($argv[2], FILE_IGNORE_NEW_LINES) as $line) {
+    $fields = explode("\t", $line);
+    $context = [];
+    foreach (array_slice($fields, 2) as $entry) {
+        [$key, $type, $value] = explode(',', $entry);
+        $context[hex2bin($key)] = match ($type) {
+            'n' => null,
+            'b' => $value === '1',
+            'i' => (int) $value,
+            default => hex2bin($value),
+        };
+    }
+    $record = new Monolog\LogRecord($time, 'testing', Monolog\Level::fromName($fields[0]), hex2bin($fields[1]), $context);
+    echo bin2hex($formatter->format($processor($record))), "\n";
+}"#;
+    let run = Command::new(&php)
+        .arg("-r")
+        .arg(script)
+        .arg(&demo)
+        .arg(dir.join("out/log-cases.txt"))
+        .output()
+        .expect("PHP runs");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    fs::write(dir.join("out/log-monolog.txt"), &run.stdout).expect("write");
+    fs::create_dir_all(dir.join("out/tests")).expect("mkdir");
+    fs::write(dir.join("out/tests/log.rs"), LOG_TEST).expect("write");
+    cargo_test(&dir);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
 /// P2R-906: seeded addresses, random pieces and near-valid ones, against Laravel's
 /// `validateEmail` on the demo site's vendor, with warnings thrown as Laravel's handler
 /// throws them. Code points from Unicode 6 only, and no label above ASCII of more than 40
@@ -4191,32 +4402,42 @@ fn a_redirect_outside_its_form_stops() {
         (
             "->with('status', 'Thanks, your note is with us.');\n        }",
             "->with('status', 3);\n        }",
-            "NoteController.php:22:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
+            "NoteController.php:23:62: ->with() on a redirect converts only of a string literal key and a string value (P2R-903)",
         ),
         (
             "return redirect()->route('note')->with('status', 'Thanks, your note is with us.');\n        }",
             "return redirect('/note');\n        }",
-            "NoteController.php:18:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
+            "NoteController.php:19:21: a page of a controller converts only as one return of view('<name>', compact(..)) or view('<name>', ['<key>' => ..]), or as returns of redirect()->route('<name>') (P2R-781, P2R-903)",
         ),
         (
             "'mood' => ['required', 'in:glad,calm,busy'],",
             "'mood' => ['required', 'email:rfc,dns'],",
-            "NoteController.php:25:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
+            "NoteController.php:26:9: validate() in a site converts only of one literal array of '<key>' => [<rules>], each key of lower-case letters, digits, _ and -, and each rule required, nullable, string, email, min:<n>, max:<n> or in:<a>,.. (P2R-905, P2R-906)",
         ),
         (
             "->withErrors(['check' => self::CHECK_FAILED]);",
             "->withErrors(['check' => 3]);",
-            "NoteController.php:38:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
+            "NoteController.php:47:42: ->withErrors() on a redirect converts only of one literal array of string literal keys and string values (P2R-907)",
         ),
         (
             "$request->only('check'), ['check'",
             "$request->only('name'), ['check'",
-            "NoteController.php:34:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
+            "NoteController.php:35:23: Validator::make() in a site converts only of $request->only('<key>', ..) and a literal array of rules of validate() for those keys, read only by ->fails() (P2R-908)",
         ),
         (
             "if ($checkRules->fails() ||",
             "if ($checkRules === null ||",
-            "NoteController.php:18:21: a page of a controller converts only as one return",
+            "NoteController.php:19:21: a page of a controller converts only as one return",
+        ),
+        (
+            "'code' => 7,",
+            "'code' => 7.5,",
+            "NoteController.php:39:27: Log converts only as a statement Log::<level>('<message>', ['<key>' => <value>, ..]) of a string message and string, int, bool or null values (P2R-910)",
+        ),
+        (
+            "Log::error('A note",
+            "Log::sum('A note",
+            "NoteController.php:50:9: Log converts only as a statement",
         ),
     ] {
         let _ = fs::remove_dir_all(&dir);

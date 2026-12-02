@@ -13,8 +13,9 @@ use crate::printer;
 pub const FORM: &str =
     "this config value is outside the forms the tool reads in Laravel's config files (P2R-750)";
 
-/// The keys of `app` and `session` that the converted site evaluates (P2R-751, P2R-752).
-pub const EVALUATED: [(&str, &[&str]); 2] = [
+/// The keys of `app`, `session` and `logging` that the converted site evaluates (P2R-751,
+/// P2R-752, P2R-910).
+pub const EVALUATED: [(&str, &[&str]); 3] = [
     (
         "app",
         &[
@@ -46,6 +47,19 @@ pub const EVALUATED: [(&str, &[&str]); 2] = [
             "http_only",
             "same_site",
             "partitioned",
+        ],
+    ),
+    // The channel that `Log` writes to (P2R-910).
+    (
+        "logging",
+        &[
+            "default",
+            "channels.stack.driver",
+            "channels.stack.channels",
+            "channels.single.driver",
+            "channels.single.path",
+            "channels.single.level",
+            "channels.single.replace_placeholders",
         ],
     ),
 ];
@@ -779,6 +793,13 @@ fn evaluated(expression: &Expression<'_>) -> Result<String, Span> {
                 ("array_filter", [list]) => {
                     format!("{web}::array_filter({}?)", evaluated(list)?)
                 }
+                // Where the `single` log channel writes (P2R-910).
+                ("storage_path", [path]) => {
+                    let Some(path) = text(path) else {
+                        return fault();
+                    };
+                    format!("{web}::storage_path({})", printer::quote(path))
+                }
                 // Laravel's own `config/filesystems.php` trims `APP_URL` (P2R-785).
                 ("rtrim", [value, characters]) => {
                     // PHP reads the characters as bytes, and `..` as a range.
@@ -846,7 +867,7 @@ mod tests {
 
     #[test]
     fn an_evaluated_key_outside_its_forms_stops() {
-        let source = "<?php\n\nreturn [\n    'path' => storage_path('x'),\n];\n";
+        let source = "<?php\n\nreturn [\n    'path' => database_path('x'),\n];\n";
         let (_, message) = read(&file(source), "session", true).expect_err("a stop");
         assert_eq!(
             message,

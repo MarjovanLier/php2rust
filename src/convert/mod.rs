@@ -57,6 +57,7 @@ mod json;
 pub mod laravel_config;
 mod laravel_data;
 mod lists;
+mod logs;
 mod maps;
 pub mod markdown;
 mod matching;

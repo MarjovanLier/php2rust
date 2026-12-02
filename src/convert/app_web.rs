@@ -81,6 +81,15 @@ pub fn laravel_env(
     })
 }
 
+/// `storage_path('<path>')`: the app's folder, where the server runs as `php -S` does, then
+/// `storage` and the path (P2R-910).
+pub fn storage_path(path: &str) -> Result<Value, String> {
+    let base = std::env::current_dir().map_err(|error| error.to_string())?;
+    let storage = base.join("storage");
+    let full = if path.is_empty() { storage } else { storage.join(path) };
+    Ok(Value::Text(full.display().to_string()))
+}
+
 /// `(string)`: an error where PHP warns (an array).
 pub fn to_text(value: Value) -> Result<Value, String> {
     Ok(Value::Text(match value {
@@ -983,6 +992,232 @@ struct Settings {
     app_name: String,
     /// The response cache's config, where the site has the package (P2R-772).
     cache: Option<CacheConfig>,
+    /// The `single` channel that `Log` writes to (P2R-910).
+    log: LogChannel,
+}
+
+/// The `single` log channel: its file, its lowest level, whether it fills placeholders,
+/// and the channel's name, `app.env` (P2R-910).
+struct LogChannel {
+    path: String,
+    level: u16,
+    placeholders: bool,
+    name: String,
+}
+
+/// Monolog's number of a level's name, `None` for another word.
+fn log_level(name: &str) -> Option<u16> {
+    Some(match name {
+        "debug" => 100,
+        "info" => 200,
+        "notice" => 250,
+        "warning" => 300,
+        "error" => 400,
+        "critical" => 500,
+        "alert" => 550,
+        "emergency" => 600,
+        _ => return None,
+    })
+}
+
+/// A value of a `Log` call's context (P2R-910).
+pub enum LogValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+}
+
+/// `Log::<level>($message, $context)`: appends the record of Laravel's `single` channel,
+/// as Monolog 3.13's `PsrLogMessageProcessor` and `LineFormatter` write it (P2R-910). A
+/// file that cannot be written is the exception Laravel answers with 500.
+pub fn log(level: &str, message: &str, context: &[(&str, LogValue)]) {
+    let channel = &settings().log;
+    if log_level(level).is_none_or(|number| number < channel.level) {
+        return;
+    }
+    let record = log_record(
+        &log_time(),
+        &channel.name,
+        level,
+        message,
+        context,
+        channel.placeholders,
+    );
+    let path = std::path::Path::new(&channel.path);
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(record.as_bytes()))
+        .unwrap_or_else(|error| {
+            panic!("The stream or file \"{}\" could not be opened: {error}", channel.path)
+        });
+}
+
+/// The time in UTC as `Y-m-d H:i:s`.
+fn log_time() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let days = i64::try_from(seconds / 86_400).unwrap_or_default();
+    let rest = seconds % 86_400;
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+/// `PsrLogMessageProcessor`: each `{<key>}` of a context key takes the value as `strtr`
+/// writes it, the longest match first at each place, never again inside a value.
+fn placeholders(message: &str, context: &[(&str, LogValue)]) -> String {
+    if !message.contains('{') {
+        return message.to_owned();
+    }
+    let pairs: Vec<(String, String)> = context
+        .iter()
+        .map(|(key, value)| {
+            let text = match value {
+                LogValue::Null | LogValue::Bool(false) => String::new(),
+                LogValue::Bool(true) => "1".to_owned(),
+                LogValue::Int(number) => number.to_string(),
+                LogValue::Text(text) => text.clone(),
+            };
+            (format!("{{{key}}}"), text)
+        })
+        .filter(|(placeholder, _)| message.contains(placeholder.as_str()))
+        .collect();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < message.len() {
+        let rest = &message[at..];
+        match pairs
+            .iter()
+            .filter(|(placeholder, _)| rest.starts_with(placeholder.as_str()))
+            .max_by_key(|(placeholder, _)| placeholder.len())
+        {
+            Some((placeholder, text)) => {
+                out.push_str(text);
+                at += placeholder.len();
+            }
+            None => {
+                let next = rest.chars().next().map_or(1, char::len_utf8);
+                out.push_str(&rest[..next]);
+                at += next;
+            }
+        }
+    }
+    out
+}
+
+/// The record of Laravel's `single` channel: `PsrLogMessageProcessor` when `placeholders`,
+/// then `LineFormatter`'s parsed template
+/// `[%datetime%] %channel%.%level_name%: %message% %context% %extra%\n`, each part written
+/// once, so a `%..%` inside a value stays, with an empty context and extra left out.
+/// Public for the test that compares it with Monolog.
+pub fn log_record(
+    time: &str,
+    channel: &str,
+    level: &str,
+    message: &str,
+    context: &[(&str, LogValue)],
+    placeholders: bool,
+) -> String {
+    let message = if placeholders {
+        self::placeholders(message, context)
+    } else {
+        message.to_owned()
+    };
+    let context = if context.is_empty() {
+        String::new()
+    } else {
+        inline_breaks(&log_json(context))
+    };
+    format!(
+        "[{}] {}.{}: {} {context} \n",
+        inline_breaks(time),
+        inline_breaks(channel),
+        level.to_ascii_uppercase(),
+        inline_breaks(&message)
+    )
+}
+
+/// `replaceNewlines` with inline line breaks: in a text that starts with `{` or `[`, each
+/// `\r` or `\n` escape not after a backslash becomes a line feed.
+fn inline_breaks(text: &str) -> String {
+    if !text.starts_with(['{', '[']) {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'\\'
+            && matches!(bytes.get(at + 1), Some(b'r' | b'n'))
+            && (at == 0 || bytes[at - 1] != b'\\')
+        {
+            out.push(b'\n');
+            at += 2;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// The context's JSON as Monolog writes it: `JSON_UNESCAPED_SLASHES` and
+/// `JSON_UNESCAPED_UNICODE`, which still escape U+2028 and U+2029.
+fn log_json(context: &[(&str, LogValue)]) -> String {
+    let string = |text: &str| {
+        let mut out = String::from("\"");
+        for c in text.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\u{8}' => out.push_str("\\b"),
+                '\u{c}' => out.push_str("\\f"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\u{2028}' => out.push_str("\\u2028"),
+                '\u{2029}' => out.push_str("\\u2029"),
+                c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let pairs: Vec<String> = context
+        .iter()
+        .map(|(key, value)| {
+            let value = match value {
+                LogValue::Null => "null".to_owned(),
+                LogValue::Bool(flag) => flag.to_string(),
+                LogValue::Int(number) => number.to_string(),
+                LogValue::Text(text) => string(text),
+            };
+            format!("{}:{value}", string(key))
+        })
+        .collect();
+    format!("{{{}}}", pairs.join(","))
 }
 
 /// What the response cache reads from `config/responsecache.php` (P2R-771, P2R-772).
@@ -1304,6 +1539,44 @@ pub fn start() -> Result<(), String> {
     if !matches!(&dsn, Value::Null) && dsn != Value::Text(String::new()) {
         return Err(refused("sentry.dsn", &dsn));
     }
+    // `Log` writes to the `single` channel only, directly or as a stack's one channel
+    // (P2R-910).
+    let default = value("logging.default");
+    let single = Value::Text("single".to_owned());
+    let served_channel = default == single
+        || (default == Value::Text("stack".to_owned())
+            && value("logging.channels.stack.driver") == Value::Text("stack".to_owned())
+            && value("logging.channels.stack.channels") == Value::List(vec![single.clone()]));
+    if !served_channel {
+        return Err(refused("logging.default", &default));
+    }
+    let driver = value("logging.channels.single.driver");
+    if driver != single {
+        return Err(refused("logging.channels.single.driver", &driver));
+    }
+    let path = match value("logging.channels.single.path") {
+        Value::Text(path) => path,
+        other => return Err(refused("logging.channels.single.path", &other)),
+    };
+    let level = match value("logging.channels.single.level") {
+        Value::Text(level) if log_level(&level).is_some() => log_level(&level).unwrap_or(100),
+        other => return Err(refused("logging.channels.single.level", &other)),
+    };
+    let placeholders = match value("logging.channels.single.replace_placeholders") {
+        Value::Bool(flag) => flag,
+        Value::Null => false,
+        other => return Err(refused("logging.channels.single.replace_placeholders", &other)),
+    };
+    let channel_name = match value("app.env") {
+        Value::Text(name) => name,
+        other => return Err(refused("app.env", &other)),
+    };
+    let log = LogChannel {
+        path,
+        level,
+        placeholders,
+        name: channel_name,
+    };
     let cipher = value("app.cipher");
     if !matches!(&cipher, Value::Text(text) if text.eq_ignore_ascii_case("aes-256-cbc")) {
         return Err(refused("app.cipher", &cipher));
@@ -1403,6 +1676,7 @@ pub fn start() -> Result<(), String> {
         cookie,
         app_name,
         cache,
+        log,
     });
     Ok(())
 }

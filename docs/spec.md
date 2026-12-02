@@ -8223,7 +8223,10 @@ random token.
   `EsmtpTransport` sends it: connect to `host`:`port` within `timeout`
   seconds (implicit TLS when `scheme` is `smtps` or the port is 465);
   read the greeting; `EHLO <local_domain>`; `STARTTLS` when the server
-  offers it and no TLS runs yet, then `EHLO` again; when `username` is
+  offers it and no TLS runs yet, then `EHLO` again; with the mailer's
+  `require_tls` true (as `FILTER_VALIDATE_BOOL` reads it) and no TLS
+  running, a `TransportException` `TLS required but neither TLS or
+  STARTTLS are in use.` before any login; when `username` is
   set, each of `LOGIN` and `PLAIN` that the server offers, in that order,
   `PLAIN` as the Base64 of `<username>\0<username>\0<password>`, with
   `RSET` after a refusal; `MAIL FROM:<from>`, `RCPT TO:<to>`, `DATA`, the

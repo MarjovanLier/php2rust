@@ -748,7 +748,12 @@ requirement IDs.
   - Mail of P2R-918: under symfony/mime 8.1.10, a display name `0` is left
     out, where 7.4.24 and the Rust write it; a domain above ASCII that
     ICU's `idn_to_ascii` refuses for a reason other than its length gives
-    the `idna` crate's verdict; only the `log` mailer sends.
+    the `idna` crate's verdict; the `smtp` mailer of P2R-921 checks a
+    TLS server against the Mozilla roots of `webpki-roots`, where PHP reads
+    the system's store, offers no `CRAM-MD5` or `XOAUTH2`, and names a host
+    that does not resolve as `Name or service not known`; its
+    `TransportException` sits under PHP's `RuntimeException`, without
+    Symfony's own `RuntimeException` between them.
   - A site's admin panel path and Livewire's paths (P2R-919): the
     converted server answers them as its own routes do, where PHP serves
     the panel; the split deployment sends them to PHP.
@@ -8213,6 +8218,32 @@ random token.
   4.4.8 on PHP 8.6 on 2 Dec 2026: with the attribute, its pages agree
   byte for byte with PHP's, apart from the request time in the sitemap
   and in `/up`.
+- **P2R-921** The mail of P2R-918 MUST also go through a mailer whose
+  `transport` is `smtp` and whose `url` is null, as Symfony's
+  `EsmtpTransport` sends it: connect to `host`:`port` within `timeout`
+  seconds (implicit TLS when `scheme` is `smtps` or the port is 465);
+  read the greeting; `EHLO <local_domain>`; `STARTTLS` when the server
+  offers it and no TLS runs yet, then `EHLO` again; when `username` is
+  set, each of `LOGIN` and `PLAIN` that the server offers, in that order,
+  `PLAIN` as the Base64 of `<username>\0<username>\0<password>`, with
+  `RSET` after a refusal; `MAIL FROM:<from>`, `RCPT TO:<to>`, `DATA`, the
+  message with its body in quoted-printable as `quoted_printable_encode()`
+  and Symfony's `QpContentEncoder` write it, each `\n.` written `\n..`,
+  then `\r\n.\r\n`; and `QUIT`. Over SMTP the `Message-ID` header comes
+  after `Subject`, before `MIME-Version` and `Date`. A failure throws
+  `Symfony\Component\Mailer\Exception\TransportException` with
+  Symfony's message: `Connection could not be established with host
+  "<host>:<port>": stream_socket_client(): Unable to connect to
+  <host>:<port> (Connection refused)`; `Failed to authenticate on SMTP
+  server with username "<username>" using the following authenticators:
+  ..` naming each one's reply; or, as `UnexpectedResponseException`
+  under it, `Expected response code "<codes>" but got code "<code>", with
+  message "<reply>".`, after `RSET` and `QUIT`. Measured with an SMTP
+  sink on PHP 8.3 and 8.6 on 2 Dec 2026: a sent message, a refused login
+  and a refused recipient; a crate test fuzzes the body encoding against
+  `QpContentEncoder`. TLS checks the server against the Mozilla roots of
+  `webpki-roots` (P2R-60), and no sink offers TLS, so `STARTTLS` and
+  `smtps` are not measured.
 
 ## Spec checklist
 

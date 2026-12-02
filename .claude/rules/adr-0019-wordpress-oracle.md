@@ -4,9 +4,9 @@ paths:
   - "scripts/*.sh"
 ---
 
-# ADR 0017: The PHP oracle of a WordPress site
+# ADR 0019: The PHP oracle of a WordPress site
 
-Rationale: `docs/adr/0017-the-oracle-of-a-wordpress-site.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
+Rationale: `docs/adr/0019-the-oracle-of-a-wordpress-site.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
 Implemented in part (the site, `run.sh`, the plugin fetch), and CI's fetch of WordPress and the licence of the site's files wait for the owner: these checks apply to the work on the demo site and its fixtures.
 

@@ -878,7 +878,7 @@ quotes the report's counts; the report stays in the corpus.
 `scripts/corpus.sh` also fetches the SQLite Database Integration plugin (3.1.3, or the
 version that `PHP2RUST_SQLITE` names) and checks each file against the SHA-256 list that
 wordpress.org publishes. `tests/differential/apps/wordpress` is a small site written by
-hand, a classic theme and a plugin (ADR 0017). `run.sh` assembles it on the corpus
+hand, a classic theme and a plugin (ADR 0019). `run.sh` assembles it on the corpus
 release in a temporary directory, installs it on SQLite, serves it with `php -S` and saves
 each page with WordPress's debug log:
 

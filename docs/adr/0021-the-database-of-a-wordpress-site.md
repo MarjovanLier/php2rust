@@ -2,7 +2,7 @@
 
 Status: proposed on 28 Nov 2026; the database and its runtime dependency are the owner's to decide, as ADR 0014's are for Laravel.
 
-The PHP oracle of the demo site (ADR 0017) runs WordPress on SQLite through the SQLite Database Integration plugin: WordPress writes MySQL's dialect, and the plugin's driver translates each query for SQLite. The recommendation is that a converted site opens the SQLite database that the oracle's install created, through `rusqlite` at an exact version as ADR 0014 recommends for Laravel, so the schema has one source (WordPress's install on the plugin), and the Rust model of ADR 0018 issues SQLite's SQL that gives the rows that WordPress's queries give through the plugin. MySQL, WordPress's own database, would follow as its own decision with a MySQL oracle in CI.
+The PHP oracle of the demo site (ADR 0019) runs WordPress on SQLite through the SQLite Database Integration plugin: WordPress writes MySQL's dialect, and the plugin's driver translates each query for SQLite. The recommendation is that a converted site opens the SQLite database that the oracle's install created, through `rusqlite` at an exact version as ADR 0014 recommends for Laravel, so the schema has one source (WordPress's install on the plugin), and the Rust model of ADR 0020 issues SQLite's SQL that gives the rows that WordPress's queries give through the plugin. MySQL, WordPress's own database, would follow as its own decision with a MySQL oracle in CI.
 
 What the Rust must match, for the spec to fix with each modelled function:
 
@@ -22,7 +22,7 @@ This ADR is not implemented yet.
 
 ## Considered Options
 
-- MySQL or MariaDB, as WordPress runs in production: rejected for now. The oracle would need a MySQL service in CI and the Rust a MySQL driver, a second new dependency, and a converted site's rows would then differ from the SQLite oracle of ADR 0017; it can follow as its own decision.
+- MySQL or MariaDB, as WordPress runs in production: rejected for now. The oracle would need a MySQL service in CI and the Rust a MySQL driver, a second new dependency, and a converted site's rows would then differ from the SQLite oracle of ADR 0019; it can follow as its own decision.
 - Keep the in-memory store of P2R-410 and load the rows at start: rejected, because a page request writes rows (the cron and widget options above), and WordPress's state lives in the database between requests.
 - Have the Rust create the schema itself from WordPress's `dbDelta` statements: rejected, because those statements are MySQL's dialect, and the plugin's translation of them, which the oracle runs, is code php2rust would have to copy.
 
@@ -34,4 +34,4 @@ This ADR is not implemented yet.
 
 ## Spec changes for the implementing work
 
-A requirement for the database file a converted site opens, one per modelled query in the WordPress section of ADR 0018, and P2R-243's list of output crates.
+A requirement for the database file a converted site opens, one per modelled query in the WordPress section of ADR 0020, and P2R-243's list of output crates.

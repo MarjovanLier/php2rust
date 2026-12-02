@@ -15,7 +15,7 @@ A converted WordPress site serves what a visitor who is not logged in reads: the
 - plugins other than the site's own, must-use plugins and drop-ins other than the SQLite plugin's `db.php`;
 - translations other than English.
 
-The site's configuration reaches the Rust as config does for Laravel (ADR 0015): `wp-config.php`'s `define()`s of literals and `getenv()` calls, read once at start, and `$table_prefix`; any other code there stops. The home URL is part of it (ADR 0020).
+The site's configuration reaches the Rust as config does for Laravel (ADR 0015): `wp-config.php`'s `define()`s of literals and `getenv()` calls, read once at start, and `$table_prefix`; any other code there stops. The home URL is part of it (ADR 0022).
 
 A WordPress site answers any URL, so a converted site meets requests it does not serve. Open decision for the owner, which this record does not take:
 
@@ -25,9 +25,9 @@ A WordPress site answers any URL, so a converted site meets requests it does not
 
 Facts this rests on, checked on 28 Nov 2026 with PHP 8.5.13:
 
-- The demo site's six requests use only the parts in the first paragraph (ADR 0020).
+- The demo site's six requests use only the parts in the first paragraph (ADR 0022).
 - On the demo site, `/wp-admin/` answers 302 to `wp-login.php?redirect_to=..&reauth=1` and `wp-login.php` answers 200, both from a server on a port other than the home URL's; a search (`/?s=notes`) on the home URL's port answers 200 with the theme's `index.php` (its `<h1>Latest posts</h1>`).
-- The first request of the home page wrote the `cron` option although `DISABLE_WP_CRON` is set, because that setting stops WordPress from running events, not from scheduling them (ADR 0019).
+- The first request of the home page wrote the `cron` option although `DISABLE_WP_CRON` is set, because that setting stops WordPress from running events, not from scheduling them (ADR 0021).
 - Each page's `wp_head()` prints links to the REST API, oEmbed and the comments feed, which a converted page must print although their targets stay out.
 
 Not checked: which of the excluded parts the owner's own WordPress sites use most, what PHP's WordPress answers for the other excluded paths, and which events the first request schedules.
@@ -37,7 +37,7 @@ This ADR is not implemented yet.
 ## Considered Options
 
 - Convert login and wp-admin early: rejected, because they keep state that both sides would share byte for byte (cookies signed with the keys of `wp-config.php`, sessions in `wp_usermeta`) and the demo site needs none of them to serve its pages.
-- Convert block themes first, as WordPress's default themes are: rejected, because a block theme is a second language (block markup and `theme.json`) that core renders, which is core code ADR 0018 leaves out.
+- Convert block themes first, as WordPress's default themes are: rejected, because a block theme is a second language (block markup and `theme.json`) that core renders, which is core code ADR 0020 leaves out.
 
 ## Consequences
 

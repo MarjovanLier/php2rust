@@ -4,9 +4,9 @@ paths:
   - "tests/differential/**"
 ---
 
-# ADR 0021: What a converted WordPress site leaves out
+# ADR 0023: What a converted WordPress site leaves out
 
-Rationale: `docs/adr/0021-what-a-converted-wordpress-site-leaves-out.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
+Rationale: `docs/adr/0023-what-a-converted-wordpress-site-leaves-out.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
 Not implemented yet, and the answer to a request outside a site's scope waits for the owner: these checks apply to the work that converts a site.
 

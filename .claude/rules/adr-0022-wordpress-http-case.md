@@ -3,9 +3,9 @@ paths:
   - "tests/**"
 ---
 
-# ADR 0020: The http case of a WordPress site
+# ADR 0022: The http case of a WordPress site
 
-Rationale: `docs/adr/0020-the-http-case-of-a-wordpress-site.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
+Rationale: `docs/adr/0022-the-http-case-of-a-wordpress-site.md`. The ADR wins on conflict; change this file in the same commit as the ADR.
 
 Not implemented yet: these checks apply to the work that adds site fixtures.
 

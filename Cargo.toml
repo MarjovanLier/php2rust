@@ -41,6 +41,9 @@ fancy-regex = "=0.20.2"
 # The differential harness reads its JSON fixtures (P2R-601); it was already in the
 # lockfile through Mago.
 serde_json = "=1.0.152"
+# The harness's SMTP sink offers STARTTLS and implicit TLS (P2R-921), at the release the
+# site crates' mail module uses.
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 
 # The dependencies keep no debug info in a dev or test build, which made target/ grow past
 # 40 GB with the app crates the tests build; php2rust's own code keeps it.

@@ -60,10 +60,19 @@ mod smtp {
         host: String,
     }
 
-    /// A TLS client of the Mozilla roots of `webpki-roots` for `host` over `stream`.
+    /// A TLS client for `host` over `stream` that trusts the Mozilla roots of `webpki-roots`
+    /// and the certificates of the PEM file `SSL_CERT_FILE` names, as PHP's OpenSSL reads
+    /// that file when php.ini sets no `openssl.cafile` (P2R-921).
     fn tls(host: &str, stream: TcpStream) -> Result<Link, String> {
+        use ::rustls::pki_types::pem::PemObject;
         let mut roots = ::rustls::RootCertStore::empty();
         roots.extend(::webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // OpenSSL skips a file it cannot read, and so does this.
+        if let Some(file) = std::env::var_os("SSL_CERT_FILE").filter(|file| !file.is_empty())
+            && let Ok(certificates) = ::rustls::pki_types::CertificateDer::pem_file_iter(file)
+        {
+            roots.add_parsable_certificates(certificates.flatten());
+        }
         let config = ::rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
             ::rustls::crypto::ring::default_provider(),
         ))
@@ -73,8 +82,16 @@ mod smtp {
         .with_no_client_auth();
         let name = ::rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|error| error.to_string())?;
-        let connection = ::rustls::ClientConnection::new(std::sync::Arc::new(config), name)
+        let mut connection = ::rustls::ClientConnection::new(std::sync::Arc::new(config), name)
             .map_err(|error| error.to_string())?;
+        // The handshake ends here, as PHP's does, so a refused certificate fails the TLS step
+        // and not the command after it.
+        let mut stream = stream;
+        while connection.is_handshaking() {
+            connection
+                .complete_io(&mut stream)
+                .map_err(|error| error.to_string())?;
+        }
         Ok(Link::Tls(Box::new(::rustls::StreamOwned::new(connection, stream))))
     }
 
@@ -161,7 +178,12 @@ mod smtp {
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(timeout));
         let link = if settings.implicit_tls {
-            tls(&settings.host, stream).map_err(|reason| refused(&reason))?
+            tls(&settings.host, stream).map_err(|reason| {
+                (
+                    TRANSPORT,
+                    format!("Connection could not be established with host \"{url}\": stream_socket_client(): {reason}"),
+                )
+            })?
         } else {
             Link::Plain(stream)
         };
@@ -181,7 +203,7 @@ mod smtp {
             let Link::Plain(stream) = session.reader.into_inner() else {
                 return Err((TRANSPORT, "TLS is already running.".to_string()));
             };
-            let link = tls(&settings.host, stream).map_err(|reason| (TRANSPORT, format!("Unable to connect with STARTTLS: {reason}")))?;
+            let link = tls(&settings.host, stream).map_err(|reason| (TRANSPORT, format!("Unable to connect with STARTTLS: stream_socket_enable_crypto(): {reason}")))?;
             session = Session {
                 reader: BufReader::new(link),
                 host: settings.host.clone(),

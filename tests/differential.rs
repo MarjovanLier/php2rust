@@ -144,8 +144,15 @@ struct Fixture {
     service: Option<Vec<String>>,
     // Settings both servers of an app fixture get, such as the mailer (P2R-921).
     env: Vec<(String, String)>,
+    // The TLS the SMTP sink offers, one of `TLS_CASES` (P2R-921).
+    tls: Option<String>,
     cases: Vec<Map<String, Value>>,
 }
+
+/// The TLS cases of the SMTP sink: `starttls` and `implicit` with a certificate for
+/// `127.0.0.1` that both sides trust through `SSL_CERT_FILE`, `untrusted` without the
+/// variable, and `other-host` with a trusted certificate for another name (P2R-921).
+const TLS_CASES: [&str; 4] = ["starttls", "implicit", "untrusted", "other-host"];
 
 impl Fixture {
     /// The directory of a directory subject, which may hold `migrations/`.
@@ -193,7 +200,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
     let mut top = if app {
         // A site app's answers carry random cookies, which masks replace (P2R-611).
         vec![
-            "app", "php", "cases", "masks", "seed", "log", "service", "env",
+            "app", "php", "cases", "masks", "seed", "log", "service", "env", "tls",
         ]
     } else {
         vec!["subject", "php", "laravel", "cases"]
@@ -284,6 +291,11 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
             .ok_or("env is not an object of strings")?,
         Some(_) => return Err("env is not an object of strings".to_owned()),
     };
+    let tls = match object.get("tls") {
+        None => None,
+        Some(Value::String(case)) if TLS_CASES.contains(&case.as_str()) => Some(case.clone()),
+        Some(_) => return Err(format!("tls is not one of {}", TLS_CASES.join(", "))),
+    };
     let cases = cases(if app { "http" } else { tier }, object.get("cases"))?;
     Ok(Fixture {
         tier: tier.to_owned(),
@@ -298,6 +310,7 @@ fn load(tier: &str, path: &Path) -> Result<Fixture, String> {
         log,
         service,
         env,
+        tls,
         cases,
     })
 }
@@ -1210,12 +1223,21 @@ fn http(fixture: &Fixture) -> Result<(), String> {
     let service = Service::start()?;
     let check_url = format!("http://127.0.0.1:{}/check", service.port);
     // The SMTP sink both sides' mail reaches when the fixture's `env` picks `smtp` (P2R-921).
-    let sink = Service::sink()?;
+    let sink = Service::sink(fixture.tls.as_deref())?;
     let mut shared: Vec<(String, String)> = vec![
         ("CHECK_URL".to_owned(), check_url.clone()),
         ("MAIL_HOST".to_owned(), "127.0.0.1".to_owned()),
         ("MAIL_PORT".to_owned(), sink.port.to_string()),
     ];
+    // Both sides trust the sink's CA through the variable PHP's OpenSSL reads, which `-n`
+    // leaves in force by setting no `openssl.cafile`.
+    if fixture.tls.is_some() && fixture.tls.as_deref() != Some("untrusted") {
+        let ca = certificates()?.join("ca.pem");
+        shared.push((
+            "SSL_CERT_FILE".to_owned(),
+            ca.to_string_lossy().into_owned(),
+        ));
+    }
     shared.extend(fixture.env.iter().cloned());
     let in_app = |args: &[&str]| {
         let mut command = Command::new(php());
@@ -1223,6 +1245,7 @@ fn http(fixture: &Fixture) -> Result<(), String> {
             .args(php_flags())
             .args(args)
             .current_dir(&fixture.subject)
+            .env_remove("SSL_CERT_FILE")
             .envs(app_env(&php_database))
             .envs(shared.iter().map(|(key, value)| (key, value)));
         command
@@ -1300,6 +1323,7 @@ fn http(fixture: &Fixture) -> Result<(), String> {
         .arg(format!("127.0.0.1:{port}"))
         // From the app's directory, as `php -S` runs (P2R-611).
         .current_dir(&fixture.subject)
+        .env_remove("SSL_CERT_FILE")
         .envs(app_env(&rust_database))
         .envs(shared.iter().map(|(key, value)| (key, value)))
         .stdout(Stdio::null())
@@ -1562,23 +1586,138 @@ fn service_answer(mut stream: TcpStream, requests: &std::sync::Mutex<Vec<String>
 }
 
 /// An SMTP sink that the site demo's mail reaches over SMTP (P2R-921): it offers `AUTH
-/// PLAIN LOGIN` and no `STARTTLS`, takes only `user` with `secret`, refuses the recipient
-/// `reject@example.test`, and records every line a client sends.
+/// PLAIN LOGIN`, and `STARTTLS` or implicit TLS when the fixture's `tls` asks, takes only
+/// `user` with `secret`, refuses the recipient `reject@example.test`, and records every
+/// line a client sends, inside TLS too.
 struct Sink {
     port: u16,
     lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// The TLS a sink offers: its server settings, and whether TLS starts at connect.
+#[derive(Clone)]
+struct SinkTls {
+    config: std::sync::Arc<rustls::ServerConfig>,
+    implicit: bool,
+}
+
+/// A CA and two server certificates, `good` for `127.0.0.1` and `localhost` and `other`
+/// for `other.test`, made once per run with `openssl`, so no key is committed (P2R-921).
+fn certificates() -> Result<&'static PathBuf, String> {
+    static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        // A new directory of this run alone: `create_dir` refuses one that another user
+        // made first under the same name.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.subsec_nanos())
+            .unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("php2rust-tls-{}-{nanos}", std::process::id()));
+        fs::create_dir(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+        let openssl = |args: &[&str]| -> Result<(), String> {
+            let out = Command::new("openssl")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .map_err(|err| format!("openssl: {err}"))?;
+            if out.status.success() {
+                Ok(())
+            } else {
+                Err(format!("openssl {}: {}", args.join(" "), text(&out.stderr)))
+            }
+        };
+        let curve = [
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+        ];
+        let mut ca = vec!["req", "-x509"];
+        ca.extend(curve);
+        ca.extend(["-keyout", "ca.key", "-out", "ca.pem", "-days", "2"]);
+        ca.extend(["-subj", "/CN=php2rust sink CA"]);
+        openssl(&ca)?;
+        for (name, names) in [
+            ("good", "IP:127.0.0.1,DNS:localhost"),
+            ("other", "DNS:other.test"),
+        ] {
+            let ext = format!("subjectAltName={names}\nbasicConstraints=CA:FALSE\n");
+            fs::write(dir.join(format!("{name}.ext")), ext).map_err(|err| err.to_string())?;
+            let (key, csr, pem) = (
+                format!("{name}.key"),
+                format!("{name}.csr"),
+                format!("{name}.pem"),
+            );
+            let subject = format!("/CN={name}");
+            let mut request = vec!["req"];
+            request.extend(curve);
+            request.extend(["-keyout", &key, "-out", &csr, "-subj", &subject]);
+            openssl(&request)?;
+            let extfile = format!("{name}.ext");
+            openssl(&[
+                "x509",
+                "-req",
+                "-in",
+                &csr,
+                "-CA",
+                "ca.pem",
+                "-CAkey",
+                "ca.key",
+                "-CAcreateserial",
+                "-out",
+                &pem,
+                "-days",
+                "2",
+                "-extfile",
+                &extfile,
+            ])?;
+        }
+        Ok(dir)
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+/// The sink's TLS for a fixture's `tls` case.
+fn sink_tls(case: &str) -> Result<SinkTls, String> {
+    use rustls::pki_types::pem::PemObject;
+    let dir = certificates()?;
+    let name = if case == "other-host" {
+        "other"
+    } else {
+        "good"
+    };
+    let chain = rustls::pki_types::CertificateDer::pem_file_iter(dir.join(format!("{name}.pem")))
+        .map_err(|err| err.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())?;
+    let key = rustls::pki_types::PrivateKeyDer::from_pem_file(dir.join(format!("{name}.key")))
+        .map_err(|err| err.to_string())?;
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|err| err.to_string())?
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .map_err(|err| err.to_string())?;
+    Ok(SinkTls {
+        config: std::sync::Arc::new(config),
+        implicit: case == "implicit",
+    })
+}
+
 impl Service {
-    /// The SMTP sink beside the check service.
-    fn sink() -> Result<Sink, String> {
-        Sink::start()
+    /// The SMTP sink beside the check service, with the TLS of the fixture's `tls` case.
+    fn sink(tls: Option<&str>) -> Result<Sink, String> {
+        Sink::start(tls.map(sink_tls).transpose()?)
     }
 }
 
 impl Sink {
-    fn start() -> Result<Sink, String> {
+    fn start(tls: Option<SinkTls>) -> Result<Sink, String> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|err| err.to_string())?;
         let port = listener.local_addr().map_err(|err| err.to_string())?.port();
         listener
@@ -1591,8 +1730,8 @@ impl Sink {
             while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let kept = kept.clone();
-                        std::thread::spawn(move || sink_session(stream, &kept));
+                        let (kept, tls) = (kept.clone(), tls.clone());
+                        std::thread::spawn(move || sink_session(stream, &kept, tls.as_ref()));
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(10)),
                 }
@@ -1618,17 +1757,40 @@ impl Drop for Sink {
     }
 }
 
+/// A sink connection, plain or inside TLS.
+trait Duplex: Read + Write + Send {}
+impl<T: Read + Write + Send> Duplex for T {}
+
+type SinkLink = std::io::BufReader<Box<dyn Duplex>>;
+
+/// `stream` inside the sink's TLS; the handshake runs at the first read.
+fn secured(stream: &TcpStream, tls: &SinkTls) -> Option<SinkLink> {
+    let connection = rustls::ServerConnection::new(tls.config.clone()).ok()?;
+    let stream = stream.try_clone().ok()?;
+    let link: Box<dyn Duplex> = Box::new(rustls::StreamOwned::new(connection, stream));
+    Some(std::io::BufReader::new(link))
+}
+
 /// One SMTP session of the sink.
-fn sink_session(stream: TcpStream, lines: &std::sync::Mutex<Vec<String>>) {
+fn sink_session(stream: TcpStream, lines: &std::sync::Mutex<Vec<String>>, tls: Option<&SinkTls>) {
     use std::io::BufRead;
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
+    let mut secure = tls.is_some_and(|tls| tls.implicit);
+    let mut reader: SinkLink = match tls {
+        Some(tls) if secure => match secured(&stream, tls) {
+            Some(link) => link,
+            None => return,
+        },
+        _ => match stream.try_clone() {
+            Ok(plain) => std::io::BufReader::new(Box::new(plain) as Box<dyn Duplex>),
+            Err(_) => return,
+        },
     };
-    let mut reader = std::io::BufReader::new(stream);
-    let mut say = |text: &str| {
-        let _ = writer.write_all(format!("{text}\r\n").as_bytes());
+    let say = |reader: &mut SinkLink, text: &str| {
+        let link = reader.get_mut();
+        let _ = link.write_all(format!("{text}\r\n").as_bytes());
+        let _ = link.flush();
     };
     let record = |line: &str| {
         lines
@@ -1636,7 +1798,7 @@ fn sink_session(stream: TcpStream, lines: &std::sync::Mutex<Vec<String>>) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(line.to_owned());
     };
-    say("220 sink.test ESMTP");
+    say(&mut reader, "220 sink.test ESMTP");
     // `login` holds the answers to `AUTH LOGIN`'s challenges while it runs.
     let (mut data, mut login): (bool, Option<Vec<String>>) = (false, None);
     let mut line = String::new();
@@ -1650,56 +1812,73 @@ fn sink_session(stream: TcpStream, lines: &std::sync::Mutex<Vec<String>>) {
         if data {
             if line == ".\r\n" {
                 data = false;
-                say("250 2.0.0 Ok: queued as ABC123");
+                say(&mut reader, "250 2.0.0 Ok: queued as ABC123");
             }
             continue;
         }
         let command = line.trim_end();
         if command == "AUTH LOGIN" {
             login = Some(Vec::new());
-            say("334 VXNlcm5hbWU6");
+            say(&mut reader, "334 VXNlcm5hbWU6");
             continue;
         }
         if let Some(answers) = login.as_mut() {
             answers.push(command.to_owned());
             if answers.len() == 1 {
-                say("334 UGFzc3dvcmQ6");
+                say(&mut reader, "334 UGFzc3dvcmQ6");
             } else {
                 // `user` and `secret` in Base64.
                 let fine = answers.as_slice() == ["dXNlcg==", "c2VjcmV0"];
                 login = None;
-                say(if fine {
+                let reply = if fine {
                     "235 2.7.0 Authentication successful"
                 } else {
                     "535 5.7.8 Authentication failed"
-                });
+                };
+                say(&mut reader, reply);
             }
             continue;
         }
         let verb = command.get(..4).unwrap_or(command).to_ascii_uppercase();
-        match verb.as_str() {
+        let reply = match verb.as_str() {
             "EHLO" => {
-                say("250-sink.test");
-                say("250-AUTH PLAIN LOGIN");
-                say("250 8BITMIME");
+                say(&mut reader, "250-sink.test");
+                if tls.is_some() && !secure {
+                    say(&mut reader, "250-STARTTLS");
+                }
+                say(&mut reader, "250-AUTH PLAIN LOGIN");
+                "250 8BITMIME"
             }
-            "AUTH" => say(if command == "AUTH PLAIN dXNlcgB1c2VyAHNlY3JldA==" {
+            "STAR" if command.eq_ignore_ascii_case("STARTTLS") && !secure => {
+                let Some(tls) = tls else {
+                    say(&mut reader, "502 5.5.2 Error");
+                    continue;
+                };
+                say(&mut reader, "220 2.0.0 Ready to start TLS");
+                match secured(&stream, tls) {
+                    Some(link) => reader = link,
+                    None => return,
+                }
+                secure = true;
+                continue;
+            }
+            "AUTH" if command == "AUTH PLAIN dXNlcgB1c2VyAHNlY3JldA==" => {
                 "235 2.7.0 Authentication successful"
-            } else {
-                "535 5.7.8 Authentication failed"
-            }),
-            "RCPT" if command.contains("<reject@example.test>") => say("550 5.1.1 No such user"),
-            "MAIL" | "RCPT" | "RSET" | "NOOP" => say("250 2.1.0 Ok"),
+            }
+            "AUTH" => "535 5.7.8 Authentication failed",
+            "RCPT" if command.contains("<reject@example.test>") => "550 5.1.1 No such user",
+            "MAIL" | "RCPT" | "RSET" | "NOOP" => "250 2.1.0 Ok",
             "DATA" => {
                 data = true;
-                say("354 End data with <CR><LF>.<CR><LF>");
+                "354 End data with <CR><LF>.<CR><LF>"
             }
             "QUIT" => {
-                say("221 2.0.0 Bye");
+                say(&mut reader, "221 2.0.0 Bye");
                 return;
             }
-            _ => say("502 5.5.2 Error"),
-        }
+            _ => "502 5.5.2 Error",
+        };
+        say(&mut reader, reply);
     }
 }
 

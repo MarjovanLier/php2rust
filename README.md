@@ -802,8 +802,9 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   the array, the Rust null.
 - A converted site's HTTP client (`Http::asForm()->post(..)`): the text after `cURL error
   <n>:` follows curl 8 and differs under another libcurl; a failure other than an unknown
-  host, a refused connection, a timeout or an empty answer gives `cURL error 56` with the
-  client's own text; https checks the server against the Mozilla roots of `webpki-roots`,
+  host, a connection that cannot be made, a timeout or an empty answer gives `cURL error 56`
+  with the client's own text; the URL after `for` keeps its path as written, where PSR-7
+  percent-encodes a space or `é`; https checks the server against the Mozilla roots of `webpki-roots`,
   not the system's store; no proxy from the environment is used; the connect time also
   bounds the host lookup; a relative `Location` with `.` or `..`, one Guzzle refuses and
   one of another scheme join the request's URL as text; the site's one thread waits for each

@@ -739,7 +739,8 @@ requirement IDs.
   - The HTTP client of P2R-913: the text after `cURL error <n>:` follows
     curl 8 and differs from PHP's under another libcurl; a failure
     outside the four numbers gives `cURL error 56` with the client's own
-    text; https checks the server against the Mozilla roots of
+    text; the URL after `for` keeps its path as written, where PSR-7
+    percent-encodes characters such as a space or `é`; https checks the server against the Mozilla roots of
     `webpki-roots`, where curl reads the system's store; no proxy from
     the environment is used; the connect time also bounds the host
     lookup; a relative `Location` with `.` or `..` segments, one that
@@ -8071,8 +8072,13 @@ random token.
   base_uri.` for a URL without both, and otherwise libcurl's message
   `cURL error <n>: <text> (see
   https://curl.se/libcurl/c/libcurl-errors.html) for <url>`, `<n>` 6 for
-  a host that does not resolve, 7 for a refused connection, 28 when a
-  time runs out and 52 for an empty answer. The two classes are in the
+  a host that does not resolve, 7 when the connection is refused or not
+  permitted or its host or network cannot be reached, 28 when a time
+  runs out and 52 for an empty answer. Code 7's text names the host as
+  `<host>:<port>`, without the brackets of an IPv6 address and with the
+  scheme's port (80, or 443 for `https`) when the URL names none. The
+  `<url>` after `for` is the request's URL with its scheme and host in
+  lower case, its user info as `***` and no query or fragment. The two classes are in the
   class tree only when the call converts or a `catch` names one of them,
   and `throw new` of either stops, as P2R-420's classes do. Any other
   form of `Http` stops with `Http converts only as $<v> =
@@ -8082,7 +8088,12 @@ random token.
   2026: the body of `x y+z&w=v~é`, an empty string, null and
   `line\nbreak*-._!'()`, the 302 and 307 redirects, a redirect loop, an
   empty answer, a timeout, a refused port, an unknown host and a URL
-  without a scheme, with guzzlehttp/guzzle 8.6.0; 8.5.2's sources differ
+  without a scheme, with guzzlehttp/guzzle 8.6.0; on PHP 8.3 and 8.6 on 3
+  Dec 2026, a refused and a not-permitted connection (a sandbox that
+  denies the port), URLs without a port, with `[::1]`, with user info,
+  with a query and fragment, and with an upper-case scheme and host; the
+  unreachable host or network follows curl 8's source, where every
+  failed `connect()` is error 7. 8.5.2's sources differ
   only for hosts and URIs that Guzzle refuses. A site whose
   `vendor/composer/installed.php` names another Guzzle release, or none,
   stops with `Http converts only with guzzlehttp/guzzle 8.5.2 or 8.6.0,

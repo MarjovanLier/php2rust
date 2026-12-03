@@ -8266,9 +8266,11 @@ random token.
   OpenSSL reads when php.ini sets no `openssl.cafile`, as the official
   `php` image does; a file that cannot be read adds none. A refused
   certificate or name ends the send before `AUTH` with a
-  `TransportException`, `Unable to connect with STARTTLS: <reason>` for
-  `STARTTLS`, whose reason is OpenSSL's text in PHP and rustls's in the
-  Rust (P2R-60). Measured with a sink and a throwaway CA on PHP 8.3 and
+  `TransportException`, `Unable to connect with STARTTLS:
+  stream_socket_enable_crypto(): <reason>` for `STARTTLS` and
+  `Connection could not be established with host "ssl://<host>:<port>":
+  stream_socket_client(): <reason>` for implicit TLS, whose reason is
+  OpenSSL's text in PHP and rustls's in the Rust (P2R-60). Measured with a sink and a throwaway CA on PHP 8.3 and
   8.6 on 3 Dec 2026: without the variable `STARTTLS` and `smtps` are
   refused; with it both send; a certificate for another host is refused.
   The harness's sink offers the same four cases to both sides with a CA

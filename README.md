@@ -814,7 +814,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   name `0` is left out, where 7.4.24 and the Rust write it; a domain above ASCII that ICU's
   `idn_to_ascii` refuses for a reason other than its length gives the `idna` crate's
   verdict; the `smtp` mailer checks a TLS server against the Mozilla roots of
-  `webpki-roots`, not the system's store, offers no `CRAM-MD5` or `XOAUTH2`, and names a
+  `webpki-roots` and the file `SSL_CERT_FILE` names, not the system's store, php.ini's
+  `openssl.cafile` or `SSL_CERT_DIR`, gives rustls's text for a refused TLS server, offers no `CRAM-MD5` or `XOAUTH2`, and names a
   host that does not resolve as `Name or service not known`.
 - A site's admin panel path and Livewire's paths (P2R-919): the converted server answers
   them as its own routes do, where PHP serves the panel; the split deployment sends them to

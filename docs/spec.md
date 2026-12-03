@@ -752,8 +752,11 @@ requirement IDs.
     out, where 7.4.24 and the Rust write it; a domain above ASCII that
     ICU's `idn_to_ascii` refuses for a reason other than its length gives
     the `idna` crate's verdict; the `smtp` mailer of P2R-921 checks a
-    TLS server against the Mozilla roots of `webpki-roots`, where PHP reads
-    the system's store, offers no `CRAM-MD5` or `XOAUTH2`, and names a host
+    TLS server against the Mozilla roots of `webpki-roots` and the file of
+    `SSL_CERT_FILE`, where PHP reads the system's store, php.ini's
+    `openssl.cafile` and `openssl.capath` in place of the variable, and
+    `SSL_CERT_DIR`, and gives OpenSSL's text for a refused TLS server,
+    offers no `CRAM-MD5` or `XOAUTH2`, and names a host
     that does not resolve as `Name or service not known`; its
     `TransportException` sits under PHP's `RuntimeException`, without
     Symfony's own `RuntimeException` between them.
@@ -8257,9 +8260,19 @@ random token.
   message "<reply>".`, after `RSET` and `QUIT`. Measured with an SMTP
   sink on PHP 8.3 and 8.6 on 2 Dec 2026: a sent message, a refused login
   and a refused recipient; a crate test fuzzes the body encoding against
-  `QpContentEncoder`. TLS checks the server against the Mozilla roots of
-  `webpki-roots` (P2R-60), and no sink offers TLS, so `STARTTLS` and
-  `smtps` are not measured.
+  `QpContentEncoder`. TLS checks the server's certificate and its name
+  against the Mozilla roots of `webpki-roots` and each certificate of the
+  PEM file that the environment's `SSL_CERT_FILE` names, which PHP's
+  OpenSSL reads when php.ini sets no `openssl.cafile`, as the official
+  `php` image does; a file that cannot be read adds none. A refused
+  certificate or name ends the send before `AUTH` with a
+  `TransportException`, `Unable to connect with STARTTLS: <reason>` for
+  `STARTTLS`, whose reason is OpenSSL's text in PHP and rustls's in the
+  Rust (P2R-60). Measured with a sink and a throwaway CA on PHP 8.3 and
+  8.6 on 3 Dec 2026: without the variable `STARTTLS` and `smtps` are
+  refused; with it both send; a certificate for another host is refused.
+  The harness's sink offers the same four cases to both sides with a CA
+  it makes per run.
 
 ## Spec checklist
 

@@ -737,7 +737,9 @@ requirement IDs.
     Laravel writes its record with the stack trace into the log of
     P2R-910, the converted site writes none.
   - The HTTP client of P2R-913: the text after `cURL error <n>:` follows
-    curl 8 and differs from PHP's under another libcurl; a failure
+    curl 8.23 and differs from PHP's under another libcurl, such as the
+    older curl 8 of the official `php` Docker image, which names the
+    host of error 7 as `<host> port <port>`; a failure
     outside the four numbers gives `cURL error 56` with the client's own
     text; the URL after `for` keeps its path as written, where PSR-7
     percent-encodes characters such as a space or `é`; https checks the server against the Mozilla roots of
@@ -8075,7 +8077,7 @@ random token.
   a host that does not resolve, 7 when the connection is refused or not
   permitted or its host or network cannot be reached, 28 when a time
   runs out and 52 for an empty answer. Code 7's text names the host as
-  `<host>:<port>`, without the brackets of an IPv6 address and with the
+  curl 8.23 does, `<host>:<port>`, without the brackets of an IPv6 address and with the
   scheme's port (80, or 443 for `https`) when the URL names none. The
   `<url>` after `for` is the request's URL with its scheme and host in
   lower case, its user info as `***` and no query or fragment. The two classes are in the

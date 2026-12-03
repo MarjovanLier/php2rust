@@ -801,7 +801,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   `{{ old('<key>') }}` (500 on both sides) or a strict comparison with a string: PHP gives
   the array, the Rust null.
 - A converted site's HTTP client (`Http::asForm()->post(..)`): the text after `cURL error
-  <n>:` follows curl 8 and differs under another libcurl; a failure other than an unknown
+  <n>:` follows curl 8.23 and differs under another libcurl, such as the older one of the
+  `php` Docker image, which writes `<host> port <port>`; a failure other than an unknown
   host, a connection that cannot be made, a timeout or an empty answer gives `cURL error 56`
   with the client's own text; the URL after `for` keeps its path as written, where PSR-7
   percent-encodes a space or `é`; https checks the server against the Mozilla roots of `webpki-roots`,

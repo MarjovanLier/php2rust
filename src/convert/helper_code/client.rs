@@ -91,13 +91,54 @@ fn curl(number: u32, text: &str, url: &str) -> String {
     format!("cURL error {number}: {text} (see https://curl.se/libcurl/c/libcurl-errors.html) for {url}")
 }
 
+/// `url` as Guzzle writes it after `for`: the scheme and host in lower case, the user info
+/// as `***`, no query or fragment (P2R-913).
+fn shown(url: &str) -> String {
+    let Some((scheme, authority)) = origin(url) else {
+        return url.to_string();
+    };
+    let after = &url[scheme.len() + 3 + authority.len()..];
+    let path = after.split(['?', '#']).next().unwrap_or_default();
+    let (user, host) = authority
+        .rsplit_once('@')
+        .map_or(("", authority), |(_, host)| ("***@", host));
+    format!(
+        "{}://{user}{}{path}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    )
+}
+
+/// The host name and the port of `url` as curl names them: no IPv6 brackets, and the
+/// scheme's port when the URL names none (P2R-913).
+fn host_port(url: &str) -> (String, String) {
+    let (scheme, authority) = origin(url).unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .to_ascii_lowercase();
+    let (name, port) = match host.strip_prefix('[') {
+        Some(inner) => {
+            let (name, rest) = inner.split_once(']').unwrap_or((inner, ""));
+            (name.to_string(), rest.strip_prefix(':').map(str::to_string))
+        }
+        None => match host.rsplit_once(':') {
+            Some((name, port)) => (name.to_string(), Some(port.to_string())),
+            None => (host.clone(), None),
+        },
+    };
+    let https = scheme.eq_ignore_ascii_case("https");
+    let port = port.unwrap_or_else(|| if https { "443" } else { "80" }.to_string());
+    (name, port)
+}
+
 /// The message of a `ConnectionException` for ureq's `error` on `url`.
 fn failure(error: &ureq::Error, url: &str, started: Instant) -> String {
     let millis = started.elapsed().as_millis();
-    let host = origin(url)
-        .map(|(_, authority)| authority.rsplit_once('@').map_or(authority, |(_, host)| host))
-        .unwrap_or_default();
-    let host_name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    let (host_name, port) = host_port(url);
+    let host = format!("{host_name}:{port}");
+    let url = shown(url);
+    let url = url.as_str();
     match error {
         ureq::Error::HostNotFound => curl(6, &format!("Could not resolve host: {host_name}"), url),
         ureq::Error::ConnectionFailed => curl(
@@ -115,11 +156,24 @@ fn failure(error: &ureq::Error, url: &str, started: Instant) -> String {
             &format!("Operation timed out after {millis} milliseconds with 0 bytes received"),
             url,
         ),
-        ureq::Error::Io(io) if io.kind() == ErrorKind::ConnectionRefused => curl(
-            7,
-            &format!("Failed to connect to {host} after {millis} ms: Could not connect to server"),
-            url,
-        ),
+        // Each of these comes only from `connect()`, which curl reports as error 7 whatever
+        // the reason; a firewall that drops outgoing traffic gives `PermissionDenied`.
+        ureq::Error::Io(io)
+            if matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::PermissionDenied
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::AddrNotAvailable
+            ) =>
+        {
+            curl(
+                7,
+                &format!("Failed to connect to {host} after {millis} ms: Could not connect to server"),
+                url,
+            )
+        }
         ureq::Error::Io(io) if io.kind() == ErrorKind::UnexpectedEof => {
             curl(52, "Empty reply from server", url)
         }

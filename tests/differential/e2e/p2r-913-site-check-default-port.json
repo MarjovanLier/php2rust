@@ -2,6 +2,7 @@
   "app": "site",
   "env": {"MAIL_MAILER": "smtp", "MAIL_USERNAME": "user", "MAIL_PASSWORD": "secret", "CHECK_URL": "http://[::1]/check"},
   "masks": [
+    {"pattern": "Failed to connect to (\\S+) port (\\d+) after", "with": "Failed to connect to $1:$2 after"},
     {"pattern": "name=\"_token\" value=\"[A-Za-z0-9]{40}\"", "with": "name=\"_token\" value=\"<token>\""},
     {"pattern": "Date: [A-Z][a-z]{2}, \\d{2} [A-Z][a-z]{2} \\d{4} \\d{2}:\\d{2}:\\d{2} \\+0000", "with": "Date: <date>"},
     {"pattern": "Message-ID: <[0-9a-f]{32}@example\\.com>", "with": "Message-ID: <id>"},

@@ -840,8 +840,9 @@ that each requirement from P2R-07 to P2R-49, from P2R-100 to P2R-599 and from P2
 P2R-899 starts the name of a case or stop folder.
 The crate has no library target, so `cargo test --bins` runs only the unit tests. A plain
 `cargo test` leaves out the tests that build and serve converted crates, which take
-minutes; `cargo test --features apps` runs them too, and CI runs them once, under PHP 8.6
-(P2R-77).
+minutes; `cargo test --features apps` runs them too. CI runs only the unit and folder
+tests (P2R-77): the app tests and the differential harness are for finding forms those
+tests miss, and each form they find gets a case, stop or unit test (P2R-608).
 To run one kind of folder, or only the folders whose name holds some text:
 
 ```sh

@@ -1,6 +1,8 @@
-# Convert for every target PHP version from 8.3 to 8.6, and stop where they differ
+# Convert for every target PHP version, the three newest supported branches, and stop where they differ
 
-php2rust converts a file for a set of target PHP versions, each one of 8.3, 8.4, 8.5 and 8.6. The user names them with `--php <version>`, which may be given more than once (`--php 8.4 --php 8.5`). Without `--php`, the targets are all four. The tool analyses the input once per target, with Mago's analyser set to that version (`Settings::new(PHPVersion::PHP83)` and so on), and the input converts only when every analysis converts and gives the same Rust. A finding or a stop for any one target stops the conversion. A stop that every target gives prints as it does today; a stop that only some targets give names them. So a form that behaves differently between the targets converts only when it behaves the same in each of them, and stops otherwise (ADR 0001).
+Status: accepted on 28 Nov 2026 for 8.3 to 8.6. Amended on 5 Dec 2026 by the owner: the targets are the three newest branches that php.net lists as supported, which on that day are 8.4, 8.5 and 8.6 (php.net also lists 8.2 and 8.3). PHP 8.3 is no longer a target, and `--php 8.3` is an unknown value.
+
+php2rust converts a file for a set of target PHP versions, each one of 8.4, 8.5 and 8.6. The user names them with `--php <version>`, which may be given more than once (`--php 8.4 --php 8.5`). Without `--php`, the targets are all three. The tool analyses the input once per target, with Mago's analyser set to that version (`Settings::new(PHPVersion::PHP84)` and so on), and the input converts only when every analysis converts and gives the same Rust. A finding or a stop for any one target stops the conversion. A stop that every target gives prints as it does today; a stop that only some targets give names them. So a form that behaves differently between the targets converts only when it behaves the same in each of them, and stops otherwise (ADR 0001).
 
 Three things catch a difference between versions, and none of them alone is enough:
 
@@ -10,7 +12,7 @@ Three things catch a difference between versions, and none of them alone is enou
 
 Implemented on 28 Nov 2026: P2R-01, P2R-03, P2R-10, P2R-72, P2R-73 and P2R-77 hold the rules.
 
-We chose all four as the default because a converted program must print what the PHP prints on every version the user may still run, and a smaller default would let a form through that one of them runs differently. A user who runs one version narrows the set with `--php`.
+We chose every target as the default because a converted program must print what the PHP prints on every version the user may still run, and a smaller default would let a form through that one of them runs differently. A user who runs one version narrows the set with `--php`.
 
 Facts this rests on, checked on 28 Nov 2026:
 
@@ -34,10 +36,11 @@ Found while implementing, on 28 Nov 2026 with Homebrew's PHP 8.6.0: of the 218 c
 ## Consequences
 
 - Parsing and Mago's prelude stay once per run. The scan, the analysis and the conversion run once per target, because the conversion reads the analysis and the Rust of each target is compared. Building the prelude dominates a small run, so with it built once, a debug build converted `p2r-130-readonly-classes` in 0.37 s for four targets against 0.35 s for one. The files of `--include` are parsed and scanned once per target, so with Laravel 13.44.1's `vendor/` (6,105 PHP files) included, `p2r-350-data-struct` took 10.8 s for four targets against 3.6 s for one. Parsing the included files once is a later change if that cost matters.
-- A form that only a newer version accepts (an 8.4 property hook, the 8.5 pipe operator) converts only with a `--php` set that leaves the older versions out. One exception holds by Marjo's direction of 30 Nov 2026, so that a library that requires PHP 8.4 converts for every default target: a get-only property of an interface (`public string $value { get; }`, P2R-850), which PHP 8.3 fails to compile, converts for PHP 8.3 as PHP 8.4 reads it, and its Rust is the same for every target. A folder that needs such a set names it in a file `php.txt` in the folder, one version per line, and the runner passes those versions to the tool and runs the PHP side only under them.
+- A form that only a newer version accepts (the 8.5 pipe operator, `final` on a promoted parameter) converts only with a `--php` set that leaves the older versions out. The exception of 30 Nov 2026 for a get-only property of an interface (P2R-850), which converted for PHP 8.3 as PHP 8.4 reads it, ended with 8.3 on 5 Dec 2026, as did the stops for a set visibility and for `new X()->m()` before 8.4. A folder that needs such a set names it in a file `php.txt` in the folder, one version per line, and the runner passes those versions to the tool and runs the PHP side only under them.
 - php2rust's own version rules (a form PHP rejects and Mago accepts, ADR 0002) say which versions they apply to.
 - PHP 8.6 support depends on Mago: until a Mago release makes 8.6 its `LATEST`, its prelude is that of 8.5. A Mago upgrade stays its own change (ADR 0002).
-- The folder runner takes the PHP binary from `PHP2RUST_PHP` (default `php`) and fails when its version is not 8.3 to 8.6; a full local run is one run per installed binary.
+- The folder runner takes the PHP binary from `PHP2RUST_PHP` (default `php`) and fails when its version is not a target; a full local run is one run per installed binary.
+- When php.net releases a branch or stops supporting one, the set moves in its own change: this ADR, the spec, the `--php` values, the harness and the CI matrix.
 
 ## Spec changes for the change that implements this
 

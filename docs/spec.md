@@ -222,8 +222,9 @@ supported, 8.4 to 8.6 (ADR 0009); this changes P2R-01, P2R-03, P2R-10,
 P2R-60, P2R-72, P2R-77, P2R-82, P2R-621 and the roadmap of section 10.
 On the same day the owner moved the tests that build and serve converted
 crates behind the feature `apps`, so a plain `cargo test` runs the fast
-tests only and CI runs the app tests once; this changes P2R-77, P2R-600,
-P2R-610 and P2R-622.
+tests only, and CI runs the unit and folder tests only, while the app
+tests find forms that those tests do not cover; this changes P2R-77,
+P2R-600, P2R-608, P2R-610 and P2R-622.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -831,11 +832,10 @@ requirement IDs.
 - **P2R-77** CI MUST run on every pull request, with the pinned
   toolchain (P2R-83): `cargo test`, which holds the `Cargo.lock` check of
   P2R-81, once for each of PHP 8.4, 8.5 and 8.6, so the folders of
-  P2R-72 run under every target's binary; `cargo test --features apps
-  --test apps --test differential`, the tests that build and serve
-  converted crates (P2R-600), once under PHP 8.6, the newest target; and
-  `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D
-  warnings` once. A push to `main`
+  P2R-72 run under every target's binary, and `cargo fmt --check` and
+  `cargo clippy --all-targets --all-features -- -D warnings` once. CI
+  runs neither the tests behind the feature `apps` (P2R-600, P2R-608) nor
+  the proofs (ADR 0006). A push to `main`
   runs no CI: branch protection lets a commit onto `main` only when the
   required checks passed on it on top of the current `main`, so `main`
   gets a tree that CI tested (ADR 0016, amended 2 Dec 2026).
@@ -5472,11 +5472,11 @@ own tests check them (P2R-609).
   directory that holds only the starting files, and compare stdout, the
   exit code and the written files, first PHP against the expectation, then
   Rust against PHP (P2R-604).
-- **P2R-608** CI MUST run the harness with the tests of P2R-77, once per PHP
-  version, after `composer install` in `tests/differential/laravel` and in
-  each app of P2R-610, so the Laravel fixtures and the `http` cases run in
-  CI as well (the owner's decision of 28 Nov
-  2026, ADR 0010). The PHP runs load each extension that php2rust's
+- **P2R-608** The harness and the app tests run on a developer's machine,
+  after `composer install` in `tests/differential/laravel` and in each app
+  of P2R-610, not in CI (the owner's decision of 5 Dec 2026, ADR 0010):
+  they find forms that the unit and folder tests do not cover, and each
+  such form then gets a case, stop or unit test. The PHP runs load each extension that php2rust's
   built-ins and Laravel need and `-n` leaves out, as P2R-72 does for
   `ctype`.
 - **P2R-609** The harness's own tests MUST feed each tier a fixture whose

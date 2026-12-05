@@ -33,7 +33,7 @@ const TYPES: [&str; 7] = [
     "list<string>",
 ];
 
-const VERSIONS: [&str; 4] = ["8.3", "8.4", "8.5", "8.6"];
+const VERSIONS: [&str; 3] = ["8.4", "8.5", "8.6"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2049,7 +2049,7 @@ fn check_tier(tier: &str) {
     let version = php_version();
     assert!(
         VERSIONS.contains(&version),
-        "the harness needs PHP 8.3, 8.4, 8.5 or 8.6 as {} (PHP2RUST_PHP), found: {version}",
+        "the harness needs PHP 8.4, 8.5 or 8.6 as {} (PHP2RUST_PHP), found: {version}",
         php()
     );
     let record = std::env::var_os("PHP2RUST_RECORD").is_some();

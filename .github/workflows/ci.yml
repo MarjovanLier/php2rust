@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ["8.3", "8.4", "8.5", "8.6"]
+        php: ["8.4", "8.5", "8.6"]
     steps:
       - uses: actions/checkout@v5
       - name: Build the CI image for PHP ${{ matrix.php }}
@@ -36,7 +36,7 @@ jobs:
       # The harness runs its Laravel fixtures on the packages the lock pins (P2R-606,
       # P2R-608), and the http cases of the demo app and the site app on each app's own
       # lock (P2R-610, P2R-611). The site-cache app needs PHP 8.4, so it is installed past
-      # the platform check, and its fixture skips 8.3 (P2R-771).
+      # the platform check (P2R-771).
       # The volumes keep Cargo's downloads and each version's build between runs. A build
       # volume belongs to one runner, which runs one job at a time, so the jobs of two pull
       # requests never clean each other's app crates.

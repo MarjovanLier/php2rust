@@ -119,8 +119,8 @@ fn check_toolchain() {
     );
     let php = php_version();
     assert!(
-        ["8.3", "8.4", "8.5", "8.6"].contains(&php),
-        "the tests need PHP 8.3, 8.4, 8.5 or 8.6 as {} (PHP2RUST_PHP, P2R-72), found: {php}",
+        ["8.4", "8.5", "8.6"].contains(&php),
+        "the tests need PHP 8.4, 8.5 or 8.6 as {} (PHP2RUST_PHP, P2R-72), found: {php}",
         self::php()
     );
     let mut probe = php_flags();

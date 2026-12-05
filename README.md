@@ -70,12 +70,11 @@ serves the files under `public/` (such as `robots.txt` and Vite's `build/`); the
 server answers only the app's routes.
 
 `--php <version>`, which may be given more than once, names a PHP version the Rust must
-behave on as the PHP does: `8.3`, `8.4`, `8.5` or `8.6`. Without it, the versions are all
-four. php2rust analyses the input once per version and writes Rust only when every version
+behave on as the PHP does: `8.4`, `8.5` or `8.6`. Without it, the versions are all
+three. php2rust analyses the input once per version and writes Rust only when every version
 converts to the same Rust. A stop that only some versions give starts with them, as in
-`input.php:9:33: PHP 8.3 and 8.4: ...`. So a form that only a newer PHP accepts, such as
-`new C()->m()` (PHP 8.4) or `final` on a promoted parameter (PHP 8.5), converts only
-when `--php` leaves the older versions out, and `trim($s)` with one argument, which PHP
+`input.php:9:33: PHP 8.4: ...`. So a form that only a newer PHP accepts, such as `final`
+on a promoted parameter (PHP 8.5), converts only when `--php` leaves the older versions out, and `trim($s)` with one argument, which PHP
 8.6 changed, converts only without 8.6.
 
 `--include <path>`, which may be given more than once, reads every `.php` file under the
@@ -174,7 +173,8 @@ comment that points to the known differences below.
 
 ## Supported PHP
 
-php2rust reads PHP 8.3, 8.4, 8.5 and 8.6 (see `--php` above). Mago, which php2rust
+php2rust reads PHP 8.4, 8.5 and 8.6, the three newest branches that php.net lists as
+supported (see `--php` above). Mago, which php2rust
 reads PHP with, knows the built-in functions of PHP 8.5, so a function that only PHP 8.6
 has stops. The file must start with `declare(strict_types=1);`. Version 1 converts:
 
@@ -329,8 +329,7 @@ has stops. The file must start with `declare(strict_types=1);`. Version 1 conver
   { get; }`) becomes a getter that a class gives from its property and a backed enum
   from its `value` or `name`. An interface may extend `ArrayAccess` with
   `@extends ArrayAccess<K, V>`, whose methods stay plain methods of the class, and
-  `#[Override]` on a method of an interface is left out. A property of an interface is
-  PHP 8.4 syntax, and it converts for PHP 8.3 too. A type that names such an interface
+  `#[Override]` on a method of an interface is left out. A type that names such an interface
   (`?GenderInterface $gender`) takes the Rust type of the one class or enum that
   implements it (`Option<Gender>`); a Rust caller can pass only that type.
 - a `mixed` parameter of a static method, typed by the join of the arguments that the
@@ -757,7 +756,7 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   U+FFFD in place of each byte that does not decode, so a multipart boundary with such a
   byte does not match.
 - A request with a body over 8 MiB to a converted Laravel app, on PHP 8.6: `php -S`
-  answers 413 with its own HTML page, the Rust with Laravel's 413 of PHP 8.3 to 8.5.
+  answers 413 with its own HTML page, the Rust with Laravel's 413 of PHP 8.4 and 8.5.
 - A request to a converted Laravel site while `storage/framework/maintenance.php` exists:
   PHP serves the maintenance page, the converted server ends with exit code 1.
 - A request with `Expect: 100-continue` to a converted Laravel app: hyper sends the interim
@@ -774,7 +773,7 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 - An uncaught exception writes a shorter message than PHP's (no file, line or stack
   trace); the exit code is 255, as in PHP.
 - A site's component slot or view output that starts or ends with a form feed under
-  PHP 8.6: Laravel trims it there, the converted site keeps it as 8.3 to 8.5 do.
+  PHP 8.6: Laravel trims it there, the converted site keeps it as 8.4 and 8.5 do.
 - An answer from a site's response cache: PHP replays the stored headers in lower case,
   the first answer's `date` among them; the converted site sends its own.
 - A `route()` that throws while a site's own error view renders: Laravel answers its
@@ -788,8 +787,8 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
   more than a destination and one title, or with an HTML line of CommonMark's seventh kind
   right after a paragraph or a table inside a list or a quote: league writes its HTML, the
   Rust panics and the site answers 500.
-- `paginate(<n>)` on a page whose offset `(page - 1) * <n>` leaves the int range: PHP 8.3
-  and 8.4 cast the float offset to 0 and show the first rows, PHP 8.5 and 8.6 throw; the Rust
+- `paginate(<n>)` on a page whose offset `(page - 1) * <n>` leaves the int range: PHP 8.4
+  casts the float offset to 0 and shows the first rows, PHP 8.5 and 8.6 throw; the Rust
   panics and the site answers 500, as on PHP 8.5 and 8.6.
 - A site form's `email` rule under a PHP whose PCRE2 or ICU has other Unicode tables than
   PCRE2 10.49 and ICU 79.1, or without the intl extension: a character that those tables
@@ -826,14 +825,14 @@ php2rust refuses some valid PHP that version 1 converts in other forms:
 
 ## Development
 
-The tests need PHP 8.3, 8.4, 8.5 or 8.6 and the Rust toolchain pinned in
+The tests need PHP 8.4, 8.5 or 8.6 and the Rust toolchain pinned in
 `rust-toolchain.toml` (`rustup toolchain install` installs it). The case folders run
 their PHP side with `php` on `PATH`, or with the binary that `PHP2RUST_PHP` names; CI
 runs them once per version. A folder with `php.txt` (one version per line) converts for
 those versions only and runs its PHP side only under them:
 
 ```sh
-PHP2RUST_PHP=/opt/homebrew/opt/php@8.3/bin/php cargo test --test folders cases
+PHP2RUST_PHP=/opt/homebrew/opt/php@8.4/bin/php cargo test --test folders cases
 ```
  Each folder under
 `tests/cases`, `tests/stops` and `tests/errors` is one test, and `cargo test` also checks
@@ -904,7 +903,7 @@ the report also lists the harness fixtures that pass under each one:
 
 ```sh
 scripts/corpus.sh
-scripts/corpus-report.sh /opt/homebrew/opt/php@8.3/bin/php /opt/homebrew/opt/php@8.5/bin/php
+scripts/corpus-report.sh /opt/homebrew/opt/php@8.4/bin/php /opt/homebrew/opt/php@8.5/bin/php
 ```
 
 Both read the corpus from `corpus/`, or from the directory that `PHP2RUST_CORPUS` names,

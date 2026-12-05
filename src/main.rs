@@ -31,14 +31,14 @@ struct Cli {
     #[arg(long = "migrations", value_name = "DIR")]
     migrations: Option<PathBuf>,
     /// A PHP version to convert for, so the Rust behaves as PHP does on it. May be given
-    /// more than once; without it, the versions are 8.3, 8.4, 8.5 and 8.6.
-    #[arg(long = "php", value_name = "VERSION", value_parser = ["8.3", "8.4", "8.5", "8.6"])]
+    /// more than once; without it, the versions are 8.4, 8.5 and 8.6.
+    #[arg(long = "php", value_name = "VERSION", value_parser = ["8.4", "8.5", "8.6"])]
     php: Vec<String>,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    // Ascending, each once, all four by default (P2R-01, P2R-10).
+    // Ascending, each once, all three by default (P2R-01, P2R-10).
     let targets: Vec<_> = convert::TARGETS
         .into_iter()
         .filter(|version| cli.php.is_empty() || cli.php.contains(&convert::label(*version)))

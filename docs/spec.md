@@ -216,7 +216,10 @@ that extend `ArrayAccess`, and `#[Override]`) was written on 30 Nov
 section 10. Section 70 (a value typed by an interface) was written on 30
 Nov 2026; it changes P2R-372 and the roadmap of section 10. Section 71 (a
 `mixed` parameter typed by its calls) was written on 30 Nov 2026; it
-changes P2R-22, P2R-233 and the roadmap of section 10.
+changes P2R-22, P2R-233 and the roadmap of section 10. On 5 Dec 2026 the
+owner limited the targets to the three newest branches php.net lists as
+supported, 8.4 to 8.6 (ADR 0009); this changes P2R-01, P2R-03, P2R-10,
+P2R-60, P2R-72, P2R-77, P2R-82, P2R-621 and the roadmap of section 10.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -233,8 +236,8 @@ requirement IDs.
 - **P2R-01** The tool MUST run as `php2rust <input.php> [-o <output.rs>]`.
   `php2rust --help` and `php2rust --version` MUST print to stdout and exit 0;
   `--version` prints the crate version. The option `--php <version>`, which
-  may be given more than once, names a target PHP version of P2R-10: `8.3`,
-  `8.4`, `8.5` or `8.6`. Any other value is a wrong argument (P2R-04), and
+  may be given more than once, names a target PHP version of P2R-10: `8.4`,
+  `8.5` or `8.6`. Any other value is a wrong argument (P2R-04), and
   a version given twice counts once.
 - **P2R-02** On success the tool MUST write the Rust source to `<output.rs>`
   when `-o` is given, otherwise to stdout, and exit 0.
@@ -251,8 +254,8 @@ requirement IDs.
   otherwise the first by message. With more than one target (P2R-10), the
   rules above apply to the problems of all targets together, and a problem
   that some targets give and others do not starts its message with the
-  versions that give it, in ascending order, as in `PHP 8.3 and 8.4: ` or
-  `PHP 8.3, 8.4 and 8.5: `; a problem that every target gives has no
+  versions that give it, in ascending order, as in `PHP 8.4: ` or
+  `PHP 8.4 and 8.5: `; a problem that every target gives has no
   such start, and of two problems with equal spans it is the one printed.
 - **P2R-04** The tool MUST print the reason to stderr and exit 2 when the
   arguments are wrong or missing (the usage text goes to stderr), the input
@@ -291,8 +294,9 @@ requirement IDs.
 
 - **P2R-10** The tool MUST analyse and convert the input once for each target
   PHP version, with Mago's scanner and analyser set to that version: the
-  versions given with `--php` (P2R-01), or 8.3, 8.4, 8.5 and 8.6 when none
-  is given. The input converts only when it converts for every target and
+  versions given with `--php` (P2R-01), or 8.4, 8.5 and 8.6, the three
+  newest branches php.net lists as supported (ADR 0009), when none is
+  given. The input converts only when it converts for every target and
   every target gives the same Rust. Otherwise the tool exits 1 with the
   problems of every target (P2R-03), or, when every target converts but
   two give different Rust, with the one line `<path>: the Rust for PHP
@@ -302,16 +306,7 @@ requirement IDs.
   Mago's parser takes no version, and its analyser stops few forms that
   an older PHP refuses, so for each target before the PHP version that
   added it, the tool MUST stop this syntax that PHP fails to compile:
-  - `final` on a promoted constructor parameter, before PHP 8.5;
-  - a set visibility (`public(set)`, `protected(set)`, `private(set)`),
-    before PHP 8.4;
-  - a property, method, constant or array access on `new C(..)`, or a call
-    of it, without parentheses around the `new` (`new C()->m()`), before
-    PHP 8.4.
-  One exception holds by Marjo's direction of 30 Nov 2026: a property of
-  an interface (P2R-850), which PHP 8.3 fails to compile, converts for
-  PHP 8.3 as PHP 8.4 reads it, so a library that requires PHP 8.4 converts
-  for every default target. The Rust is the same for every target.
+  `final` on a promoted constructor parameter, before PHP 8.5.
   Input that uses syntax outside the supported subset (the pipe operator
   `|>`) MUST exit 1, not 2.
 - **P2R-11** Mago analyser findings at error level, and the
@@ -673,7 +668,7 @@ requirement IDs.
     decode, so a multipart boundary with such a byte does not match.
   - A request to the server of a converted app (P2R-712) with a body over
     8 MiB, on PHP 8.6: `php -S` answers 413 with its own HTML page and
-    closes the connection, the Rust answers Laravel's 413 of PHP 8.3 to
+    closes the connection, the Rust answers Laravel's 413 of PHP 8.4 and
     8.5 (JSON, or for a site app the HTML of P2R-724).
   - A request to a site app (P2R-720) while
     `storage/framework/maintenance.php` exists under the server's working
@@ -697,8 +692,8 @@ requirement IDs.
   - A component's slot, and a view's output, that starts or ends with a
     form feed (`\x0C`) under PHP 8.6 (P2R-760): Laravel trims a slot with
     `trim()` and a view's output with `ltrim()`, which 8.6 lets remove a
-    form feed and 8.3 to 8.5 do not; the converted site keeps it, as 8.3
-    to 8.5 do.
+    form feed and 8.4 and 8.5 do not; the converted site keeps it, as 8.4
+    and 8.5 do.
   - An answer that a site's response cache gives (P2R-771): PHP replays
     the stored headers under their lower-case names, the first answer's
     `date` among them, so the page shows the time it was cached; the
@@ -719,7 +714,7 @@ requirement IDs.
     after a paragraph or a table inside a list or a quote: league writes
     its HTML, the Rust panics and the site answers 500.
   - `paginate(<n>)` of P2R-798 on a page whose offset `(page - 1) * <n>`
-    leaves the int range: PHP 8.3 and 8.4 cast the float offset to 0 and
+    leaves the int range: PHP 8.4 casts the float offset to 0 and
     show the first rows, while PHP 8.5 and 8.6 throw; the Rust panics and
     the site answers 500, as on PHP 8.5 and 8.6.
   - The `email` rule of P2R-906 under a PHP whose PCRE2 or ICU has other
@@ -781,7 +776,7 @@ requirement IDs.
 - **P2R-72** For each case with `fn main()`, the PHP run
   `$PHP2RUST_PHP -n -d display_errors=stderr -d error_reporting=E_ALL input.php`,
   where `PHP2RUST_PHP` names the PHP binary (`php` when it is not set) and
-  the tests MUST fail when that binary is not PHP 8.3, 8.4, 8.5 or 8.6,
+  the tests MUST fail when that binary is not PHP 8.4, 8.5 or 8.6,
   (with `-d extension=ctype` added for a PHP build that loads `ctype` as a
   shared extension, which `-n` skips) and
   the Rust program built with `rustc --edition 2024` (debug) MUST print the
@@ -831,7 +826,7 @@ requirement IDs.
   output, and every folder MUST run when one fails.
 - **P2R-77** CI MUST run on every pull request, with the pinned
   toolchain (P2R-83): `cargo test`, which holds the `Cargo.lock` check of
-  P2R-81, once for each of PHP 8.3, 8.4, 8.5 and 8.6, so the folders of
+  P2R-81, once for each of PHP 8.4, 8.5 and 8.6, so the folders of
   P2R-72 run under every target's binary, and `cargo fmt --check` and
   `cargo clippy --all-targets -- -D warnings` once. A push to `main`
   runs no CI: branch protection lets a commit onto `main` only when the
@@ -853,7 +848,7 @@ requirement IDs.
 - **P2R-82** The README MUST state what the tool does, how to install it
   (`cargo install --locked`), that it needs `rustfmt` on `PATH` (P2R-190),
   which rustup's minimal profile leaves out, how to run it, the supported
-  PHP versions (8.3 to 8.6) and the option `--php` (P2R-10), how to run
+  PHP versions (8.4 to 8.6) and the option `--php` (P2R-10), how to run
   the folders under another PHP binary (`PHP2RUST_PHP`), the refusal
   rules in short, the known differences (P2R-60), the
   `indexmap` dependency of output with a map (P2R-243), the options
@@ -979,7 +974,8 @@ Each milestone gets its own requirements in this file when its work starts.
   the input takes the Rust type of the one class or enum that implements
   it, that a `mixed` parameter takes the union of the types the input's
   own calls pass, and that the library converts for PHP 8.3 too, although
-  it requires PHP 8.4.
+  it requires PHP 8.4; since 5 Dec 2026, when 8.3 stopped being a target
+  (ADR 0009), that last decision is void.
 - **Milestone 3:** test conversion, PHPUnit and Pest together, into Rust
   `#[test]` functions with the standard assert macros. Needs milestone 2
   (PHPUnit tests are classes, Pest tests are closures).
@@ -5580,7 +5576,7 @@ repository root when it is not set, and the WordPress version from
   its root, never a file of `wp-content/`, from inside the release
   directory, so a stop names the file by its path in the release, with
   `--include` naming the release directory and `--php` naming one target,
-  once for each of 8.3, 8.4, 8.5 and 8.6. It uses the binary that
+  once for each of 8.4, 8.5 and 8.6. It uses the binary that
   `PHP2RUST_BIN` names, or builds a release binary when it is not set. It
   writes the report `<corpus>/reports/<date>-wordpress-<version>-<commit>.md`,
   where `<commit>` is php2rust's `git describe --always --dirty`, and

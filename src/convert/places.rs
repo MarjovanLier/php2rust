@@ -48,8 +48,9 @@ pub(super) enum Own {
 }
 
 impl Place {
-    /// True for a place where PHP makes a float of an int (P2R-25): a native parameter,
-    /// return or property type. A docblock list keeps the int.
+    /// True for a place where an int that passes the checks becomes a float (P2R-25): every
+    /// place but a list element and an append. A map value and a shape field stop an int
+    /// for a float first, because PHP keeps the int there (P2R-241, P2R-202).
     fn widens(self) -> bool {
         !matches!(
             self,
@@ -347,6 +348,21 @@ mod tests {
             .is_some_and(|m| m.ends_with("(P2R-202)"))
         );
         assert!(int_into_float(Place::PropertyAppend).is_some_and(|m| m.ends_with("(P2R-142)")));
+        // A map compares the types inside `Option`, and an append the types as they are.
+        let nullable_float = option(RustType::F64);
+        assert!(
+            fault(&RustType::I64, &nullable_float, Place::MapValue, &names)
+                .is_some_and(|m| m.ends_with("(P2R-241)"))
+        );
+        assert_eq!(
+            fault(
+                &RustType::I64,
+                &nullable_float,
+                Place::PropertyAppend,
+                &names
+            ),
+            None
+        );
         // A list literal and an append to a variable run no such check, and Mago's type
         // stops the int first (P2R-22).
         assert_eq!(int_into_float(Place::ListElement), None);

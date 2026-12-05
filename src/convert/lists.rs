@@ -12,7 +12,8 @@ use mago_syntax::cst::*;
 use mago_syntax::walker::Walker;
 
 use super::helpers::Helper;
-use super::{Converter, ParameterSignature, maps, nulls, parameter_index, unions};
+use super::places::Place;
+use super::{Converter, ParameterSignature, nulls, parameter_index};
 use crate::printer::{self, RExpr};
 use crate::types::{self, RustType};
 
@@ -435,36 +436,12 @@ impl Converter<'_> {
             .into_iter()
             .map(|value| {
                 let (expr, element) = self.value(value, wanted.as_ref())?;
-                // Mago may type the element as `T` where it knows more (P2R-104).
-                if let RustType::Vec(target) = &ty
-                    && nulls::null_for_plain(&element, target)
-                {
-                    self.refuse(value, nulls::NULL_ELEMENT);
-                    return None;
-                }
-                if let RustType::Vec(target) = &ty
-                    && maps::map_clash(&element, target)
-                {
-                    self.refuse(value, maps::MAP_CLASH);
-                    return None;
-                }
-                if let RustType::Vec(target) = &ty
-                    && unions::misplaced(&element, target)
-                {
-                    self.refuse(value, unions::UNION_PLACE);
-                    return None;
-                }
-                if let RustType::Vec(target) = &ty
-                    && let RustType::Union(name) = &**target
-                    && element != **target
-                    && !self
-                        .type_names
-                        .union(name)
-                        .is_some_and(|members| members.contains(&element))
-                {
-                    self.refuse(value, unions::UNION_ELEMENT);
-                    return None;
-                }
+                let expr = match &ty {
+                    RustType::Vec(target) => {
+                        self.checked_for(value, expr, &element, target, Place::ListElement)?
+                    }
+                    _ => expr,
+                };
                 let expr = self.stored(value, expr, &element, array.span())?;
                 Some(match &wanted {
                     Some(wanted) => nulls::wrapped(expr, &element, wanted),

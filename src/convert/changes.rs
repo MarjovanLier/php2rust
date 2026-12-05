@@ -9,8 +9,9 @@ use mago_span::HasSpan;
 use mago_syntax::cst::*;
 
 use super::lists::unparenthesized;
+use super::places::{Own, Place};
 use super::variables::{chain_root, operation};
-use super::{Converter, maps, nulls, numbers, unions};
+use super::{Converter, maps, nulls, numbers};
 use crate::printer::{self, RExpr};
 use crate::types::RustType;
 
@@ -107,15 +108,14 @@ impl Converter<'_> {
         let (operator, expr) = match operator {
             "=" => {
                 let value = value?;
-                if nulls::null_for_plain(&value_type, &target_type) {
-                    self.refuse(
-                        value,
-                        "a value that may be null cannot be assigned to a property that is not nullable (P2R-106)",
-                    );
-                    return None;
-                }
-                let expr = self.declared_value(value, expr, &value_type, &target_type)?;
-                let stored = self.stored(value, expr, &value_type, statement)?;
+                let placed = self.placed(
+                    value,
+                    expr,
+                    &value_type,
+                    &target_type,
+                    Place::Property,
+                    Own::Stored(statement),
+                )?;
                 // A list read in the chain goes through `IndexMut`, which rustc counts as a
                 // use of the root, so only a chain of property reads can be a dead write.
                 if let (Some(variable), Some(name), false) =
@@ -123,7 +123,7 @@ impl Converter<'_> {
                 {
                     self.variables.field_write(name, variable.span, statement);
                 }
-                ("=", nulls::wrapped(stored, &value_type, &target_type))
+                ("=", placed)
             }
             ".=" => {
                 let problem = match &target_type {
@@ -169,23 +169,13 @@ impl Converter<'_> {
             self.refuse(expression, message);
             return None;
         };
-        if nulls::null_for_plain(&value_type, element) {
-            self.refuse(expression, nulls::NULL_ELEMENT);
-            return None;
-        }
-        // Mago may narrow a union value with no binding (P2R-232).
-        if unions::misplaced(&value_type, element) {
-            self.refuse(expression, unions::UNION_PLACE);
-            return None;
-        }
-        // P2R-25 would make the int a float, where PHP keeps it.
-        if value_type == RustType::I64 && **element == RustType::F64 {
-            self.refuse(
-                expression,
-                "an int appended to a list of float keeps its type in PHP, so it is not supported (P2R-142)",
-            );
-            return None;
-        }
+        let expr = self.checked_for(
+            expression,
+            expr,
+            &value_type,
+            element,
+            Place::PropertyAppend,
+        )?;
         let stored = self.stored(value, expr, &value_type, expression.span())?;
         let pushed = nulls::wrapped(stored, &value_type, element);
         let push = RExpr::MethodCall(Box::new(target), "push".to_owned(), vec![pushed]);

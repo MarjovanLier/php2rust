@@ -7,6 +7,7 @@ use mago_span::{HasSpan, Span};
 use mago_syntax::cst::*;
 
 use super::lists::unparenthesized;
+use super::places::{Own, Place};
 use super::{Converter, nulls};
 use crate::printer::RExpr;
 use crate::types::RustType;
@@ -145,24 +146,14 @@ impl Converter<'_> {
         statement: Span,
     ) -> Option<RExpr> {
         let (expr, found) = self.value(value, Some(wanted))?;
-        if nulls::null_for_plain(&found, wanted) {
-            self.refuse(
-                value,
-                "a value that may be null cannot go into a map of values that cannot be null (P2R-106)",
-            );
-            return None;
-        }
-        // PHP does not check a docblock map, so the value keeps the int.
-        if *found.inner() == RustType::I64 && *wanted.inner() == RustType::F64 {
-            self.refuse(
-                value,
-                "an int cannot go into a map of float, because PHP keeps the int (P2R-241)",
-            );
-            return None;
-        }
-        let expr = self.declared_value(value, expr, &found, wanted)?;
-        let expr = self.stored(value, expr, &found, statement)?;
-        Some(nulls::wrapped(expr, &found, wanted))
+        self.placed(
+            value,
+            expr,
+            &found,
+            wanted,
+            Place::MapValue,
+            Own::Stored(statement),
+        )
     }
 
     /// The key `node` of a map keyed by `wanted`, owned for an insert by `owned`, the

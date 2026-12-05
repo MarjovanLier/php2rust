@@ -3,6 +3,7 @@
 use mago_span::HasSpan;
 use mago_syntax::cst::*;
 
+use super::places::Place;
 use super::variables::{self, changes_variable};
 use super::{Converter, Mode, ParameterSignature, lists, nulls, numbers, parameter_index, unions};
 use crate::printer::{self, BinOp, RExpr};
@@ -653,14 +654,7 @@ impl Converter<'_> {
     ) -> Option<RExpr> {
         let declared = &parameter.ty;
         let (expr, ty) = self.value(value, Some(declared))?;
-        if nulls::null_for_plain(&ty, declared) {
-            self.refuse(
-                value,
-                "a value that may be null cannot go to a parameter that is not nullable (P2R-106)",
-            );
-            return None;
-        }
-        let expr = self.declared_value(value, expr, &ty, declared)?;
+        let expr = self.checked_for(value, expr, &ty, declared, Place::Argument)?;
         // A member value goes into its variant owned, and the variant is lent (P2R-231).
         if let Some(path) = nulls::member_path(&ty, declared) {
             let owned = self.stored(value, expr, &ty, node.span())?;

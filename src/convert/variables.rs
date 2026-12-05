@@ -50,9 +50,9 @@ use super::control::{Loop, emit};
 use super::flow::{Flow, Var};
 use super::lists::unparenthesized;
 use super::maps::{MAP_APPEND, MAP_MAY_BE_NULL, MAP_PROPERTY_CHANGE, UNSET};
+use super::places::{self, Place};
 use super::{
     Converter, Mode, ParameterSignature, classes, dates, helpers, lists, nulls, numbers, strings,
-    unions,
 };
 use crate::printer::{self, BinOp, RExpr};
 use crate::types::{self, RustType};
@@ -1158,15 +1158,16 @@ impl Converter<'_> {
             self.refuse(expression, message);
             return None;
         };
-        // Mago may type the value as `T` where it knows more (P2R-104, P2R-232).
-        if nulls::null_for_plain(&value_type, element) {
+        // Mago may type the value as `T` where it knows more (P2R-104, P2R-232). The write
+        // still counts, so later reads see it.
+        if let Some(message) = places::fault(
+            &value_type,
+            element,
+            Place::VariableAppend,
+            &self.type_names,
+        ) {
             self.record_write(list);
-            self.refuse(expression, nulls::NULL_ELEMENT);
-            return None;
-        }
-        if unions::misplaced(&value_type, element) {
-            self.record_write(list);
-            self.refuse(expression, unions::UNION_PLACE);
+            self.refuse(expression, message);
             return None;
         }
         // Mago types the `$a` of `$a[]` as the list after the append, so a value of another

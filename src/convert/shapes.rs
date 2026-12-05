@@ -8,10 +8,11 @@ use mago_syntax::cst::*;
 
 use std::collections::BTreeMap;
 
+use super::Converter;
 use super::control::emit;
 use super::crates::{ItemKind, used_items};
 use super::lists::unparenthesized;
-use super::{Converter, nulls};
+use super::places::{Own, Place};
 use crate::printer::{self, RExpr};
 use crate::types::RustType;
 
@@ -279,13 +280,6 @@ impl Converter<'_> {
             .map(|(key, value)| {
                 let field = fields.iter().find(|field| field.key == key)?;
                 let (expr, found) = self.value(value, Some(&field.ty))?;
-                if nulls::null_for_plain(&found, &field.ty) {
-                    self.refuse(
-                        value,
-                        "a value that may be null cannot go into a field that cannot be null (P2R-106)",
-                    );
-                    return None;
-                }
                 // PHP does not check a docblock shape, so the field keeps the int. Mago's
                 // type shows an int that a `?:` arm turned into a float already.
                 let int = *found.inner() == RustType::I64
@@ -295,16 +289,15 @@ impl Converter<'_> {
                             .iter()
                             .any(|a| matches!(a, TAtomic::Scalar(TScalar::Integer(_))))
                     });
-                if int && *field.ty.inner() == RustType::F64 {
-                    self.refuse(
-                        value,
-                        "an int cannot go into a float field of an array shape, because PHP keeps the int (P2R-202)",
-                    );
-                    return None;
-                }
-                let expr = self.declared_value(value, expr, &found, &field.ty)?;
-                let expr = self.stored(value, expr, &found, array.span())?;
-                Some((field.name.clone(), nulls::wrapped(expr, &found, &field.ty)))
+                let expr = self.placed(
+                    value,
+                    expr,
+                    &found,
+                    &field.ty,
+                    Place::ShapeField { int },
+                    Own::Stored(array.span()),
+                )?;
+                Some((field.name.clone(), expr))
             })
             .collect();
         let values = values.into_iter().collect::<Option<Vec<_>>>()?;

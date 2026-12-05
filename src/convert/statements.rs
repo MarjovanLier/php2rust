@@ -6,8 +6,9 @@ use mago_syntax::cst::*;
 
 use super::control::emit;
 use super::lists::unparenthesized;
+use super::places::{Own, Place};
 use super::variables::changes_variable;
-use super::{Context, Converter, nulls, statement_kind};
+use super::{Context, Converter, statement_kind};
 use crate::printer::{self, RExpr, Raise};
 use crate::types::RustType;
 
@@ -162,16 +163,7 @@ impl Converter<'_> {
     ) -> Option<RExpr> {
         // Mago reports a value that does not match the declared return type (P2R-11).
         let (expr, ty) = self.value(value, Some(returns))?;
-        if nulls::null_for_plain(&ty, returns) {
-            self.refuse(
-                value,
-                "a value that may be null cannot be returned where the return type is not nullable (P2R-106)",
-            );
-            return None;
-        }
-        let expr = self.declared_value(value, expr, &ty, returns)?;
-        let expr = self.kept(value, expr, &ty)?;
-        Some(nulls::wrapped(expr, &ty, returns))
+        self.placed(value, expr, &ty, returns, Place::Return, Own::Kept)
     }
 
     /// A function or method call as a statement, or as a `for` initialisation or step

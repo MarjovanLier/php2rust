@@ -76,6 +76,7 @@ mod optionals;
 mod paginators;
 mod parameters;
 mod patterns;
+mod places;
 mod recursion;
 mod redirects;
 mod requests;

@@ -18,4 +18,5 @@ A place is where a converted value meets a declared Rust type: a return, an argu
 - The checks are a pure function of the found type, the declared type, the place and the members of the unions, with unit tests in the module that pin where two places differ. The stop folders still compare each message byte for byte.
 - The ownership step is a choice of the caller: kept, stored with the statement's span, owned, or none. An argument takes the module's checks and keeps its own lending code (P2R-231), because how a parameter borrows is not a fact of the place.
 - The exact-type check of an append to a list variable (P2R-47) stays with the append, because its message names the list's type.
+- A value joined into a string and the argument of a built-in function are operands, not places: they have no declared Rust type, and their null checks (`NULL_JOINED`, `NULL_BUILT_IN`) stay where they are.
 - The move changes no output: `cargo test` passes with no change to an expected file. Making two places run the same check is a separate fix, with the spec first (ADR 0003) and a folder for the input that changes.

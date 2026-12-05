@@ -119,7 +119,7 @@ fixtures() {
         for tier in unit feature golden e2e; do
             local log=$work/fixtures-$v-$tier.log
             PHP2RUST_PHP=$php cargo test --locked --manifest-path "$root/Cargo.toml" \
-                --test differential "$tier" >"$log" 2>&1 || true
+                --features apps --test differential "$tier" >"$log" 2>&1 || true
             for fixture in "$root/tests/differential/$tier/"*.json; do
                 local name state
                 name=$(basename "$fixture")

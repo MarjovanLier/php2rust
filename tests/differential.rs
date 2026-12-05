@@ -3,8 +3,8 @@
 //! JSON file, and PHP is the oracle.
 //!
 //! `PHP2RUST_FIXTURE=<text>` keeps the fixtures whose file name holds the text, and
-//! `PHP2RUST_RECORD=1 cargo test --test differential golden` writes the golden files from
-//! PHP, for review before they are committed.
+//! `PHP2RUST_RECORD=1 cargo test --features apps --test differential golden` writes the
+//! golden files from PHP, for review before they are committed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

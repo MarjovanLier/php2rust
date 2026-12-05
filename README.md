@@ -838,7 +838,10 @@ PHP2RUST_PHP=/opt/homebrew/opt/php@8.4/bin/php cargo test --test folders cases
 `tests/cases`, `tests/stops` and `tests/errors` is one test, and `cargo test` also checks
 that each requirement from P2R-07 to P2R-49, from P2R-100 to P2R-599 and from P2R-800 to
 P2R-899 starts the name of a case or stop folder.
-The crate has no library target, so `cargo test --bins` runs only the unit tests.
+The crate has no library target, so `cargo test --bins` runs only the unit tests. A plain
+`cargo test` leaves out the tests that build and serve converted crates, which take
+minutes; `cargo test --features apps` runs them too, and CI runs them once, under PHP 8.6
+(P2R-77).
 To run one kind of folder, or only the folders whose name holds some text:
 
 ```sh
@@ -879,8 +882,8 @@ composer install --working-dir tests/differential/laravel
 composer install --working-dir tests/differential/apps/demo
 composer install --working-dir tests/differential/apps/site
 composer install --ignore-platform-req=php --working-dir tests/differential/apps/site-cache
-cargo test --test differential                          # every tier
-PHP2RUST_FIXTURE=p2r-410 cargo test --test differential  # the fixtures whose name holds p2r-410
+cargo test --features apps --test differential                          # every tier
+PHP2RUST_FIXTURE=p2r-410 cargo test --features apps --test differential  # the fixtures whose name holds p2r-410
 ```
 
 A golden fixture lists inputs only. Record what PHP gives, read every recorded file in
@@ -889,7 +892,7 @@ writes these files. With Xdebug installed, recording also prints each subject li
 no input reached:
 
 ```sh
-PHP2RUST_RECORD=1 cargo test --test differential golden
+PHP2RUST_RECORD=1 cargo test --features apps --test differential golden
 ```
 
 ### WordPress corpus

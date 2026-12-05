@@ -33,35 +33,54 @@ jobs:
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           docker build -q -t "php2rust-ci:${{ matrix.php }}" \
             --build-arg "PHP=${{ matrix.php }}" --build-arg "RUST=$rust" .github/ci
-      # The harness runs its Laravel fixtures on the packages the lock pins (P2R-606,
-      # P2R-608), and the http cases of the demo app and the site app on each app's own
-      # lock (P2R-610, P2R-611). The site-cache app needs PHP 8.4, so it is installed past
-      # the platform check (P2R-771).
       # The volumes keep Cargo's downloads and each version's build between runs. A build
       # volume belongs to one runner, which runs one job at a time, so the jobs of two pull
-      # requests never clean each other's app crates.
+      # requests never clean each other's build.
       - name: Run the tests
         run: |
           docker run --rm -e CI=true -v "$PWD:/work" -w /work \
             -v php2rust-cargo-registry:/usr/local/cargo/registry \
             -v "php2rust-target-${{ matrix.php }}-${{ runner.name }}:/target" -e CARGO_TARGET_DIR=/target \
             "php2rust-ci:${{ matrix.php }}" sh -ec '
+              cargo test --locked'
+
+  # The tests that build and serve converted crates run once, under the newest target
+  # (P2R-77). The harness runs its Laravel fixtures on the packages the lock pins
+  # (P2R-606, P2R-608), and the http cases of the demo app and the site app on each app's
+  # own lock (P2R-610, P2R-611). The site-cache app needs PHP 8.4, so it is installed past
+  # the platform check (P2R-771).
+  apps:
+    name: apps php 8.6
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the CI image for PHP 8.6
+        run: |
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          docker build -q -t php2rust-ci:8.6 --build-arg PHP=8.6 --build-arg "RUST=$rust" .github/ci
+      - name: Run the app tests
+        run: |
+          docker run --rm -e CI=true -v "$PWD:/work" -w /work \
+            -v php2rust-cargo-registry:/usr/local/cargo/registry \
+            -v "php2rust-target-apps-${{ runner.name }}:/target" -e CARGO_TARGET_DIR=/target \
+            php2rust-ci:8.6 sh -ec '
               composer install --no-interaction --no-progress --working-dir tests/differential/laravel
               composer install --no-interaction --no-progress --working-dir tests/differential/apps/demo
               composer install --no-interaction --no-progress --working-dir tests/differential/apps/site
               composer install --no-interaction --no-progress --ignore-platform-req=php --working-dir tests/differential/apps/site-cache
-              cargo test --locked'
+              cargo test --locked --features apps --test apps --test differential'
 
-  # Branch protection requires a check named test. It runs after the versions and fails
+  # Branch protection requires a check named test. It runs after the other jobs and fails
   # unless every one passed, because a job skipped after a failed need counts as passed.
   test:
-    needs: php
+    needs: [php, apps]
     if: always()
     runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","linux","x64","php2rust"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
-      - name: Every PHP version passed
-        run: test "${{ needs.php.result }}" = success
+      - name: Every PHP version and the app tests passed
+        run: test "${{ needs.php.result }}" = success && test "${{ needs.apps.result }}" = success
       - uses: actions/checkout@v5
       - name: Build the CI image
         run: |
@@ -74,4 +93,4 @@ jobs:
             -v "php2rust-target-lint-${{ runner.name }}:/target" -e CARGO_TARGET_DIR=/target \
             php2rust-ci:8.5 sh -ec '
               cargo fmt --check
-              cargo clippy --all-targets --locked -- -D warnings'
+              cargo clippy --all-targets --all-features --locked -- -D warnings'

@@ -45,6 +45,19 @@ serde_json = "=1.0.152"
 # site crates' mail module uses.
 rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 
+# The tests that build and serve converted crates take minutes, so a plain `cargo test`
+# leaves them out; `--features apps` runs them (P2R-77, P2R-600).
+[features]
+apps = []
+
+[[test]]
+name = "apps"
+required-features = ["apps"]
+
+[[test]]
+name = "differential"
+required-features = ["apps"]
+
 # The dependencies keep no debug info in a dev or test build, which made target/ grow past
 # 40 GB with the app crates the tests build; php2rust's own code keeps it.
 [profile.dev.package."*"]

@@ -18,7 +18,6 @@ use mago_database::file::{File, FileId, FileType};
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_php_version::PHPVersion;
-use mago_php_version::feature::Feature;
 use mago_prelude::Prelude;
 use mago_reporting::{AnnotationKind, Issue, Level};
 use mago_span::{HasSpan, Span};
@@ -129,12 +128,7 @@ pub struct Included {
 }
 
 /// The target PHP versions of P2R-10, in ascending order, which are also the default.
-pub const TARGETS: [PHPVersion; 4] = [
-    PHPVersion::PHP83,
-    PHPVersion::PHP84,
-    PHPVersion::PHP85,
-    PHPVersion::PHP86,
-];
+pub const TARGETS: [PHPVersion; 3] = [PHPVersion::PHP84, PHPVersion::PHP85, PHPVersion::PHP86];
 
 /// Converts one PHP file. `path` is the input path as given on the command line.
 pub fn convert(
@@ -174,7 +168,7 @@ pub fn convert_crate(
     analyse(inputs, (true, app), &included, migrations, (targets, parts))
 }
 
-/// `8.3` for PHP 8.3, as `--php` names it (P2R-01).
+/// `8.4` for PHP 8.4, as `--php` names it (P2R-01).
 pub fn label(version: PHPVersion) -> String {
     format!("{}.{}", version.major(), version.minor())
 }
@@ -602,7 +596,7 @@ fn merged(
     Ok(written.swap_remove(0).1)
 }
 
-/// `8.3`, `8.3 and 8.4`, `8.3, 8.4 and 8.5` (P2R-03).
+/// `8.4`, `8.4 and 8.5`, `8.4, 8.5 and 8.6` (P2R-03).
 fn listed(versions: &[PHPVersion]) -> String {
     let labels: Vec<String> = versions.iter().copied().map(label).collect();
     match labels.split_last() {
@@ -679,56 +673,6 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Vec<(Span, &'static str)>> for Unparsed 
             found.push((
                 modifier.span,
                 "PHP before 8.5 fails to compile final on a promoted constructor parameter, which Mago accepts (P2R-10)",
-            ));
-        }
-    }
-
-    // PHP 8.4 added a set visibility; Mago's analyser reads that version only to decide
-    // where a readonly property may be written, and reports no `private(set)` before it.
-    fn walk_in_modifier(
-        &self,
-        modifier: &'ast Modifier<'arena>,
-        found: &mut Vec<(Span, &'static str)>,
-    ) {
-        let set = matches!(
-            members::kind(modifier),
-            members::ModifierKind::PublicSet
-                | members::ModifierKind::ProtectedSet
-                | members::ModifierKind::PrivateSet
-        );
-        if set && !self.version.is_supported(Feature::AsymmetricVisibility) {
-            found.push((
-                modifier.span(),
-                "PHP before 8.4 fails to parse a set visibility such as private(set), which Mago accepts (P2R-10)",
-            ));
-        }
-    }
-
-    // PHP 8.4 added an access or call on `new C()` without parentheses around it.
-    fn walk_in_expression(
-        &self,
-        expression: &'ast Expression<'arena>,
-        found: &mut Vec<(Span, &'static str)>,
-    ) {
-        if self.version.is_supported(Feature::NewWithoutParentheses) {
-            return;
-        }
-        let base = match expression {
-            Expression::Call(Call::Method(call)) => call.object,
-            Expression::Call(Call::NullSafeMethod(call)) => call.object,
-            Expression::Call(Call::StaticMethod(call)) => call.class,
-            Expression::Call(Call::Function(call)) => call.function,
-            Expression::Access(Access::Property(access)) => access.object,
-            Expression::Access(Access::NullSafeProperty(access)) => access.object,
-            Expression::Access(Access::StaticProperty(access)) => access.class,
-            Expression::Access(Access::ClassConstant(access)) => access.class,
-            Expression::ArrayAccess(access) => access.array,
-            _ => return,
-        };
-        if matches!(base, Expression::Instantiation(_)) {
-            found.push((
-                base.span(),
-                "PHP before 8.4 fails to parse an access or call on new C(..) without parentheses around the new, which Mago accepts (P2R-10)",
             ));
         }
     }
@@ -1763,9 +1707,9 @@ mod tests {
 
     #[test]
     fn versions_are_listed_in_order() {
-        assert_eq!(listed(&TARGETS[..1]), "8.3");
-        assert_eq!(listed(&TARGETS[..2]), "8.3 and 8.4");
-        assert_eq!(listed(&TARGETS[..3]), "8.3, 8.4 and 8.5");
+        assert_eq!(listed(&TARGETS[..1]), "8.4");
+        assert_eq!(listed(&TARGETS[..2]), "8.4 and 8.5");
+        assert_eq!(listed(&TARGETS[..3]), "8.4, 8.5 and 8.6");
     }
 
     #[test]
@@ -1783,7 +1727,7 @@ mod tests {
             (TARGETS[2], Err(vec![problem(&f, 0, "all")])),
         ];
         let lines = refused(merged(&[("t.php", &f)], outcomes, &|problems| problems));
-        assert_eq!(lines, "t.php:1:1: all\nt.php:1:3: PHP 8.3 and 8.4: old\n");
+        assert_eq!(lines, "t.php:1:1: all\nt.php:1:3: PHP 8.4 and 8.5: old\n");
     }
 
     #[test]
@@ -1803,7 +1747,7 @@ mod tests {
     #[test]
     fn the_same_rust_for_every_target_converts() {
         let f = file();
-        let outcomes = vec![(TARGETS[0], rust("a")), (TARGETS[3], rust("a"))];
+        let outcomes = vec![(TARGETS[0], rust("a")), (TARGETS[2], rust("a"))];
         let written = merged(&[("t.php", &f)], outcomes, &|problems| problems)
             .ok()
             .expect("converts");
@@ -1822,7 +1766,7 @@ mod tests {
         let lines = refused(merged(&[("t.php", &f)], outcomes, &|problems| problems));
         assert_eq!(
             lines,
-            "t.php: the Rust for PHP 8.3 differs from the Rust for PHP 8.5 (P2R-10)\n"
+            "t.php: the Rust for PHP 8.4 differs from the Rust for PHP 8.6 (P2R-10)\n"
         );
     }
 }

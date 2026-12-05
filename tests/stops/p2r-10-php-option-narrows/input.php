@@ -2,8 +2,8 @@
 
 declare(strict_types=1);
 
-// php.txt names 8.3 only, so the stop that only 8.3 and 8.4 give prints without the
-// versions in front.
+// php.txt names 8.4 only, so the stop that only 8.4 gives prints without the version in
+// front.
 final readonly class Point
 {
     public function __construct(final int $x)

@@ -19,7 +19,7 @@ fi
 corpus=$(cd "$corpus" && pwd)
 release=$corpus/wordpress-$version
 manifest=$corpus/wordpress-$version.manifest
-targets="8.3 8.4 8.5 8.6"
+targets="8.4 8.5 8.6"
 
 if [ -n "${PHP2RUST_BIN:-}" ]; then
     bin=$PHP2RUST_BIN

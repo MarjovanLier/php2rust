@@ -95,7 +95,7 @@ fn the_report_counts_each_target_and_the_change() {
         first.contains("- sha1: hand-written"),
         "no manifest line:\n{first}"
     );
-    for target in ["8.3", "8.4", "8.5", "8.6"] {
+    for target in ["8.4", "8.5", "8.6"] {
         let section = format!(
             "## PHP {target}\n\n- files: 4\n- convert: 1\n- stop: 3\n- fail: 0\n- stop lines: 3\n"
         );

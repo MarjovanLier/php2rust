@@ -1298,7 +1298,12 @@ fn http(fixture: &Fixture) -> Result<(), String> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let target = root().join("target/differential-apps").join(app_name);
+        // Under CI's `CARGO_TARGET_DIR`, a volume that outlives the checkout's clean, the
+        // app's dependencies stay built between runs (P2R-610).
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| root().join("target"), PathBuf::from)
+            .join("differential-apps")
+            .join(app_name);
         // Without debug info, which no case reads, an app's build takes a third of the disk.
         let build = Command::new("cargo")
             .env("CARGO_PROFILE_DEV_DEBUG", "false")

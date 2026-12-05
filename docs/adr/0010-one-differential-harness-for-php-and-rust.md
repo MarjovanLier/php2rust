@@ -40,7 +40,7 @@ Facts this rests on, checked on 28 Nov 2026 with Composer 2.10.3:
 
 Not checked: Laravel under PHP 8.6; which extensions PHP from `setup-php` on Ubuntu loads with `-n`, where they may be shared modules that only a configuration file loads; and how long a full harness run takes with Laravel booted once per case.
 
-Decided by the owner on 28 Nov 2026: CI runs `composer install` and so fetches the Laravel packages from Packagist on every run (P2R-608). ADR 0011 rejected Composer for WordPress, because there it would add a package manager for one download of code that must stay out of the repository anyway; for Laravel, Composer is how the packages are published, and the lock file pins them.
+Decided by the owner on 28 Nov 2026: CI runs `composer install` and so fetches the Laravel packages from Packagist on every run (P2R-608). Changed by the owner on 5 Dec 2026: CI runs the unit and folder tests only, because the harness and the app tests took 30 of the 36 minutes of each CI job. The harness runs on a developer's machine behind the feature `apps`, to find forms that the unit and folder tests do not cover, and each form it finds gets a case, stop or unit test (P2R-77, P2R-608). ADR 0011 rejected Composer for WordPress, because there it would add a package manager for one download of code that must stay out of the repository anyway; for Laravel, Composer is how the packages are published, and the lock file pins them.
 
 ## Considered Options
 

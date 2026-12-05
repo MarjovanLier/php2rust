@@ -16,5 +16,6 @@ The harness is `tests/differential.rs`, specified in section 53 of the spec (P2R
 - Test both platforms through the one PHP driver that the harness writes from the fixture. Do not add a second runner in Rust or in PHP.
 - Keep an integer and a float distinct in a fixture's JSON (`1` and `1.0`). The driver prints every result through a typed print helper, never through a bare `echo`.
 - A fixture adds cover; it never replaces the case or stop folder of a form.
+- The harness and `tests/apps.rs` run locally with `--features apps`, never in CI (amended 5 Dec 2026). They find forms the unit and folder tests miss; give each such form a case, stop or unit test, which CI runs.
 - A subject is a hand-written file or directory under `tests/differential/subjects/`, or a corpus path (ADR 0011). Never copy corpus code into a subject.
 - Run a Laravel subject's PHP side on the real packages pinned in `tests/differential/laravel/composer.lock`, through the harness bootstrap, never on an `include/` stand-in. Never commit `tests/differential/laravel/vendor/`.

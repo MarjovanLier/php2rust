@@ -5,95 +5,14 @@
 //! Float arithmetic never panics and rustc rejects none of it, so only int arithmetic
 //! goes through the P2R-50 checks of expressions.rs.
 
-use mago_span::HasSpan;
 use mago_syntax::cst::*;
 
 use super::helpers::Helper;
-use super::{Converter, maps, nulls, unions};
+use super::{Converter, nulls, unions};
 use crate::printer::{self, BinOp, RExpr};
 use crate::types::RustType;
 
 impl Converter<'_> {
-    /// A value passed to a parameter or returned, where `declared` is the declared type. An
-    /// int becomes a float, also where a `?float` is declared (P2R-25, P2R-102). A list of
-    /// ints where a list of floats is declared has no such conversion, so it stops: Mago
-    /// accepts it, but a `Vec<i64>` is no `&[f64]`. Nor has an int that may be null.
-    pub(super) fn declared_value(
-        &mut self,
-        node: &impl HasSpan,
-        expr: RExpr,
-        ty: &RustType,
-        declared: &RustType,
-    ) -> Option<RExpr> {
-        // A value of `T` goes into `Present` as it goes where `T` is declared (P2R-361).
-        if let RustType::Optional(inner) = declared
-            && !matches!(ty, RustType::Optional(_))
-        {
-            return self.declared_value(node, expr, ty, inner);
-        }
-        // Mago accepts a list or a shape where a map is declared (P2R-240).
-        if maps::map_clash(ty, declared) {
-            self.refuse(node, maps::MAP_CLASH);
-            return None;
-        }
-        if ints_for_floats(ty.inner(), declared.inner()) {
-            self.refuse(
-                node,
-                "a list of int where a list of float is declared is not supported (P2R-25)",
-            );
-            return None;
-        }
-        // A list literal takes the list of `Option` type it flows into; any other list
-        // value has no conversion to it (P2R-102).
-        if plain_for_nullable(ty.inner(), declared.inner()) {
-            self.refuse(
-                node,
-                "a list of values that cannot be null where a list of values that may be null is declared is not supported (P2R-102)",
-            );
-            return None;
-        }
-        if unions::misplaced(ty, declared) {
-            self.refuse(node, unions::UNION_PLACE);
-            return None;
-        }
-        // PHP makes a float of the int for a native union type and keeps the int for a
-        // docblock one (P2R-231).
-        if let RustType::Union(name) = declared.inner()
-            && *ty.inner() == RustType::I64
-            && self.type_names.union(name).is_some_and(|members| {
-                members.contains(&RustType::F64) && !members.contains(&RustType::I64)
-            })
-        {
-            self.refuse(
-                node,
-                "an int where a union type has float and no int is not supported (P2R-231)",
-            );
-            return None;
-        }
-        // Mago accepts a shape where a union's map member is declared (P2R-270, P2R-271).
-        if let RustType::Union(name) = declared.inner()
-            && !matches!(ty.inner(), RustType::Union(_))
-            && self
-                .type_names
-                .union(name)
-                .is_some_and(|members| !members.contains(ty.inner()))
-        {
-            self.refuse(
-                node,
-                "this value is no member of the union type it goes into (P2R-231)",
-            );
-            return None;
-        }
-        if *ty == RustType::Option(Box::new(RustType::I64)) && *declared.inner() == RustType::F64 {
-            self.refuse(
-                node,
-                "an int that may be null where a float is declared is not supported (P2R-25)",
-            );
-            return None;
-        }
-        Some(widened(expr, ty, declared.inner()))
-    }
-
     /// `intdiv()`: `/` on two ints, which Rust rounds towards zero as PHP does (P2R-48).
     /// Mago reports an argument that is not an int (P2R-11).
     pub(super) fn intdiv(
@@ -282,33 +201,10 @@ fn division(left: RExpr, right: RExpr) -> RExpr {
     RExpr::Binary(Box::new(left), BinOp::Div, Box::new(right))
 }
 
-/// True for a list of ints, at any depth and also inside `Option`, where the same list of
-/// floats is declared.
-fn ints_for_floats(ty: &RustType, declared: &RustType) -> bool {
-    match (ty, declared) {
-        (RustType::Vec(found), RustType::Vec(wanted)) => {
-            (*found.inner() == RustType::I64 && *wanted.inner() == RustType::F64)
-                || ints_for_floats(found.inner(), wanted.inner())
-        }
-        _ => false,
-    }
-}
-
-/// True for a list of `T`, at any depth, where a list of `Option<T>` is declared.
-fn plain_for_nullable(ty: &RustType, declared: &RustType) -> bool {
-    match (ty, declared) {
-        (RustType::Vec(found), RustType::Vec(wanted)) => {
-            (matches!(**wanted, RustType::Option(_)) && **found == *wanted.inner())
-                || plain_for_nullable(found, wanted)
-        }
-        _ => false,
-    }
-}
-
 /// An int value where a float is declared, as a parameter or a return type, becomes a
 /// float: a literal by its value (`4` to `4.0`), any other value with `as f64` (P2R-25).
 /// Every other value is given back as it is.
-fn widened(expr: RExpr, ty: &RustType, declared: &RustType) -> RExpr {
+pub(super) fn widened(expr: RExpr, ty: &RustType, declared: &RustType) -> RExpr {
     if *ty != RustType::I64 || *declared != RustType::F64 {
         return expr;
     }

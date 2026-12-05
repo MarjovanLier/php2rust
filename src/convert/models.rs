@@ -30,7 +30,8 @@ use mago_syntax::walker::Walker;
 use super::lists::unparenthesized;
 use super::members::{MemberForm, ModifierKind};
 use super::parameters::{DefaultValue, ParameterForm};
-use super::{Converter, Mode, ParameterSignature, classes, expressions, filters, nulls, throws};
+use super::places::{Own, Place};
+use super::{Converter, Mode, ParameterSignature, classes, expressions, filters, throws};
 use crate::names;
 use crate::printer::{self, BinOp, RExpr};
 use crate::types::{self, COLLECTIONS, RustType};
@@ -1168,16 +1169,14 @@ impl Converter<'_> {
             );
             return None;
         }
-        if nulls::null_for_plain(&found, ty) {
-            self.refuse(
-                value,
-                "a value that may be null cannot go into a field that cannot be null (P2R-106)",
-            );
-            return None;
-        }
-        let expr = self.declared_value(value, expr, &found, ty)?;
-        let expr = self.stored(value, expr, &found, value.span())?;
-        Some(nulls::wrapped(expr, &found, ty))
+        self.placed(
+            value,
+            expr,
+            &found,
+            ty,
+            Place::ModelField,
+            Own::Stored(value.span()),
+        )
     }
 
     /// `M::find($id)` as `M::store_find(id)`, and `findOrFail` as `M::store_find_or_fail(id)`

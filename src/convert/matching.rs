@@ -6,6 +6,7 @@ use mago_syntax::cst::*;
 
 use super::control::emit;
 use super::lists::unparenthesized;
+use super::places::{Own, Place};
 use super::variables;
 use super::{Converter, nulls};
 use crate::printer::{self, RExpr};
@@ -75,18 +76,16 @@ impl Converter<'_> {
                 lines.push((arm.pattern, text));
                 continue;
             }
-            if nulls::null_for_plain(&arm.ty, returns) {
-                self.refuse(
-                    arm.node,
-                    "a value that may be null cannot be returned where the return type is not nullable (P2R-106)",
-                );
-                fine = false;
-                continue;
-            }
             let rendered = self
-                .declared_value(arm.node, arm.expr, &arm.ty, returns)
-                .and_then(|expr| self.kept(arm.node, expr, &arm.ty))
-                .map(|expr| printer::expr(&nulls::wrapped(expr, &arm.ty, returns), false));
+                .placed(
+                    arm.node,
+                    arm.expr,
+                    &arm.ty,
+                    returns,
+                    Place::Return,
+                    Own::Kept,
+                )
+                .map(|expr| printer::expr(&expr, false));
             match rendered {
                 Some(text) => lines.push((arm.pattern, text)),
                 None => fine = false,
@@ -666,17 +665,12 @@ impl Converter<'_> {
         let Some(expected) = expected else {
             return Some((expr, ty));
         };
-        if nulls::null_for_plain(&ty, expected) {
-            self.refuse(
-                arm,
-                "a value that may be null cannot stand where the type is not nullable (P2R-106)",
-            );
-            return None;
-        }
-        if !fits(&ty, expected) {
+        // An arm of another type stays as it is, unless it may be null where the type is
+        // not nullable, which the place stops.
+        if !fits(&ty, expected) && !nulls::null_for_plain(&ty, expected) {
             return Some((expr, ty));
         }
-        let expr = self.declared_value(arm, expr, &ty, expected)?;
+        let expr = self.checked_for(arm, expr, &ty, expected, Place::ConditionalArm)?;
         Some((nulls::wrapped(expr, &ty, expected), expected.clone()))
     }
 

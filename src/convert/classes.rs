@@ -15,6 +15,7 @@ use super::members::{self, MemberForm, ModifierKind};
 use super::parameters::{
     DefaultValue, ModifierFault, Name, ParameterForm, ParameterList, SUPERGLOBALS,
 };
+use super::places::{Own, Place};
 use super::variables::THIS;
 use super::{Converter, Mode, ParameterSignature, Signature, helpers, laravel_data, lists, nulls};
 use crate::names;
@@ -1617,8 +1618,7 @@ impl Converter<'_> {
             );
             return None;
         }
-        let expr = self.declared_value(value, expr, &found, ty)?;
-        let expr = nulls::wrapped(self.owned(expr, &found), &found, ty);
+        let expr = self.placed(value, expr, &found, ty, Place::Default, Own::Owned)?;
         Some(printer::expr(&expr, false))
     }
 

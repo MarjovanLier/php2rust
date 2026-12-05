@@ -10,6 +10,7 @@ use mago_syntax::walker::Walker;
 
 use super::control::{self, emit};
 use super::parameters::{Name, ParameterForm, ParameterList};
+use super::places::Place;
 use super::{
     Context, Converter, Mode, ParameterSignature, Signature, Variables, classes, helpers, lists,
     nulls, recursion, unions,
@@ -360,7 +361,7 @@ impl Converter<'_> {
             );
             return None;
         }
-        let expr = self.declared_value(value, expr, &found, ty)?;
+        let expr = self.checked_for(value, expr, &found, ty, Place::Default)?;
         Some((expr, if widens { RustType::F64 } else { found }))
     }
 

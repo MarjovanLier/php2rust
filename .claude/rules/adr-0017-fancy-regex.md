@@ -17,4 +17,4 @@ The owner chose `fancy-regex` and a panic at its backtrack limit on 29 Nov 2026.
 - The tool checks each `fancy-regex` pattern with the same version and mode as the output, so the output's `expect` on the compile holds.
 - Pin `fancy-regex` with `=x.y.z` in `Cargo.toml` and in `tests/support/crates/Cargo.toml`; `tests/lockfile.rs` checks that both locks hold one version.
 - A search that reaches the backtrack limit panics (P2R-60). Do not turn it into PHP's `null` or `false`.
-- Before a new look-around or `u` form converts, compare it with PHP 8.3 to 8.6 over a corpus with a control case, and record the counts in the ADR.
+- Before a new look-around or `u` form converts, compare it with every target PHP version (ADR 0009) over a corpus with a control case, and record the counts in the ADR.

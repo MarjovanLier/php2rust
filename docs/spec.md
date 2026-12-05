@@ -220,6 +220,10 @@ changes P2R-22, P2R-233 and the roadmap of section 10. On 5 Dec 2026 the
 owner limited the targets to the three newest branches php.net lists as
 supported, 8.4 to 8.6 (ADR 0009); this changes P2R-01, P2R-03, P2R-10,
 P2R-60, P2R-72, P2R-77, P2R-82, P2R-621 and the roadmap of section 10.
+On the same day the owner moved the tests that build and serve converted
+crates behind the feature `apps`, so a plain `cargo test` runs the fast
+tests only and CI runs the app tests once; this changes P2R-77, P2R-600,
+P2R-610 and P2R-622.
 
 php2rust converts typed PHP source into normal, readable Rust (`Vec`,
 `String`, `i64`), without AI. It reads PHP with the Mago crates, uses Mago's
@@ -827,8 +831,11 @@ requirement IDs.
 - **P2R-77** CI MUST run on every pull request, with the pinned
   toolchain (P2R-83): `cargo test`, which holds the `Cargo.lock` check of
   P2R-81, once for each of PHP 8.4, 8.5 and 8.6, so the folders of
-  P2R-72 run under every target's binary, and `cargo fmt --check` and
-  `cargo clippy --all-targets -- -D warnings` once. A push to `main`
+  P2R-72 run under every target's binary; `cargo test --features apps
+  --test apps --test differential`, the tests that build and serve
+  converted crates (P2R-600), once under PHP 8.6, the newest target; and
+  `cargo fmt --check` and `cargo clippy --all-targets --all-features -- -D
+  warnings` once. A push to `main`
   runs no CI: branch protection lets a commit onto `main` only when the
   required checks passed on it on top of the current `main`, so `main`
   gets a tree that CI tested (ADR 0016, amended 2 Dec 2026).
@@ -5370,9 +5377,11 @@ once and PHP is the oracle. Its requirements are about the tests, not the
 tool, so P2R-75 does not ask for a folder per requirement; the harness's
 own tests check them (P2R-609).
 
-- **P2R-600** The harness MUST run as `cargo test --test differential`, with
-  one test per tier (`unit`, `feature`, `golden`, `e2e`), so `cargo test
-  --test differential golden` runs one tier. A fixture is the file
+- **P2R-600** The harness MUST run as `cargo test --features apps --test
+  differential`, with one test per tier (`unit`, `feature`, `golden`,
+  `e2e`), so `cargo test --features apps --test differential golden` runs
+  one tier. The test targets `differential` and `apps` need the feature
+  `apps`, so a plain `cargo test` builds and runs neither. A fixture is the file
   `tests/differential/<tier>/<id>-<slug>.json`, where `<id>` is the lowercase
   requirement ID it exercises (`p2r-410-created-ids.json`), and the harness
   MUST fail a fixture whose name starts with no requirement ID that
@@ -5596,7 +5605,8 @@ repository root when it is not set, and the WordPress version from
   argument, the report MUST list per tier of the differential harness
   (P2R-600) each fixture as `pass`, `fail` or `skipped` (a Laravel fixture
   that P2R-606 skips) under that binary's PHP version, from one run of
-  `cargo test --test differential <tier>` with `PHP2RUST_PHP` naming the
+  `cargo test --features apps --test differential <tier>` with
+  `PHP2RUST_PHP` naming the
   binary. With no argument it MUST say that no fixture ran.
 - **P2R-623** The report MUST end with the change against the newest
   earlier `.tsv` of the same WordPress version in `<corpus>/reports/`: per
